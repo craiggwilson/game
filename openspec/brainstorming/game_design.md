@@ -1,0 +1,72 @@
+# Game Concept: Roguelite/Roguelike Auto-Battler
+
+## Core Loop
+- Start with nothing.
+- Defeat enemies in combat.
+- Choose a reward (loot) for winning a battle.
+- Advance to the next encounter.
+
+## Combat & Gameplay
+- **Auto-Battler Mechanics**: Combat is likely automated or semi-automated, focusing on preparation and build synergy rather than twitch reflexes.
+- **Progression**: Increasing difficulty, loot-driven power spikes.
+
+## Inventory & Itemization
+- **Loot Acquisition**: Central to the game loop.
+- **Inventory Management**:
+    - **Equippable Slots**: Specific number of items that can be equipped (Armor, Weapons, Jewelry, etc.).
+    - **Weight Limits**: Physical constraints on how much loot a player can carry.
+    - **Set Bonuses**: Synergy between multiple items of the same set.
+- **Item Diversity**:
+    - **Types**: Physical vs. Magic items.
+    - **Attributes**: Damage, Defense, Resistance, and other combat-related stats.
+    - **Synergies**: Wildly diverse items designed to support many different playing styles (builds).
+
+## Narrative & Story
+- Initially focused on gameplay mechanics.
+- Story/lore to be developed once core systems are established.
+
+## Technical Requirements
+- **Language**: Rust
+- **Engine**: To be decided.
+- **Standards**: Follow the project's established coding standards (Nix, Rust lints, etc.).
+
+## Implementation Roadmap
+
+### Phase 1: Engine & Core Setup (Current)
+- [x] Engine Selection: Bevy (0.20.1)
+- [x] Project Scaffolding: Workspace structure, Nix dev shell with Bevy dependencies.
+- [x] Linting/Formatting: Clippy and rustfmt configured and passing.
+
+### Phase 2: Core Loop & Combat
+- [ ] Basic 2D rendering and input handling.
+- [ ] Auto-battler combat system (entities, health, damage).
+- [ ] Simple enemy spawning and wave progression.
+
+### Phase 3: Inventory & Itemization
+- [ ] Inventory system (slots, weight limits).
+- [ ] Item data model (physical/magic, attributes, synergies).
+- [ ] Loot acquisition and reward selection.
+
+### Phase 4: Progression & Polish
+- [ ] Set bonuses and complex synergies.
+- [ ] Story/lore integration (optional).
+- [ ] UI/UX polish and balance tuning.
+
+## Architecture: Core vs Presentation
+
+To support multiple presentation layers (Text, TUI, Visual) without performance penalties, the project is split into two main layers:
+
+### 1. `crates/game` (The Core)
+- **Responsibility**: All game logic, state, and rules.
+- **Dependencies**: `bevy` (with `default-features = false`). This gives us the ECS, math, and reflection but excludes rendering and windowing.
+- **Isolation**: This crate knows nothing about pixels, screens, or keycodes. It only deals with data (Entities, Components) and logic (Systems).
+
+### 2. `prototype` (The Presentation Layer)
+- **Responsibility**: Visual rendering, input handling, and audio.
+- **Dependencies**: `game` (the core) and `bevy` (full features).
+- **Integration**: It adds the `GamePlugin` from the core crate and provides the visual "skin" (sprites, cameras, UI) for the ECS data.
+
+### Benefits
+- **Zero-Cost Abstraction**: Since both layers use the same ECS data structures, there is no "mapping" overhead between logic and presentation.
+- **Flexibility**: We can easily add a `game-tui` crate later that uses the same `game` core but renders with `ratatui`.
+- **Testability**: The core logic can be tested in isolation without needing a graphics context.

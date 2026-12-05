@@ -44,6 +44,23 @@
               })
               pkgs.nixfmt
               pkgs.shellcheck
+              pkgs.pkg-config
+              pkgs.udev
+              pkgs.openssl
+              pkgs.alsa-lib
+              pkgs.vulkan-loader
+              pkgs.libxkbcommon
+              pkgs.wayland
+            ];
+            
+            # Bevy often needs these env vars on Nix
+            LD_LIBRARY_PATH = pkgs.lib.makeLibraryPath [
+              pkgs.udev
+              pkgs.openssl
+              pkgs.alsa-lib
+              pkgs.vulkan-loader
+              pkgs.libxkbcommon
+              pkgs.wayland
             ];
           };
         }

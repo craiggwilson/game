@@ -1,0 +1,12 @@
+[package]
+name = "bevy_prototype"
+version.workspace = true
+repository.workspace = true
+edition.workspace = true
+
+[dependencies]
+bevy = "0.20.1"
+game = { version = "0.0.1-local", path = "../crates/game" }
+
+[lints]
+workspace = true

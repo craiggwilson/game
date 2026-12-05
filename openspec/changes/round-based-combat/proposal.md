@@ -2,21 +2,23 @@
 
 ## Why
 
-Combat is currently a single instant resolution: one potency-vs-defense comparison decides a whole encounter, with no rounds, no Health damage, and no way to face more than one enemy. That resolves a lone clash but can't express the game's core fantasy — standing against a swarm while your energy and corruption state swing each exchange. This change adds the sustained, round-based battle loop (one player vs N enemies) on top of the mechanics we already have: `Health` becomes meaningful, the energy factor and corruption bonus apply every round, and item rot happens in real time.
+Combat is currently a single instant resolution: one potency-vs-defense comparison decides a whole encounter, with no rounds, no Health damage, no way to face more than one enemy, and no distinct attack types. That resolves a lone clash but can't express the game's core fantasy — standing against a swarm while your energy, corruption, and loadout choices swing each exchange. This change reworks combat into a sustained round-based system (one player vs N enemies) with two depletable shields and typed damage, so preparation and counterplay matter.
 
 ## What Changes
 
-- New capability `round-based-combat`: a round-based battle between a single player and a formation of N enemies, where each round the player strikes the frontmost enemy and every survivor strikes back.
-- Damage reuses the existing breakthrough comparison: the margin by which effective potency exceeds effective defense IS the damage (with a chip floor so battles always progress).
-- `Health` (currently a regen-only placeholder) becomes the whittle-down resource; enemies are removed at 0, the player loses at 0.
-- The energy/stability/corruption state machine ticks once per round, so corruption bonuses and item degradation are visible per exchange.
+- New capability `round-based-combat`: sustained rounds between the player and a formation of N enemies; each round the player strikes the frontmost enemy and every survivor strikes back; win/loss and a per-round energy tick.
+- New capability `shield-defense`: physical and magical shields that absorb damage before Health, with overflow past a broken shield carrying into Health, and a rebuild hook.
+- New capability `damage-types`: physical, solar, lunar, and poison damage; physical targets the physical shield, solar/lunar target the magical shield; poison is damage-over-time that bypasses shields; per-type resistance and immunity.
+- `Health` (currently a regen-only placeholder) becomes the whittle-down resource; the two shields are the first line of defense.
 - Headless implementation in `crates/game` with unit tests; no rendering. A future presentation layer renders the round-by-round data this produces.
 
 ## Capabilities
 
 ### New Capabilities
 
-- `round-based-combat`: the sustained 1-vs-N battle loop — rounds, formation/targeting, damage, elimination, per-round energy tick, win/loss, and rewards.
+- `round-based-combat`: the sustained 1-vs-N round loop — rounds, frontmost targeting, player-first order, swarm counterattacks, win/loss, and the per-round energy tick.
+- `shield-defense`: depletable physical and magical shields, overflow into Health, and the rebuild hook.
+- `damage-types`: the physical/solar/lunar/poison type list, type-to-shield mapping, per-type resistance/immunity, and poison damage-over-time.
 
 ### Modified Capabilities
 
@@ -24,6 +26,6 @@ Combat is currently a single instant resolution: one potency-vs-defense comparis
 
 ## Impact
 
-- `crates/game` — new battle data model, resolution functions, ECS systems, balance constants, tests, and simulation harness.
-- `openspec/brainstorming/mechanics_and_lore.md` — updated with the battle loop.
+- `crates/game` — new combat data model, damage/shield resolution, round-loop systems, ECS integration, balance constants, tests, and the simulation harness.
+- `openspec/brainstorming/mechanics_and_lore.md` — updated with the combat model.
 - No presentation changes; `prototype/` untouched.

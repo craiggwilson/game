@@ -1,0 +1,57 @@
+# Spec Delta — damage-types
+
+## Purpose
+
+Defines the damage type list, how each type interacts with the two shields and Health, per-type resistance and immunity, and poison as a damage-over-time status.
+
+## ADDED Requirements
+
+### Requirement: Damage comes in four types
+The system SHALL support four damage types: physical, solar, lunar, and poison. Solar and lunar are the elemental types tied to the character's solar and lunar energy.
+
+#### Scenario: An attack carries a type
+- **WHEN** an attack is resolved
+- **THEN** its damage is classified as exactly one of physical, solar, lunar, or poison
+
+### Requirement: Physical targets the physical shield
+The system SHALL have physical damage reduce the target's physical shield, with overflow into Health once the shield is broken.
+
+#### Scenario: Physical hits the physical shield
+- **WHEN** a physical attack lands on a combatant with an intact physical shield
+- **THEN** the physical shield absorbs the damage and the magical shield is unaffected
+
+### Requirement: Solar and lunar target the magical shield
+The system SHALL have solar and lunar elemental damage reduce the target's magical shield, with overflow into Health once the shield is broken.
+
+#### Scenario: Elemental hits the magical shield
+- **WHEN** a solar attack lands on a combatant with an intact magical shield
+- **THEN** the magical shield absorbs the damage and the physical shield is unaffected
+
+### Requirement: Poison bypasses shields and damages over time
+The system SHALL apply poison as a damage-over-time status that ignores both shields and deals damage directly to Health on subsequent rounds until it expires or is cleansed.
+
+#### Scenario: Poison ticks Health directly
+- **WHEN** a combatant with an active poison status begins a round
+- **THEN** the poison deals its damage to Health regardless of the combatant's shields
+
+#### Scenario: Poison can be cleansed
+- **WHEN** a cleansing effect is applied to a poisoned combatant
+- **THEN** the poison status is removed before it ticks again
+
+### Requirement: Resistance and immunity are per type
+The system SHALL allow each combatant to carry a resistance or immunity value per damage type, and SHALL apply it to damage of that type — immunity reduces the damage to zero and resistance reduces it by a fixed amount.
+
+#### Scenario: An immunity nullifies a type
+- **WHEN** an immune combatant is hit by damage of the type they are immune to
+- **THEN** the combatant takes no damage from that attack
+
+#### Scenario: Resistance reduces damage
+- **WHEN** a resistant combatant is hit by damage of the resisted type
+- **THEN** the combatant takes reduced damage of that type
+
+### Requirement: Preparation against immunities is possible
+The system SHALL allow a loadout to include attacks of more than one type so that a combatant immune or resistant to one type can still be defeated with another.
+
+#### Scenario: Countering an immunity
+- **WHEN** an enemy is immune to physical damage
+- **THEN** a player carrying solar, lunar, or poison damage can still deal damage to that enemy

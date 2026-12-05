@@ -6,10 +6,23 @@
 use bevy::prelude::*;
 
 use crate::balance;
+use crate::battle::{self, BattleCombatant};
 use crate::components::{
-    Equipment, Health, LunarEnergy, SolarEnergy, Stability, TransformationKind, UniquenessState,
+    Enemy, Equipment, Health, LunarEnergy, Player, SolarEnergy, Stability, TransformationKind,
+    UniquenessState,
 };
 use crate::rules::{self, CharacterStats};
+
+/// Formation members the battle system can strike and be struck by.
+///
+/// Factored out because the query tuple (entity, mutable battle state, and
+/// the two formation markers) is too complex to spell out inline.
+type Formation<'w, 's> = Query<
+    'w,
+    's,
+    (Entity, &'static mut BattleCombatant, &'static Enemy),
+    (With<Enemy>, Without<Player>),
+>;
 
 /// Sets up the initial game state.
 pub fn setup(mut commands: Commands) {
@@ -83,6 +96,61 @@ pub fn corruption_system(
     }
 }
 
+/// Advances one round of a 1-vs-N battle over components.
+///
+/// The exchange is what the components own: poison ticks on everyone still
+/// standing, the player strikes the frontmost surviving enemy, and every
+/// survivor strikes back. An enemy at zero Health stops fighting, which is
+/// how it leaves the formation.
+///
+/// Essence from a defeat and the energy/lifecycle tick are separate
+/// concerns already covered by [`corruption_system`] and the reward rules.
+/// Like the other state systems here, this is wired to `Update`; a real run
+/// should drive it per battle step instead of per frame.
+pub fn battle_round_system(
+    mut player: Query<(&mut BattleCombatant, &Player), With<Player>>,
+    mut enemies: Formation,
+) {
+    // Frontmost first: formation order decides who gets struck, whatever
+    // order the entities happened to spawn in.
+    let mut order: Vec<(Entity, usize)> = enemies
+        .iter()
+        .map(|(entity, _, enemy)| (entity, enemy.index))
+        .collect();
+    order.sort_unstable_by_key(|(_, index)| *index);
+
+    let Some((mut combatant, _)) = player.iter_mut().next() else {
+        return;
+    };
+
+    battle::tick_poison(&mut combatant);
+    for (_, mut enemy, _) in enemies.iter_mut() {
+        battle::tick_poison(&mut enemy);
+    }
+
+    // Single-target, frontmost only: a fallen enemy is skipped.
+    let frontmost = order.iter().find_map(|(entity, _)| {
+        enemies
+            .get(*entity)
+            .is_ok_and(|(_, enemy, _)| enemy.health.current > 0)
+            .then_some(*entity)
+    });
+    let Some(frontmost) = frontmost else {
+        return;
+    };
+    let Ok((_, mut target, _)) = enemies.get_mut(frontmost) else {
+        return;
+    };
+    battle::apply_damage(&mut target, combatant.attack_type, combatant.potency);
+
+    for (_, enemy, _) in enemies.iter_mut() {
+        if enemy.health.current <= 0 {
+            continue;
+        }
+        battle::apply_damage(&mut combatant, enemy.attack_type, enemy.potency);
+    }
+}
+
 /// A simple system that ticks every frame.
 pub fn tick(mut query: Query<&mut Health>) {
     // Placeholder: just verify we can access components.
@@ -96,7 +164,8 @@ pub fn tick(mut query: Query<&mut Health>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::{Equipment, Item};
+    use crate::battle::{BattleCombatant, PoisonStatus};
+    use crate::components::{Equipment, Item, Player};
 
     fn character_app() -> App {
         let mut app = App::new();
@@ -104,6 +173,12 @@ mod tests {
             Update,
             (transform_tick_system, uniqueness_system, corruption_system).chain(),
         );
+        app
+    }
+
+    fn battle_app() -> App {
+        let mut app = App::new();
+        app.add_systems(Update, battle_round_system);
         app
     }
 
@@ -233,5 +308,112 @@ mod tests {
             .get::<Equipment>(entity)
             .and_then(|equipment| equipment.items.first().map(|item| item.condition));
         assert_eq!(condition, Some(47));
+    }
+
+    /// Spawns a player and one enemy into a battle app.
+    fn spawn_battle(
+        app: &mut App,
+        player: BattleCombatant,
+        foe: BattleCombatant,
+    ) -> (Entity, Entity) {
+        let player_entity = app.world_mut().spawn((Player, player)).id();
+        let foe_entity = app.world_mut().spawn((Enemy { index: 0 }, foe)).id();
+        (player_entity, foe_entity)
+    }
+
+    #[test]
+    fn battle_round_system_exchanges_strikes_over_components() {
+        let mut app = battle_app();
+        // The player outguns the foe, whose shield absorbs the first hit.
+        let (player_entity, foe_entity) = spawn_battle(
+            &mut app,
+            BattleCombatant::new(20, 8, 8, 12),
+            BattleCombatant::new(20, 8, 8, 3),
+        );
+        app.update();
+
+        let foe = app.world().get::<BattleCombatant>(foe_entity).expect("foe");
+        // 12 power against an 8-point physical shield: the shield breaks and
+        // 4 carries into Health.
+        assert_eq!(foe.physical_shield.current, 0);
+        assert_eq!(foe.health.current, 16);
+        // The counterattack chipped the player's physical shield.
+        let player = app
+            .world()
+            .get::<BattleCombatant>(player_entity)
+            .expect("player");
+        assert_eq!(player.physical_shield.current, 5);
+        assert_eq!(player.health.current, 20);
+    }
+
+    #[test]
+    fn battle_round_system_targets_the_frontmost_enemy() {
+        let mut app = battle_app();
+        let player_entity = app
+            .world_mut()
+            .spawn((Player, BattleCombatant::new(20, 8, 8, 12)))
+            .id();
+        // Spawned back to front so the sort, not the spawn order, decides.
+        let rear = app
+            .world_mut()
+            .spawn((Enemy { index: 1 }, BattleCombatant::new(20, 8, 8, 3)))
+            .id();
+        let front = app
+            .world_mut()
+            .spawn((Enemy { index: 0 }, BattleCombatant::new(20, 8, 8, 3)))
+            .id();
+        app.update();
+
+        let front = app.world().get::<BattleCombatant>(front).expect("front");
+        let rear = app.world().get::<BattleCombatant>(rear).expect("rear");
+        assert_eq!(front.physical_shield.current, 0);
+        assert_eq!(rear.physical_shield.current, 8);
+        let player = app
+            .world()
+            .get::<BattleCombatant>(player_entity)
+            .expect("player");
+        // Both survivors struck back.
+        assert_eq!(player.physical_shield.current, 2);
+    }
+
+    #[test]
+    fn battle_round_system_ticks_poison_past_the_shields() {
+        let mut app = battle_app();
+        let mut poisoned = BattleCombatant::new(20, 8, 20, 3);
+        poisoned.poison = Some(PoisonStatus {
+            damage_per_tick: 4,
+            rounds: 2,
+        });
+        // A 20-point physical shield fully absorbs the player's 12-power
+        // strike, so the only Health loss is the poison tick.
+        let (_, foe_entity) = spawn_battle(&mut app, BattleCombatant::new(20, 8, 8, 12), poisoned);
+        app.update();
+
+        let foe = app.world().get::<BattleCombatant>(foe_entity).expect("foe");
+        assert_eq!(foe.health.current, 16);
+        assert_eq!(foe.physical_shield.current, 8);
+        // The status spent one of its rounds.
+        assert_eq!(foe.poison.map(|status| status.rounds), Some(1));
+    }
+
+    #[test]
+    fn battle_round_system_ignores_a_fallen_enemy() {
+        let mut app = battle_app();
+        let player_entity = app
+            .world_mut()
+            .spawn((Player, BattleCombatant::new(20, 8, 8, 12)))
+            .id();
+        let mut fallen = BattleCombatant::new(20, 8, 8, 50);
+        fallen.health.current = 0;
+        app.world_mut().spawn((Enemy { index: 0 }, fallen));
+        app.update();
+
+        // A foe at zero Health has left the formation, so it never strikes.
+        let player = app
+            .world()
+            .get::<BattleCombatant>(player_entity)
+            .expect("player");
+        assert_eq!(player.physical_shield.current, 8);
+        assert_eq!(player.health.current, 20);
     }
 }

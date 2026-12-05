@@ -1,11 +1,16 @@
 //! Headless simulation harness for the energy/corruption/combat loop.
 //!
 //! Runs a scripted sequence of battles for three builds and prints the
-//! energy/stability/state progression after each step. Uses only the pure
-//! rules from the `game` crate, so it runs without ECS, rendering, or an
-//! app: `cargo run -p game --example sim`.
+//! energy/stability/state progression after each step, then runs a
+//! round-based 1-vs-N battle and prints it round by round. Uses only the
+//! pure rules from the `game` crate, so it runs without ECS, rendering, or
+//! an app: `cargo run -p game --example sim`.
 
 use game::balance;
+use game::battle::{
+    self, Battle, BattleCombatant, DamageResponse, DamageType, EnemyEntry, PlayerCombatant,
+    PoisonStatus,
+};
 use game::combat::{self, CombatOutcome, Combatant, Encounter, Reward, Side};
 use game::components::{Item, TransformationKind, UniquenessState};
 use game::rules::{self, CharacterStats};
@@ -36,18 +41,114 @@ fn main() {
     hot_build();
     println!();
     threshold_runner();
+    println!();
+    round_based_battle();
+}
+
+/// The round-based combat model: one player against a formation, resolved
+/// round by round instead of in a single exchange.
+///
+/// The formation is built to show off the parts of the model that the instant
+/// resolution does not have: a hoard that pushes the signature into
+/// corruption mid-fight, per-type resistances that eat part of every hit, and
+/// an innate poison that bleeds the player's Health past its shield.
+fn round_based_battle() {
+    println!("-- Round-based battle (1 vs 3, Solar attacks) --");
+    println!(
+        "stat-table defaults: health={start_health} magical_shield={magical} physical_shield={physical}; poison={poison_tick}/round for {poison_rounds} rounds; cap={cap} rounds",
+        start_health = balance::BATTLE_START_HEALTH,
+        magical = balance::BATTLE_START_MAGICAL_SHIELD,
+        physical = balance::BATTLE_START_PHYSICAL_SHIELD,
+        poison_tick = balance::POISON_DAMAGE_PER_TICK,
+        poison_rounds = balance::POISON_ROUNDS,
+        cap = balance::MAX_BATTLE_ROUNDS,
+    );
+
+    let mut battle = Battle::new(solar_player(), shadow_formation());
+    let result = battle::resolve_battle(&mut battle);
+
+    println!(
+        "result={result:?} after {} round(s), signature={}",
+        battle.round,
+        battle.player.stats.signature()
+    );
+    for round in &battle.trace {
+        println!(
+            "  round {:>2}: hp={:>2} phys_shield={:>2} mag_shield={:>2} | signature={:>3} state={:?} | {} left",
+            round.round,
+            round.player_health,
+            round.player_physical_shield,
+            round.player_magical_shield,
+            round.signature,
+            round.state,
+            round.enemies_remaining,
+        );
+        for strike in &round.strikes {
+            println!(
+                "      {:<8} {:<7} power={:>2} -> shield={:>2} health={:>2}",
+                strike.source,
+                format!("{:?}", strike.damage_type).to_lowercase(),
+                strike.damage.power,
+                strike.damage.shield,
+                strike.damage.health,
+            );
+        }
+    }
+}
+
+/// A focused Solar attacker on the edge of corruption.
+fn solar_player() -> PlayerCombatant {
+    let mut combatant = BattleCombatant::new(40, 12, 12, 14);
+    // One attack type only: everything the player owns is Solar, so a Solar
+    // resistance costs an enemy real damage reduction.
+    combatant.attack_type = DamageType::Solar;
+    PlayerCombatant {
+        combatant,
+        items: vec![Item::new(20)],
+        // Stability 40 puts the corruption margin at signature 60, which the
+        // Wisp's hoard crosses on its own.
+        stats: CharacterStats::new(10, 5, 40),
+        state: UniquenessState::Blank,
+    }
+}
+
+/// The formation the Solar player is pitched against.
+fn shadow_formation() -> Vec<EnemyEntry> {
+    let mut wisp = EnemyEntry::new("Wisp", 12, 2);
+    wisp.attack_type = DamageType::Solar;
+    // A guardian's hoard: enough essence to corrupt the player mid-fight.
+    wisp.essence = Reward {
+        solar: 30,
+        lunar: 25,
+    };
+
+    let mut snake = EnemyEntry::new("Snake", 24, 3);
+    // Blunt force barely scratches it...
+    snake.resistances.physical = DamageResponse::Resistant(3);
+    // ...but its venom lands on Health, past both shields.
+    snake.innate_poison = Some(PoisonStatus {
+        damage_per_tick: balance::POISON_DAMAGE_PER_TICK,
+        rounds: balance::POISON_ROUNDS,
+    });
+
+    let mut gargoyle = EnemyEntry::new("Gargoyle", 30, 4);
+    // Elemental attacks are shrugged off, so only sustained pressure kills it.
+    gargoyle.resistances.solar = DamageResponse::Resistant(6);
+    gargoyle.essence = Reward { solar: 8, lunar: 4 };
+
+    vec![wisp, snake, gargoyle]
 }
 
 /// A stability investment: stays focused, never corrupts, reaches Unique.
 fn stable_build() {
     println!("-- Stable build (stability 80, +20% energy item) --");
     let mut stats = CharacterStats::new(10, 5, 80);
-    let mut state = UniquenessState::Blank;
+    let mut uniqueness = UniquenessState::Blank;
     let mut items = vec![Item::new(20)];
     let enemies = [(6, 4), (8, 5), (10, 6), (12, 7), (14, 8)];
 
     for (round, (potency, defense)) in enemies.into_iter().enumerate() {
-        let hero = combatant(12, 8, &stats, &state);
+        let hero = combatant(12, 8, &stats, &uniqueness);
         let foe = Combatant::new(potency, defense, CharacterStats::new(0, 0, 50));
         let encounter = Encounter {
             name: "Stable Path",
@@ -57,8 +158,8 @@ fn stable_build() {
         if outcome.winner == Side::Attacker {
             rules::apply_reward(&mut stats, &outcome.reward, &items);
         }
-        state = advance(&mut state, &stats, &mut items);
-        report(round + 1, &hero, &stats, &state, &outcome);
+        uniqueness = advance(&mut uniqueness, &stats, &mut items);
+        report(round + 1, &hero, &stats, &uniqueness, &outcome);
     }
 }
 
@@ -67,12 +168,12 @@ fn stable_build() {
 fn hot_build() {
     println!("-- Hot build (stability 30, physical item) --");
     let mut stats = CharacterStats::new(5, 5, 30);
-    let mut state = UniquenessState::Blank;
+    let mut uniqueness = UniquenessState::Blank;
     let mut items = vec![Item::new(0)];
     let enemies = [(6, 4), (8, 5), (10, 6), (12, 7), (14, 8), (10, 6)];
 
     for (round, (potency, defense)) in enemies.into_iter().enumerate() {
-        let hero = combatant(12, 8, &stats, &state);
+        let hero = combatant(12, 8, &stats, &uniqueness);
         let foe = Combatant::new(potency, defense, CharacterStats::new(0, 0, 50));
         let encounter = Encounter {
             name: "Hot Path",
@@ -82,12 +183,12 @@ fn hot_build() {
         if outcome.winner == Side::Attacker {
             rules::apply_reward(&mut stats, &outcome.reward, &[]);
         }
-        state = advance(&mut state, &stats, &mut items);
-        report(round + 1, &hero, &stats, &state, &outcome);
+        uniqueness = advance(&mut uniqueness, &stats, &mut items);
+        report(round + 1, &hero, &stats, &uniqueness, &outcome);
 
         if round == 4 {
             // The Era 6 Elixir: purification without resetting energy.
-            state = rules::purify(&state).unwrap_or_else(|| state.clone());
+            uniqueness = rules::purify(&uniqueness).unwrap_or_else(|| uniqueness.clone());
             println!(
                 "    -> Era 6 Elixir: purified, signature unchanged ({}), item condition stays at {}",
                 stats.signature(),
@@ -97,7 +198,7 @@ fn hot_build() {
     }
     println!(
         "    final: state={:?} signature={} condition={} (degradation is permanent)",
-        state,
+        uniqueness,
         stats.signature(),
         items.first().map_or(0, |item| item.condition)
     );
@@ -108,12 +209,12 @@ fn hot_build() {
 fn threshold_runner() {
     println!("-- Threshold runner (stability 50, big essence jump) --");
     let mut stats = CharacterStats::new(30, 35, 50);
-    let mut state = UniquenessState::Blank;
+    let mut uniqueness = UniquenessState::Blank;
     let mut items: Vec<Item> = vec![];
     let enemies = [(8, 5), (10, 6), (10, 6), (12, 7)];
 
     for (round, (potency, defense)) in enemies.into_iter().enumerate() {
-        let hero = combatant(12, 8, &stats, &state);
+        let hero = combatant(12, 8, &stats, &uniqueness);
         let foe = Combatant::new(potency, defense, CharacterStats::new(0, 0, 50));
         let rewards = if round == 0 {
             // A guardian drops a hoard: one huge essence jump.
@@ -138,8 +239,8 @@ fn threshold_runner() {
         if outcome.winner == Side::Attacker {
             rules::apply_reward(&mut stats, &outcome.reward, &[]);
         }
-        state = advance(&mut state, &stats, &mut items);
-        report(round + 1, &hero, &stats, &state, &outcome);
+        uniqueness = advance(&mut uniqueness, &stats, &mut items);
+        report(round + 1, &hero, &stats, &uniqueness, &outcome);
     }
 }
 
@@ -148,13 +249,13 @@ fn combatant(
     potency: i32,
     defense: i32,
     stats: &CharacterStats,
-    state: &UniquenessState,
+    uniqueness: &UniquenessState,
 ) -> Combatant {
     Combatant {
         potency,
         defense,
         stats: *stats,
-        state: state.clone(),
+        state: uniqueness.clone(),
     }
 }
 
@@ -162,35 +263,35 @@ fn combatant(
 /// while corrupted, expire transformations, evaluate the uniqueness
 /// threshold, then corruption.
 fn advance(
-    state: &mut UniquenessState,
+    uniqueness: &mut UniquenessState,
     stats: &CharacterStats,
     items: &mut [Item],
 ) -> UniquenessState {
-    if matches!(*state, UniquenessState::Corrupted) {
+    if matches!(*uniqueness, UniquenessState::Corrupted) {
         rules::degrade_items(items, stats.degradation_rate());
     }
-    if let Some(next) = rules::tick_transformed(state) {
-        *state = next;
+    if let Some(next) = rules::tick_transformed(uniqueness) {
+        *uniqueness = next;
     }
     if let Some(next) = rules::uniqueness_transition(
-        state,
+        uniqueness,
         stats,
         TransformationKind::Solar,
         balance::DEFAULT_UNIQUE_ABILITY,
     ) {
-        *state = next;
+        *uniqueness = next;
     }
-    if let Some(next) = rules::corruption_transition(state, stats) {
-        *state = next;
+    if let Some(next) = rules::corruption_transition(uniqueness, stats) {
+        *uniqueness = next;
     }
-    state.clone()
+    uniqueness.clone()
 }
 
 fn report(
     round: usize,
     hero: &Combatant,
     stats: &CharacterStats,
-    state: &UniquenessState,
+    uniqueness: &UniquenessState,
     outcome: &CombatOutcome,
 ) {
     let result = match outcome.winner {
@@ -206,7 +307,7 @@ fn report(
         stats.stability,
         hero.effective_potency(),
         hero.effective_defense(),
-        state,
+        uniqueness,
         outcome.reward,
     );
 }

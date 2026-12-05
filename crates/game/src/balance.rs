@@ -9,6 +9,39 @@
 //! Percentage-style constants are expressed in per-mille (1000 = 100%) so
 //! the whole combat loop stays in exact integer math.
 
+use crate::combat::Reward;
+
+/// Health every battle combatant starts with when its stat block sets none.
+pub const BATTLE_START_HEALTH: i32 = 30;
+
+/// Magical shield every battle combatant starts with when its stat block
+/// sets none.
+pub const BATTLE_START_MAGICAL_SHIELD: i32 = 8;
+
+/// Physical shield every battle combatant starts with when its stat block
+/// sets none.
+pub const BATTLE_START_PHYSICAL_SHIELD: i32 = 8;
+
+/// Flat damage reduction assumed for a damage type a stat table does not
+/// resist.
+pub const DEFAULT_RESISTANCE: i32 = 0;
+
+/// Essence an enemy with no stat-table reward of its own drops on defeat.
+pub const DEFAULT_ENEMY_ESSENCE: Reward = Reward { solar: 6, lunar: 3 };
+
+/// Rounds a round-based battle can run before it is called a stalemate.
+///
+/// A safety bound, not a pacing knob: a battle where neither side can
+/// damage the other (both immune to each other's damage type, say) would
+/// otherwise never terminate.
+pub const MAX_BATTLE_ROUNDS: u32 = 40;
+
+/// Health an active poison status removes from its target per round.
+pub const POISON_DAMAGE_PER_TICK: i32 = 2;
+
+/// Rounds an applied poison status lasts, counting the round it lands in.
+pub const POISON_ROUNDS: u32 = 3;
+
 /// Energy signature at or above which a `Blank` character triggers a
 /// Uniqueness event.
 pub const UNIQUENESS_THRESHOLD: i32 = 100;

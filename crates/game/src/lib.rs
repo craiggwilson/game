@@ -5,6 +5,7 @@
 //! but does not include rendering or windowing dependencies.
 
 pub mod balance;
+pub mod battle;
 pub mod combat;
 pub mod components;
 pub mod plugins;

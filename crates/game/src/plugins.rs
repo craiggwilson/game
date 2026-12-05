@@ -26,5 +26,8 @@ impl Plugin for GamePlugin {
             )
                 .chain(),
         );
+        // The battle exchange reads the same components the lifecycle systems
+        // above write, so it runs after them.
+        app.add_systems(bevy::app::Update, systems::battle_round_system);
     }
 }

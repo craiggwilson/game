@@ -61,8 +61,59 @@ As your `Energy Signature` increases, your UI and character sprite change (from 
 - [x] **Basic Item Model**: Implement `Physical` vs `Energy` item types and their effects on stats. (Minimal for now: items carry an energy modifier that scales essence gains and a condition that corruption degrades permanently. Full itemization is Phase 3.)
 - [x] **Combat Logic**: Implement the auto-battle math (Potency vs Defense, adjusted by Energy). (Deterministic resolution in `crates/game/src/combat.rs`; victories grant essence rewards that feed the signature.)
 - [x] **The Threshold**: Implement the "Uniqueness" trigger and the "Corruption" debuff. (Pure state machines in `crates/game/src/rules.rs`, wired by ECS systems in `systems.rs`.)
+- [x] **Round-Based Combat**: Implement Health, the two shields, damage types, poison, and the round loop. (Pure model and resolution in `crates/game/src/battle.rs`, driven over components by `systems::battle_round_system`.)
 
-## 5. Finalized Core Mechanics & Balance Constants
+## 5. Round-Based Combat
+
+Battles play out in rounds rather than as a single exchange, so shields,
+statuses, and mid-fight energy growth all have somewhere to happen.
+Implemented as pure functions over plain data in `crates/game/src/battle.rs`;
+the ECS layer is a thin wrapper that drives the same functions over components.
+
+### Two Shields
+
+Every combatant carries a **physical shield** and a **magical shield** in front
+of its Health. Physical damage is absorbed by the physical shield, solar and
+lunar damage by the magical shield, and any overflow past a broken shield
+carries straight into Health. Shields never regenerate on their own — putting
+one back is an item or ability effect, which is the hook `rebuild_shield`
+exists for.
+
+### Damage Types
+
+Four types exist: **physical**, **solar**, **lunar**, and **poison**. Each
+combatant attacks with exactly one type and carries a per-type
+resistance/immunity profile. Resistance is a flat reduction applied once, up
+front, before the damage is split between shield and Health; immunity reduces
+the hit to nothing. Because a single attack type cannot answer every profile,
+immunities force loadouts that cover more than one type.
+
+**Poison** is the odd one out: it bypasses both shields and ticks Health every
+round until its duration runs out or a cleansing effect removes it. That is
+what makes it the answer to a shielded or immune target — and the reason an
+innately poisonous enemy is dangerous even against a heavily shielded player.
+
+### Rounds, Rewards, and Corruption
+
+One round resolves in a fixed order:
+
+1. Poison ticks on everyone still standing.
+2. The player strikes the frontmost surviving enemy.
+3. Every surviving enemy strikes back (an innate poison ability lands with its
+   strike).
+4. One energy and lifecycle tick for the player.
+
+An enemy is removed the instant its Health reaches zero and grants its essence
+**immediately**, not at victory. That is the point: a kill mid-fight can push
+the signature past the corruption margin, so the corruption check in step 4
+can hand the player a potency bonus — and permanent item rot — while the
+battle is still running.
+
+The loop is bounded by a round cap so that a fight neither side can win (both
+immune to the other's damage type, say) terminates as a stalemate instead of
+running forever.
+
+## 6. Finalized Core Mechanics & Balance Constants
 
 These match `crates/game/src/balance.rs` exactly; tuning is a one-file change.
 All percentage-style combat modifiers are expressed in per-mille (1000 = 100%)
@@ -70,6 +121,14 @@ so resolution stays in exact integer math.
 
 | Constant | Value | Meaning |
 | --- | --- | --- |
+| `BATTLE_START_HEALTH` | 30 | Health a combatant starts with when its stat block sets none. |
+| `BATTLE_START_MAGICAL_SHIELD` | 8 | Magical shield a combatant starts with when its stat block sets none. |
+| `BATTLE_START_PHYSICAL_SHIELD` | 8 | Physical shield a combatant starts with when its stat block sets none. |
+| `DEFAULT_RESISTANCE` | 0 | Flat reduction assumed for a damage type a stat table does not resist. |
+| `DEFAULT_ENEMY_ESSENCE` | 6 solar, 3 lunar | Essence an enemy with no stat-table reward of its own drops on defeat. |
+| `MAX_BATTLE_ROUNDS` | 40 | Rounds a battle can run before it is called a stalemate (a safety bound, not a pacing knob). |
+| `POISON_DAMAGE_PER_TICK` | 2 Health/round | Health an active poison status removes per round, past both shields. |
+| `POISON_ROUNDS` | 3 | Rounds an applied poison status lasts, counting the round it landed in. |
 | `UNIQUENESS_THRESHOLD` | 100 | Signature at/above which a Blank character triggers a Uniqueness event. |
 | `CORRUPTION_MARGIN` | 20 | Signature above `stability + 20` triggers corruption. |
 | `UNIQUE_STABILITY_REQUIREMENT` | 60 | Minimum stability at threshold crossing for the permanent Unique outcome (otherwise: temporary Transformation). |
@@ -83,7 +142,10 @@ so resolution stays in exact integer math.
 
 Combat resolution: `effective_potency = potency * (1 + energy_factor + state_bonus)`,
 where the energy factor is positive when the signature is below stability
-(focused) and negative when above (unstable). The attacker wins when effective
-potency strictly exceeds the defender's effective defense; ties go to the
-defender. Corruption is the lever: run hot for power and accept permanent item
-rot, or invest in stability for control.
+(focused) and negative when above (unstable). Corruption is the lever: run hot
+for power and accept permanent item rot, or invest in stability for control.
+
+The instant encounter model in `combat.rs` still decides a fight by comparing
+effective potency against effective defense, with ties going to the defender;
+the round loop in `battle.rs` shares the same `effective_power` scaling, so
+corruption and transformation swing damage identically in both.

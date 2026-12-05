@@ -258,22 +258,22 @@ mod tests {
     fn transformed_expires_back_to_blank_with_energy_unchanged() {
         let stats = blank_stats(60, 60, 30);
         let original = stats;
-        let mut state = UniquenessState::Transformed {
+        let mut uniqueness = UniquenessState::Transformed {
             kind: TransformationKind::Solar,
             ticks: balance::TRANSFORMED_TICKS,
         };
         // Ticks 3 -> 2 -> 1 -> expired.
-        state = tick_transformed(&state).unwrap();
+        uniqueness = tick_transformed(&uniqueness).unwrap();
         assert_eq!(
-            state,
+            uniqueness,
             UniquenessState::Transformed {
                 kind: TransformationKind::Solar,
                 ticks: balance::TRANSFORMED_TICKS - 1
             }
         );
-        state = tick_transformed(&state).unwrap();
-        state = tick_transformed(&state).unwrap();
-        assert_eq!(state, UniquenessState::Blank);
+        uniqueness = tick_transformed(&uniqueness).unwrap();
+        uniqueness = tick_transformed(&uniqueness).unwrap();
+        assert_eq!(uniqueness, UniquenessState::Blank);
         // Expiry never touches accumulated energy.
         assert_eq!(stats, original);
         // Ticking a non-transformed state does nothing.
@@ -337,7 +337,7 @@ mod tests {
         let mut calm_items = items.clone();
         degrade_items(&mut calm_items, calm.degradation_rate());
         assert_eq!(
-            calm_items[0].condition,
+            calm_items.first().expect("an item").condition,
             100 - balance::CORRUPTION_DEGRADATION_BASE
         );
 
@@ -346,12 +346,12 @@ mod tests {
         let rate = hot.degradation_rate();
         assert!(rate > balance::CORRUPTION_DEGRADATION_BASE);
         degrade_items(&mut items, rate);
-        let after_first = items[0].condition;
+        let after_first = items.first().expect("an item").condition;
         degrade_items(&mut items, rate);
-        assert!(items[0].condition < after_first);
+        assert!(items.first().expect("an item").condition < after_first);
         // Condition floors at zero.
         degrade_items(&mut items, i32::MAX / 2);
-        assert_eq!(items[0].condition, 0);
+        assert_eq!(items.first().expect("an item").condition, 0);
     }
 
     #[test]

@@ -59,22 +59,9 @@ impl Combatant {
 
     /// Effective potency after the energy factor and state bonuses, in
     /// whole points.
-    ///
-    /// The energy factor is positive when the signature is below stability
-    /// (focused) and negative when above (unstable), capped by
-    /// [`balance::COMBAT_FACTOR_CAP`]. A `Transformed` character adds
-    /// [`balance::TRANSFORMED_POTENCY_BONUS`]; a `Corrupted` one adds a
-    /// bonus scaled by instability (`signature - stability`).
     #[must_use]
     pub fn effective_potency(&self) -> i32 {
-        let bonus = match &self.state {
-            UniquenessState::Transformed { .. } => balance::TRANSFORMED_POTENCY_BONUS,
-            UniquenessState::Corrupted => {
-                balance::CORRUPTION_POTENCY_PER_UNSTABLE * self.stats.instability()
-            }
-            UniquenessState::Blank | UniquenessState::Unique { .. } => 0,
-        };
-        scale(self.potency, energy_factor(&self.stats) + bonus)
+        effective_power(self.potency, &self.stats, &self.state)
     }
 
     /// Effective defense after the energy factor, in whole points and never
@@ -126,6 +113,30 @@ pub fn resolve_combat(
         winner,
         reward: primary,
     }
+}
+
+/// Effective offensive power in whole points: raw potency scaled by the
+/// energy factor plus any state bonus.
+///
+/// The energy factor is positive when the signature is below stability
+/// (focused) and negative when above (unstable), capped by
+/// [`balance::COMBAT_FACTOR_CAP`]. A `Transformed` character adds
+/// [`balance::TRANSFORMED_POTENCY_BONUS`]; a `Corrupted` one adds a bonus
+/// scaled by instability (`signature - stability`).
+///
+/// Shared by the instant [`Combatant`] resolution and the round-based loop
+/// in [`crate::battle`], so corruption and transformation swing damage the
+/// same way in both combat models.
+#[must_use]
+pub fn effective_power(potency: i32, stats: &CharacterStats, uniqueness: &UniquenessState) -> i32 {
+    let bonus = match uniqueness {
+        UniquenessState::Transformed { .. } => balance::TRANSFORMED_POTENCY_BONUS,
+        UniquenessState::Corrupted => {
+            balance::CORRUPTION_POTENCY_PER_UNSTABLE * stats.instability()
+        }
+        UniquenessState::Blank | UniquenessState::Unique { .. } => 0,
+    };
+    scale(potency, energy_factor(stats) + bonus)
 }
 
 /// The combat energy factor in per-mille: positive when focused
@@ -249,7 +260,7 @@ mod tests {
                 kind: TransformationKind::Solar,
                 ticks: 1,
             },
-            ..plain.clone()
+            ..plain
         };
         // +50% on top of the capped focus factor.
         assert_eq!(transformed.effective_potency(), 18);

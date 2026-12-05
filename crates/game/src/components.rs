@@ -14,7 +14,10 @@ pub struct Equipment {
 }
 
 /// Health component.
-#[derive(Component)]
+///
+/// The whittle-down resource of a round-based battle: shields absorb first,
+/// then Health, and reaching zero ends the fight.
+#[derive(Component, Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Health {
     /// Current health points.
     pub current: i32,
@@ -28,6 +31,17 @@ impl Health {
     pub const fn new(max: i32) -> Self {
         Self { current: max, max }
     }
+}
+
+/// Marks an entity as a member of the enemy formation.
+///
+/// Query order is unspecified, so the battle systems sort on `index` rather
+/// than on entity order: the lowest index is frontmost, and that is the
+/// enemy the player strikes.
+#[derive(Component)]
+pub struct Enemy {
+    /// Position in the formation, frontmost being `0`.
+    pub index: usize,
 }
 
 /// An item carried by a character.

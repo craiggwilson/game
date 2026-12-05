@@ -1,0 +1,8 @@
+max_width = 100
+
+# Import ordering: std → external crates → internal (crate::)
+# Note: group_imports and imports_granularity require nightly rustfmt.
+# To enforce on nightly: set RUSTUP_TOOLCHAIN=nightly and uncomment below.
+# group_imports = "StdExternalCrate"
+# imports_granularity = "Crate"
+reorder_imports = true

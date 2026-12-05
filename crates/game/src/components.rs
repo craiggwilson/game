@@ -2,9 +2,16 @@
 
 use bevy::ecs::component::Component;
 
-/// Marks an entity as the player.
+/// Equipment carried by a character entity.
+///
+/// Items are kept on the character rather than as separate entities because
+/// the core rules only need the aggregated list (energy modifiers and
+/// condition) when resolving rewards and corruption.
 #[derive(Component, Default)]
-pub struct Player;
+pub struct Equipment {
+    /// Items currently carried by the character.
+    pub items: Vec<Item>,
+}
 
 /// Health component.
 #[derive(Component)]
@@ -21,4 +28,91 @@ impl Health {
     pub const fn new(max: i32) -> Self {
         Self { current: max, max }
     }
+}
+
+/// An item carried by a character.
+///
+/// Only two modifiers exist in this change: an energy modifier that scales
+/// essence gains, and a condition that corruption permanently degrades.
+/// The effective energy modifier is `energy_modifier * condition / 100`, so
+/// degradation also shrinks the item's contribution to energy growth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Item {
+    /// Percentage modifier applied to energy gains at full condition
+    /// (e.g. `20` means +20% essence).
+    pub energy_modifier: i32,
+    /// Current condition; starts at 100 and is permanently reduced while
+    /// the carrier is corrupted.
+    pub condition: i32,
+}
+
+impl Item {
+    /// Creates a new item at full condition.
+    #[must_use]
+    pub const fn new(energy_modifier: i32) -> Self {
+        Self {
+            energy_modifier,
+            condition: 100,
+        }
+    }
+
+    /// The energy modifier after condition scaling.
+    #[must_use]
+    pub const fn effective_modifier(&self) -> i32 {
+        self.energy_modifier * self.condition / 100
+    }
+}
+
+/// The lunar half of a character's energy signature.
+#[derive(Component, Default)]
+pub struct LunarEnergy(pub i32);
+
+/// Marks an entity as the player.
+#[derive(Component, Default)]
+pub struct Player;
+
+/// The solar half of a character's energy signature.
+#[derive(Component, Default)]
+pub struct SolarEnergy(pub i32);
+
+/// The character's capacity to keep high energy under control.
+#[derive(Component, Default)]
+pub struct Stability(pub i32);
+
+/// The kind of energy that drove a transformation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransformationKind {
+    /// Driven by the solar half of the signature.
+    Solar,
+    /// Driven by the lunar half of the signature.
+    Lunar,
+}
+
+/// The uniqueness lifecycle state of a character.
+///
+/// Transitions are driven only by the systems in [`crate::systems`], which
+/// compare energy and stability against the thresholds in [`crate::balance`].
+#[derive(Component, Debug, Clone, PartialEq, Eq)]
+pub enum UniquenessState {
+    /// Starting state: an ordinary character still accumulating energy.
+    Blank,
+    /// Permanent achieved state. No transition takes a `Unique` character
+    /// back out, not even corruption.
+    Unique {
+        /// The unique ability the character gained.
+        ability: String,
+    },
+    /// Temporary potency surge triggered by crossing the threshold with low
+    /// stability. Reverts to [`UniquenessState::Blank`] when its ticks
+    /// expire; energy is unchanged.
+    Transformed {
+        /// The energy type that drove the transformation.
+        kind: TransformationKind,
+        /// Remaining run ticks before the transformation reverts.
+        ticks: u32,
+    },
+    /// Loss of player control, triggered by an energy signature far above
+    /// stability. Grants a potency bonus while equipped items degrade
+    /// permanently.
+    Corrupted,
 }

@@ -4,8 +4,11 @@
 //! This crate is presentation-agnostic. It uses Bevy's ECS for data structure
 //! but does not include rendering or windowing dependencies.
 
+pub mod balance;
+pub mod combat;
 pub mod components;
 pub mod plugins;
+pub mod rules;
 pub mod systems;
 
 pub use plugins::GamePlugin;

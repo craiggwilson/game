@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the sustained round-based battle structure in which one player faces a formation of N enemies, resolving the fight in rounds until one side is eliminated.
+Defines the sustained round-based battle structure in which one player faces a formation of N enemies, resolving the fight in rounds until one side is eliminated, with per-enemy essence rewards.
 
 ## ADDED Requirements
 
@@ -11,11 +11,22 @@ The system SHALL resolve a battle as a sequence of rounds between a single playe
 
 #### Scenario: Victory clears the formation
 - **WHEN** every enemy in the formation has been defeated
-- **THEN** the battle ends in victory and grants the encounter's rewards
+- **THEN** the battle ends in victory
 
 #### Scenario: Defeat at zero Health
 - **WHEN** the player's Health reaches 0
 - **THEN** the battle ends in defeat
+
+### Requirement: Each defeated enemy immediately grants essence
+The system SHALL grant the defeated enemy's essence to the player's signature at the moment the enemy is defeated, so the player's energy signature can grow and shift mid-battle.
+
+#### Scenario: Essence feeds the signature mid-battle
+- **WHEN** an enemy is defeated
+- **THEN** that enemy's essence is added to the player's signature immediately
+
+#### Scenario: Mid-battle essence can trigger corruption
+- **WHEN** a mid-battle essence gain pushes the player's signature across the corruption margin
+- **THEN** the player enters the corrupted state on the next state tick
 
 ### Requirement: The player strikes the frontmost enemy each round
 The system SHALL have the player attack the frontmost surviving enemy once per round.

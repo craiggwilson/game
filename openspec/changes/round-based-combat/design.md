@@ -12,6 +12,7 @@ The core already has: a deterministic 1v1 `resolve_combat` (instant potency-vs-d
 - Two shields (physical, magical) that absorb damage before Health, with overflow into Health.
 - Four damage types (physical, solar, lunar, poison) mapped to shield families, with per-type resistance/immunity.
 - Poison as a damage-over-time status that bypasses shields and is cleansable.
+- Per-enemy essence rewards granted on defeat, so the player's signature can shift mid-battle.
 - All pure, unit-tested, with balance constants in `balance.rs`.
 - Round-by-round data a future presentation layer can render.
 
@@ -20,7 +21,7 @@ The core already has: a deterministic 1v1 `resolve_combat` (instant potency-vs-d
 - Rendering/visuals (presentation layer, later).
 - Shield-rebuild mechanics beyond the hook (items phase).
 - AoE attacks, enemy AI variety, meta-progression (content, later phases).
-- Elemental resistances beyond the per-type model above.
+- Specific enemy content beyond the per-enemy stat table data model.
 
 ## Decisions
 
@@ -48,9 +49,21 @@ Each combatant carries a resistance/immunity value per damage type. Immunity →
 
 Poison applies a status that ticks Health each round, bypassing shields, until it expires or is cleansed. Ties into purification mechanics. Stacking and tuning are balance concerns; the spec fixes only "ticks, bypasses, cleansable."
 
+### Rewards are per enemy, granted on defeat
+
+Each enemy in the formation carries an essence reward (from its stat table entry). Defeating an enemy grants that essence to the player's signature immediately, mid-battle — not lumped at victory. A kill can therefore shift the energy factor or trigger corruption at a dramatic moment (user: "It could turn the battle.").
+
+### Enemies are per-enemy stat tables
+
+Each enemy is defined by a stat table entry: potency, physical/magical shield, Health, per-type resistance/immunity, attack type, innate abilities (e.g., poison), and essence reward. Formations are built from these entries. This is the data model the battle loop consumes; specific enemy content is a later phase.
+
+### Poison sources differ by side
+
+The player acquires poison only from items/abilities. Enemies can innately apply poison (or other typed damage) as part of their stat table — e.g., a snake-like enemy. The poison DoT mechanic is shared; only the application sources differ.
+
 ### Energy and corruption still layer on top
 
-The energy factor and corruption potency bonus modify effective power for all damage output, so a corrupted character strips shields and lands elemental hits harder while their items rot each round. Signature does not grow mid-battle.
+The energy factor and corruption potency bonus modify effective power for all damage output, so a corrupted character strips shields and lands elemental hits harder while their items rot each round. The player's signature can grow mid-battle: each defeated enemy grants essence immediately, so a kill can shift the energy factor or push the player across the corruption margin. The per-round tick re-evaluates corruption against the current signature.
 
 ### Shields can be rebuilt — hook only
 
@@ -58,7 +71,7 @@ The model reserves a rebuild mechanism (items/abilities restore shield up to max
 
 ### Round structure
 
-Within a round: (1) poison ticks on all combatants, (2) the player strikes the frontmost surviving enemy, (3) every surviving enemy strikes the player, (4) the energy/stability/corruption state machine ticks once. Defeated enemies (Health ≤ 0) leave the formation immediately after the strike that killed them.
+Within a round: (1) poison ticks on all combatants, (2) the player strikes the frontmost surviving enemy, (3) every surviving enemy strikes the player, (4) the energy/stability/corruption state machine ticks once. Defeated enemies (Health ≤ 0) leave the formation immediately after the strike that killed them and grant their essence to the player's signature.
 
 ### Relationship to combat-resolution
 
@@ -70,9 +83,10 @@ The instant `resolve_combat` remains available as a single-clash primitive. The 
 - [Risk] Shield rebuild could outpace stripping and stall fights → Mitigation: rebuild mechanics deferred to items phase with attrition bounds as a stated requirement there.
 - [Risk] Damage scaling could one-shot → Mitigation: balance Health/shield values vs potency in `balance.rs`, tune via sim harness.
 - [Risk] Four types × two shields × resistances is a large test matrix → Mitigation: unit-test each mapping and one immunity/resistance case per type.
+- [Risk] Mid-battle essence gain can backfire — signature growth lowers the energy factor or triggers corruption at a bad moment → Mitigation: that is the intended tension ("it could turn the battle"); tune essence values in `balance.rs`.
 
-## Open Questions
+## Resolved (was Open Questions)
 
-- **Reward timing:** essence granted once on victory (default), or per enemy defeated (mid-battle signature growth)?
-- **Enemy variety:** identical-stat enemies (simplest) or per-enemy stat tables (content)?
-- **Poison application:** which attacks/statuses apply poison — item-driven only for now, or a baseline enemy ability?
+- **Reward timing:** per enemy defeated, granted immediately mid-battle — a kill can shift the energy factor or trigger corruption.
+- **Enemy variety:** per-enemy stat tables.
+- **Poison application:** item-driven for the player; enemies can apply innately via their stat table.

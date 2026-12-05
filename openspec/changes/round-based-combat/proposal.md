@@ -6,9 +6,10 @@ Combat is currently a single instant resolution: one potency-vs-defense comparis
 
 ## What Changes
 
-- New capability `round-based-combat`: sustained rounds between the player and a formation of N enemies; each round the player strikes the frontmost enemy and every survivor strikes back; win/loss and a per-round energy tick.
+- New capability `round-based-combat`: sustained rounds between the player and a formation of N enemies drawn from per-enemy stat tables; each round the player strikes the frontmost enemy and every survivor strikes back; each defeated enemy immediately grants essence (the player's signature can shift mid-battle); win/loss and a per-round energy tick.
 - New capability `shield-defense`: physical and magical shields that absorb damage before Health, with overflow past a broken shield carrying into Health, and a rebuild hook.
 - New capability `damage-types`: physical, solar, lunar, and poison damage; physical targets the physical shield, solar/lunar target the magical shield; poison is damage-over-time that bypasses shields; per-type resistance and immunity.
+- Enemies are built from per-enemy stat tables (potency, shields, Health, resistances, attack type, innate abilities, essence reward); the player's poison is item-driven only, but enemies can innately apply poison or other typed damage.
 - `Health` (currently a regen-only placeholder) becomes the whittle-down resource; the two shields are the first line of defense.
 - Headless implementation in `crates/game` with unit tests; no rendering. A future presentation layer renders the round-by-round data this produces.
 
@@ -16,7 +17,7 @@ Combat is currently a single instant resolution: one potency-vs-defense comparis
 
 ### New Capabilities
 
-- `round-based-combat`: the sustained 1-vs-N round loop — rounds, frontmost targeting, player-first order, swarm counterattacks, win/loss, and the per-round energy tick.
+- `round-based-combat`: the sustained 1-vs-N round loop — rounds, frontmost targeting, player-first order, swarm counterattacks, per-enemy essence rewards, win/loss, and the per-round energy tick.
 - `shield-defense`: depletable physical and magical shields, overflow into Health, and the rebuild hook.
 - `damage-types`: the physical/solar/lunar/poison type list, type-to-shield mapping, per-type resistance/immunity, and poison damage-over-time.
 

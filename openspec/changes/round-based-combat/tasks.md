@@ -2,7 +2,7 @@
 
 ## 1. Combat Data Model & Balance
 
-- [ ] 1.1 Extend the combat data model: per-combatant Health, physical shield, magical shield, potency, damage-type profile (attack type + per-type resistance/immunity), poison status, round counter, battle result — as plain data in `crates/game`; add shield/Health/resistance/poison constants to `balance.rs`; verify `cargo check` and `cargo clippy --all -- --no-deps` pass.
+- [ ] 1.1 Extend the combat data model: per-combatant Health, physical shield, magical shield, potency, damage-type profile (attack type + per-type resistance/immunity), poison status, round counter, battle result — plus per-enemy stat table entries (potency, shields, Health, resistances, attack type, innate abilities, essence reward) — as plain data in `crates/game`; add shield/Health/resistance/poison/essence constants to `balance.rs`; verify `cargo check` and `cargo clippy --all -- --no-deps` pass.
 
 ## 2. Damage & Shield Resolution
 
@@ -11,7 +11,7 @@
 
 ## 3. Round Loop
 
-- [ ] 3.1 Implement the pure round loop (poison ticks → player strikes frontmost enemy → all survivors strike the player → energy/state tick; elimination at Health ≤ 0; victory/defeat) with unit tests covering victory, defeat, multi-enemy formation, and corruption applying per round; verify `cargo test -p game` passes.
+- [ ] 3.1 Implement the pure round loop (poison ticks → player strikes frontmost enemy → all survivors strike the player → energy/state tick; elimination at Health ≤ 0; per-enemy essence granted on defeat; victory/defeat) with unit tests covering victory, defeat, multi-enemy formation, mid-battle essence/signature shift (including a corruption trigger), and corruption applying per round; verify `cargo test -p game` passes.
 
 ## 4. ECS Integration
 
@@ -24,5 +24,5 @@
 
 ## Workflow follow-up
 
-- Resolve the Open Questions (reward timing, enemy variety, poison application) before or during apply.
+- Open Questions resolved (reward timing, enemy variety, poison application) — recorded in design.md.
 - Archive this change once all tasks are complete and the simulation output has been reviewed.

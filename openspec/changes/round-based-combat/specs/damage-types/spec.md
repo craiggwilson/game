@@ -55,3 +55,14 @@ The system SHALL allow a loadout to include attacks of more than one type so tha
 #### Scenario: Countering an immunity
 - **WHEN** an enemy is immune to physical damage
 - **THEN** a player carrying solar, lunar, or poison damage can still deal damage to that enemy
+
+### Requirement: Poison and ability sources differ by side
+The system SHALL source the player's poison only from items or abilities, and SHALL allow enemies to innately apply poison or other typed damage as part of their stat table.
+
+#### Scenario: An enemy poisons innately
+- **WHEN** an enemy with an innate poison ability attacks the player
+- **THEN** the player is poisoned without the player carrying any poison item
+
+#### Scenario: The player's poison is item-driven
+- **WHEN** the player applies poison
+- **THEN** it comes from an equipped item or ability, not from an innate trait

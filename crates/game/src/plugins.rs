@@ -13,7 +13,6 @@ pub struct GamePlugin;
 
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut bevy::app::App) {
-        app.add_systems(bevy::app::Update, systems::tick);
         // Explicit order: expire transformations first, then re-evaluate
         // the uniqueness threshold, then run corruption last so a
         // threshold crossing always takes precedence over corrupting.

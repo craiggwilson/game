@@ -8,7 +8,7 @@ use bevy::prelude::*;
 use crate::balance;
 use crate::battle::BattleCombatant;
 use crate::components::{
-    Enemy, Equipment, Health, LunarEnergy, Player, SolarEnergy, Stability, TransformationKind,
+    Enemy, Equipment, LunarEnergy, Player, SolarEnergy, Stability, TransformationKind,
     UniquenessState,
 };
 use crate::rules::{self, CharacterStats};
@@ -23,12 +23,6 @@ type Formation<'w, 's> = Query<
     (Entity, &'static mut BattleCombatant, &'static Enemy),
     (With<Enemy>, Without<Player>),
 >;
-
-/// Sets up the initial game state.
-pub fn setup(mut commands: Commands) {
-    // Spawn a player entity for testing
-    commands.spawn((crate::components::Player, Health::new(100)));
-}
 
 /// Advances every `Transformed` state by one run tick, reverting it to
 /// `Blank` when its duration expires. Energy is untouched.
@@ -172,16 +166,6 @@ fn frontmost(order: &[(Entity, usize)], enemies: &Formation) -> Option<Entity> {
     })
 }
 
-/// A simple system that ticks every frame.
-pub fn tick(mut query: Query<&mut Health>) {
-    // Placeholder: just verify we can access components.
-    for mut health in &mut query {
-        // Example logic: slowly regenerate health
-        if health.current < health.max {
-            health.current = (health.current + 1).min(health.max);
-        }
-    }
-}
 #[cfg(test)]
 mod tests {
     use super::*;

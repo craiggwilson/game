@@ -1,0 +1,57 @@
+# Tasks
+
+## 1. Balance constants (balance.rs)
+
+- [ ] 1.1 Add `ItemArchetype` profiles: per-archetype stability modifier, weight,
+  and pressure constants (`PHYSICAL_*`, `MAGIC_*`, `ARTIFACT_*`).
+- [ ] 1.2 Add weight-capacity constants (`BASE_WEIGHT_CAPACITY`,
+  `CAPACITY_PER_STABILITY`) and the effective-stability floor
+  (`MIN_EFFECTIVE_STABILITY`).
+- [ ] 1.3 Add the affinity table: one or two example affinities (e.g.
+  Solar-Lunar Alignment) mapping a match over the equipped set to a bonus, with
+  their magnitudes as constants.
+- [ ] 1.4 Add pure lookups `archetype_stability`, `archetype_weight`,
+  `archetype_pressure` and `weight_capacity(base_stability)`.
+
+## 2. Item component (components.rs)
+
+- [ ] 2.1 Add `archetype: ItemArchetype` to `Item`; extend `Item::new` to take
+  (or default) the archetype and update every `Item` literal in the crate and
+  tests so the field is set.
+- [ ] 2.2 Confirm `Item` stays `Copy`-safe (the new field is `Copy`); keep the
+  existing `Clone` derive and doc comment accurate.
+
+## 3. Itemization rules (new itemization.rs)
+
+- [ ] 3.1 Implement `net_stability_modifier(items)`, `total_weight(items)`,
+  `total_pressure(items)` as pure folds over archetype profiles.
+- [ ] 3.2 Implement `effective_stability(base, items)` (base + net modifier,
+  floored at `MIN_EFFECTIVE_STABILITY`).
+- [ ] 3.3 Implement `can_equip(items, candidate, base_stability)` against
+  `weight_capacity`.
+- [ ] 3.4 Implement `affinity_bonus(items)` over the balance affinity table,
+  returning `Option<AffinityBonus>`.
+- [ ] 3.5 Unit tests: physical raises net stability, magic adds pressure with no
+  weight, artifact swings both ways; capacity rises with stability; an
+  overweight candidate is rejected; a negative net modifier floors correctly; an
+  unmatched set yields no affinity bonus.
+
+## 4. Wire effective stability + pressure (systems.rs)
+
+- [ ] 4.1 In `uniqueness_system` and `corruption_system`, build `CharacterStats`
+  from `effective_stability(base, items)` and carry pressure into the signature
+  side, leaving `rules.rs` untouched.
+- [ ] 4.2 Ensure pressure is applied only at corruption/uniqueness stat
+  construction, never in `apply_reward` (no essence double-count).
+- [ ] 4.3 Add a regression test: an unequipped character's stats equal the base
+  stability/signature (no-item path byte-identical).
+- [ ] 4.4 Add a system test: pressurized/stability-shifting gear moves the
+  corruption outcome as the MODIFIED `stability-and-corruption` scenarios state.
+
+## 5. Verification
+
+- [ ] 5.1 `cargo test` green (new itemization tests + existing 81 still pass).
+- [ ] 5.2 `cargo clippy --all --all-targets -- -D warnings` exit 0.
+- [ ] 5.3 `cargo fmt --check` exit 0.
+- [ ] 5.4 `openspec validate "itemization"` valid.
+- [ ] 5.5 Commit locally with jj (no push).

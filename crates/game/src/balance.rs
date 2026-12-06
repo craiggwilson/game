@@ -93,6 +93,12 @@ pub const COMBAT_FACTOR_CAP: i32 = 250;
 /// real abilities exist (content is Phase 3).
 pub const DEFAULT_UNIQUE_ABILITY: &str = "Uniqueness";
 
+/// Cap on the potency bonus an item loadout can stack, in per-mille.
+///
+/// Per-item magnitudes live on the effect itself; this bounds the total so
+/// stacking several potency items cannot run away with the combat math.
+pub const MAX_ITEM_POTENCY_PERMILLES: i32 = 500;
+
 /// Whether an energy signature has crossed the uniqueness threshold.
 #[must_use]
 pub const fn crosses_uniqueness_threshold(signature: i32) -> bool {

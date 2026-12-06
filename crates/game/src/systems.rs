@@ -294,8 +294,9 @@ mod tests {
                 UniquenessState::Corrupted,
                 Equipment {
                     items: vec![Item {
-                        energy_modifier: 10,
                         condition: 50,
+                        effects: Vec::new(),
+                        energy_modifier: 10,
                     }],
                 },
             ))

@@ -109,10 +109,15 @@ enemy is dangerous even against a heavily shielded player.
 One round resolves in a fixed order:
 
 1. Poison ticks on everyone still standing.
-2. The player fires its whole loadout at the formation.
-3. Every surviving enemy fires its own loadout back (an innate poison ability
+2. The equipped items' triggered effects fire (a gated rebuild, a poison the
+   item applies to the frontmost survivor); passive effects need no step,
+   because they are folded into the loadout, the potency modifier, and the
+   resistance profile where those are read.
+3. The player fires its whole loadout — its own attacks plus whatever the
+   items grant — at the formation.
+4. Every surviving enemy fires its own loadout back (an innate poison ability
    lands once per enemy, however wide that enemy's loadout is).
-4. One energy and lifecycle tick for the player.
+5. One energy and lifecycle tick for the player.
 
 Each of the player's attacks targets the frontmost survivor *at that moment*,
 so a kill carries the rest of the volley onto the next enemy instead of
@@ -120,7 +125,7 @@ wasting it. An attack with nothing left to hit simply ends the volley.
 
 An enemy is removed the instant its Health reaches zero and grants its essence
 **immediately**, not at victory. That is the point: a kill mid-fight can push
-the signature past the corruption margin, so the corruption check in step 4
+the signature past the corruption margin, so the corruption check in step 5
 can hand the player a potency bonus — and permanent item rot — while the
 battle is still running.
 
@@ -152,13 +157,16 @@ so resolution stays in exact integer math.
 | `CORRUPTION_POTENCY_PER_UNSTABLE` | +10‰ per point | Corruption potency bonus per point of instability (`signature - stability`). |
 | `CORRUPTION_DEGRADATION_BASE` | 1 condition/tick | Base item condition lost per corrupted tick. |
 | `CORRUPTION_DEGRADATION_PER_UNSTABLE` | 10 points | Instability per extra point of degradation per tick (30 unstable = 4/tick). |
+| `MAX_ITEM_POTENCY_PERMILLES` | +500‰ | Cap on the potency bonus stacked equipped items can contribute to the combat modifier. |
 | `COMBAT_FACTOR_DIVISOR` | 50 | Converts stability surplus (per-mille) into the combat energy factor. |
 | `COMBAT_FACTOR_CAP` | ±250‰ | Energy factor capped at ±25% of raw potency/defense. |
 
-Combat resolution: `effective_potency = potency * (1 + energy_factor + state_bonus)`,
+Combat resolution: `effective_potency = potency * (1 + energy_factor + state_bonus + item_bonus)`,
 where the energy factor is positive when the signature is below stability
-(focused) and negative when above (unstable). Corruption is the lever: run hot
-for power and accept permanent item rot, or invest in stability for control.
+(focused) and negative when above (unstable), and `item_bonus` is the capped
+potency bonus stacked equipped items contribute. Corruption is the lever: run
+hot for power and accept permanent item rot, or invest in stability for
+control.
 
 The instant encounter model in `combat.rs` still decides a fight by comparing
 effective potency against effective defense, with ties going to the defender;

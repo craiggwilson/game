@@ -9,10 +9,11 @@
 use game::balance;
 use game::battle::{
     self, Attack, Battle, BattleCombatant, DamageResponse, DamageType, EnemyEntry, PlayerCombatant,
-    PoisonStatus,
+    PoisonStatus, RoundLog,
 };
 use game::combat::{self, CombatOutcome, Combatant, Encounter, Reward, Side};
 use game::components::{Item, TransformationKind, UniquenessState};
+use game::items::{Condition, EffectKind, ItemEffect, ShieldKind};
 use game::rules::{self, CharacterStats};
 
 /// The standard reward pair offered by most encounters.
@@ -43,6 +44,39 @@ fn main() {
     threshold_runner();
     println!();
     round_based_battle();
+    println!();
+    equipped_battle();
+}
+
+/// Prints one resolved round: the player's end-of-round snapshot, then every
+/// exchange and every triggered item effect in resolution order.
+fn print_round(round: &RoundLog) {
+    println!(
+        "  round {:>2}: hp={:>2} phys_shield={:>2} mag_shield={:>2} | signature={:>3} state={:?} | {} left",
+        round.round,
+        round.player_health,
+        round.player_physical_shield,
+        round.player_magical_shield,
+        round.signature,
+        round.state,
+        round.enemies_remaining,
+    );
+    for trigger in &round.item_triggers {
+        println!(
+            "      {:<8} {:?} on {} (restored {})",
+            "item", trigger.kind, trigger.target, trigger.restored,
+        );
+    }
+    for strike in &round.strikes {
+        println!(
+            "      {:<8} {:<7} power={:>2} -> shield={:>2} health={:>2}",
+            strike.source,
+            format!("{:?}", strike.damage_type).to_lowercase(),
+            strike.damage.power,
+            strike.damage.shield,
+            strike.damage.health,
+        );
+    }
 }
 
 /// The round-based combat model: one player against a formation, resolved
@@ -75,27 +109,133 @@ fn round_based_battle() {
         battle.player.stats.signature()
     );
     for round in &battle.trace {
-        println!(
-            "  round {:>2}: hp={:>2} phys_shield={:>2} mag_shield={:>2} | signature={:>3} state={:?} | {} left",
-            round.round,
-            round.player_health,
-            round.player_physical_shield,
-            round.player_magical_shield,
-            round.signature,
-            round.state,
-            round.enemies_remaining,
-        );
-        for strike in &round.strikes {
-            println!(
-                "      {:<8} {:<7} power={:>2} -> shield={:>2} health={:>2}",
-                strike.source,
-                format!("{:?}", strike.damage_type).to_lowercase(),
-                strike.damage.power,
-                strike.damage.shield,
-                strike.damage.health,
-            );
-        }
+        print_round(round);
     }
+}
+
+/// The same model with equipment in the picture: one item per effect kind, so
+/// a single trace shows every passive fold and every triggered effect.
+///
+/// The formation is built to make each one visible. The Husk is outright
+/// immune to physical, so the attack the Sunblade grants is the only strike
+/// that reaches it and the venom vial is what bleeds it. The Brute swings hard
+/// enough to break the player's physical shield, which is what wakes the
+/// Wardstone's gated rebuild, and the Aegis Band's resistance is the difference
+/// between that swing landing on Health or not.
+fn equipped_battle() {
+    println!("-- Equipped battle (1 vs 2, one item per effect kind) --");
+    println!(
+        "items: potency +{}‰, physical resistance +{}, granted solar attack, physical rebuild +{} gated below {}, poison {}/round for {} rounds",
+        balance::MAX_ITEM_POTENCY_PERMILLES,
+        EQUIPPED_RESISTANCE,
+        EQUIPPED_REBUILD,
+        EQUIPPED_REBUILD_THRESHOLD,
+        balance::POISON_DAMAGE_PER_TICK,
+        balance::POISON_ROUNDS,
+    );
+
+    let mut battle = Battle::new(equipped_player(), equipped_formation());
+    let result = battle::resolve_battle(&mut battle);
+
+    println!(
+        "result={result:?} after {} round(s), signature={}",
+        battle.round,
+        battle.player.stats.signature()
+    );
+    for round in &battle.trace {
+        print_round(round);
+    }
+}
+
+/// Flat physical resistance the equipped items grant.
+const EQUIPPED_RESISTANCE: i32 = 3;
+
+/// Shield points the equipped rebuild restores when its gate opens.
+const EQUIPPED_REBUILD: i32 = 4;
+
+/// The physical shield level below which the rebuild's gate opens.
+const EQUIPPED_REBUILD_THRESHOLD: i32 = 4;
+
+/// An item carrying `effects`, at full condition and no energy modifier, so
+/// the demo varies combat effects and nothing else.
+const fn charm(effects: Vec<ItemEffect>) -> Item {
+    Item {
+        condition: 100,
+        effects,
+        energy_modifier: 0,
+    }
+}
+
+/// A player carrying one item per effect kind.
+fn equipped_player() -> PlayerCombatant {
+    let mut combatant = BattleCombatant::new(60, 8, 8, 8);
+    combatant.attacks = vec![Attack {
+        damage_type: DamageType::Physical,
+        potency: 8,
+    }];
+    PlayerCombatant {
+        combatant,
+        items: vec![
+            // Passive: stacks onto the energy factor inside the same `scale`.
+            charm(vec![ItemEffect {
+                kind: EffectKind::Potency(balance::MAX_ITEM_POTENCY_PERMILLES),
+                when: None,
+            }]),
+            // Passive: comes off the front of every physical hit.
+            charm(vec![ItemEffect {
+                kind: EffectKind::Resistance {
+                    amount: EQUIPPED_RESISTANCE,
+                    damage_type: DamageType::Physical,
+                },
+                when: None,
+            }]),
+            // Passive: joins the volley as a second damage type.
+            charm(vec![ItemEffect {
+                kind: EffectKind::GrantAttack(Attack {
+                    damage_type: DamageType::Solar,
+                    potency: 6,
+                }),
+                when: None,
+            }]),
+            // Triggered, gated: only once the physical shield is in trouble.
+            charm(vec![ItemEffect {
+                kind: EffectKind::RebuildShield {
+                    amount: EQUIPPED_REBUILD,
+                    which: ShieldKind::Physical,
+                },
+                when: Some(Condition::ShieldBelow {
+                    threshold: EQUIPPED_REBUILD_THRESHOLD,
+                    which: ShieldKind::Physical,
+                }),
+            }]),
+            // Triggered: the poison source the player has no innately.
+            charm(vec![ItemEffect {
+                kind: EffectKind::ApplyPoison(PoisonStatus {
+                    damage_per_tick: balance::POISON_DAMAGE_PER_TICK,
+                    rounds: balance::POISON_ROUNDS,
+                }),
+                when: None,
+            }]),
+        ],
+        stats: CharacterStats::new(10, 5, 60),
+        state: UniquenessState::Blank,
+    }
+}
+
+/// The formation the equipped loadout is pitched against.
+fn equipped_formation() -> Vec<EnemyEntry> {
+    // Blunt force does nothing here at all, so the granted solar attack and
+    // the item's poison are the only things that can reach it.
+    let mut husk = EnemyEntry::new("Husk", 16, 2);
+    husk.resistances.physical = DamageResponse::Immune;
+    husk.magical_shield = 4;
+    husk.physical_shield = 0;
+
+    // Swings hard enough to break the player's physical shield in two rounds,
+    // which is what opens the rebuild's gate.
+    let brute = EnemyEntry::new("Brute", 34, 9);
+
+    vec![husk, brute]
 }
 
 /// A focused attacker carrying a two-type loadout, on the edge of corruption.

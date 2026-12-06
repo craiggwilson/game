@@ -129,6 +129,23 @@ pub fn resolve_combat(
 /// same way in both combat models.
 #[must_use]
 pub fn effective_power(potency: i32, stats: &CharacterStats, uniqueness: &UniquenessState) -> i32 {
+    effective_power_with_item_bonus(potency, stats, uniqueness, 0)
+}
+
+/// Effective offensive power with an equipped item's per-mille potency bonus
+/// folded into the same modifier as the energy factor and the state bonus.
+///
+/// This is [`effective_power`] plus one more additive term, so item potency
+/// stacks with focus, corruption, and transformation rather than replacing
+/// any of them. The instant [`Combatant`] model carries no items and goes
+/// through [`effective_power`] instead.
+#[must_use]
+pub fn effective_power_with_item_bonus(
+    potency: i32,
+    stats: &CharacterStats,
+    uniqueness: &UniquenessState,
+    item_bonus: i32,
+) -> i32 {
     let bonus = match uniqueness {
         UniquenessState::Transformed { .. } => balance::TRANSFORMED_POTENCY_BONUS,
         UniquenessState::Corrupted => {
@@ -136,7 +153,7 @@ pub fn effective_power(potency: i32, stats: &CharacterStats, uniqueness: &Unique
         }
         UniquenessState::Blank | UniquenessState::Unique { .. } => 0,
     };
-    scale(potency, energy_factor(stats) + bonus)
+    scale(potency, energy_factor(stats) + bonus + item_bonus)
 }
 
 /// The combat energy factor in per-mille: positive when focused

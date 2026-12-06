@@ -17,6 +17,7 @@ use bevy::ecs::component::Component;
 use crate::balance;
 use crate::combat::{self, Reward};
 use crate::components::{Health, Item, UniquenessState};
+use crate::items::{self, EffectKind, ItemEffect, ShieldKind};
 use crate::rules::{self, CharacterStats};
 
 /// How the player is named in a [`RoundLog`]'s strikes.
@@ -396,8 +397,9 @@ pub struct Enemy {
 pub struct PlayerCombatant {
     /// The player's body.
     pub combatant: BattleCombatant,
-    /// Items whose energy modifier scales the essence from each defeat and
-    /// whose condition corruption degrades every round.
+    /// Items whose energy modifier scales the essence from each defeat, whose
+    /// condition corruption degrades every round, and whose combat effects
+    /// (see [`crate::items`]) shape the fight while equipped.
     pub items: Vec<Item>,
     /// Energy and stability driving the energy factor.
     pub stats: CharacterStats,
@@ -423,9 +425,15 @@ impl Battle {
     /// Starts a battle between `player` and a formation built from `entries`.
     ///
     /// The formation keeps the order it was given in; the first entry is
-    /// the frontmost enemy.
+    /// the frontmost enemy. The player's equipped items shape the fight before
+    /// the first round: resistance bonuses are folded into the profile the
+    /// mitigation math already reads, so they need no phase of their own.
+    /// Granted attacks and potency are folded in where the volley is built,
+    /// since both depend on the loadout rather than on the profile.
     #[must_use]
     pub fn new(player: PlayerCombatant, entries: Vec<EnemyEntry>) -> Self {
+        let mut player = player;
+        items::apply_resistance(&player.items, &mut player.combatant.resistances);
         Self {
             enemies: entries
                 .into_iter()
@@ -472,6 +480,24 @@ pub struct Strike {
     pub source: String,
 }
 
+/// One triggered item effect that fired in a round.
+///
+/// Triggered effects are the kinds that act on the fight rather than shaping
+/// the combatant continuously, so they land as events a renderer can show
+/// instead of as strikes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ItemTrigger {
+    /// What the effect did.
+    pub kind: EffectKind,
+    /// Shield points the effect actually put back: the gap a rebuild closed,
+    /// or zero for an effect that is not a rebuild, or one that found the
+    /// shield already full.
+    pub restored: i32,
+    /// Who the effect acted on — [`PLAYER_NAME`] for a rebuild of the
+    /// player's own shield, or the enemy's name for a poison it applied.
+    pub target: String,
+}
+
 /// One resolved round, captured so a simulation or renderer can show the
 /// progression without re-running the battle.
 ///
@@ -482,6 +508,8 @@ pub struct Strike {
 pub struct RoundLog {
     /// Enemies still standing at the end of the round.
     pub enemies_remaining: usize,
+    /// Triggered item effects that fired, in the order they resolved.
+    pub item_triggers: Vec<ItemTrigger>,
     /// Player Health at the end of the round.
     pub player_health: i32,
     /// Player magical shield at the end of the round.
@@ -551,26 +579,45 @@ fn collect_the_fallen(battle: &mut Battle) {
     }
 }
 
+/// The player's effective loadout: its own attacks plus whatever an equipped
+/// item grants, in that order.
+///
+/// Folding granted attacks in here is what lets them fire with the volley and
+/// reuse the frontmost and carry-over targeting, instead of needing a path of
+/// their own.
+fn effective_loadout(battle: &Battle) -> Vec<Attack> {
+    let mut attacks = battle.player.combatant.attacks.clone();
+    attacks.extend(items::granted_attacks(&battle.player.items));
+    attacks
+}
+
 /// Fires the player's whole loadout at the formation.
 ///
 /// Every attack lands in loadout order on whatever is frontmost *at that
 /// moment*, so a kill carries the rest of the volley onto the next survivor
 /// instead of fizzling. The energy factor depends only on the player's stats
 /// and lifecycle state, so it is the same modifier for every attack — applied
-/// to that attack's own raw potency.
+/// to that attack's own raw potency, with any item potency bonus stacked on
+/// top of it.
 fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
     // Copied out so the loadout can be iterated while the formation is
     // mutated underneath it.
-    let attacks = battle.player.combatant.attacks.clone();
+    let attacks = effective_loadout(battle);
     let stats = battle.player.stats;
     let uniqueness = battle.player.state.clone();
+    let item_bonus = items::potency_bonus(&battle.player.items);
     for attack in attacks {
         let Some(target) = battle.enemies.first_mut() else {
             // The formation is gone; the rest of the volley has nothing to
             // hit and simply ends.
             break;
         };
-        let power = combat::effective_power(attack.potency, &stats, &uniqueness);
+        let power = combat::effective_power_with_item_bonus(
+            attack.potency,
+            &stats,
+            &uniqueness,
+            item_bonus,
+        );
         let damage = target.combatant.apply_damage(attack.damage_type, power);
         log.strikes.push(Strike {
             damage,
@@ -580,6 +627,62 @@ fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
         // Re-check the formation after every attack so a kill retargets the
         // next one.
         collect_the_fallen(battle);
+    }
+}
+
+/// Fires the equipped items' triggered effects whose conditions hold.
+///
+/// Runs after poison ticks and before the player's strike, so a shield put
+/// back this round is standing when the volley lands, and a poison applied
+/// this round starts ticking next round. Passive effects need no phase: they
+/// are folded into the loadout, the potency modifier, and the resistance
+/// profile where those are read.
+fn item_effects(battle: &mut Battle, log: &mut RoundLog) {
+    let combatant = &battle.player.combatant;
+    // Copied out so the effects can be iterated while the player and the
+    // formation are mutated underneath them.
+    let firing: Vec<ItemEffect> = battle
+        .player
+        .items
+        .iter()
+        .flat_map(|item| &item.effects)
+        .copied()
+        .filter(|effect| effect.kind.is_triggered() && effect.fires(combatant))
+        .collect();
+    for effect in firing {
+        match effect.kind {
+            EffectKind::RebuildShield { amount, which } => {
+                let shield = match which {
+                    ShieldKind::Magical => &mut battle.player.combatant.magical_shield,
+                    ShieldKind::Physical => &mut battle.player.combatant.physical_shield,
+                };
+                log.item_triggers.push(ItemTrigger {
+                    kind: effect.kind,
+                    restored: shield.rebuild(amount),
+                    target: PLAYER_NAME.to_owned(),
+                });
+            }
+            EffectKind::ApplyPoison(poison) => {
+                // The item poisons whatever the volley would strike: the
+                // frontmost survivor. A cleared formation has nobody left to
+                // poison, so the effect simply does not fire.
+                let Some(enemy) = battle.enemies.first_mut() else {
+                    continue;
+                };
+                let target = enemy.entry.name.to_owned();
+                enemy.combatant.apply_poison(poison);
+                log.item_triggers.push(ItemTrigger {
+                    kind: effect.kind,
+                    restored: 0,
+                    target,
+                });
+            }
+            // Passive kinds shape the combatant continuously and are folded
+            // into the resolution elsewhere, so there is nothing here to fire
+            // for them.
+            EffectKind::GrantAttack(_) | EffectKind::Potency(_) | EffectKind::Resistance { .. } => {
+            }
+        }
     }
 }
 
@@ -640,10 +743,10 @@ fn poison_ticks(battle: &mut Battle, log: &mut RoundLog) {
 /// Resolves a battle to its end: rounds until the formation is cleared or
 /// the player falls.
 ///
-/// Each round runs poison ticks, the player's strike at the frontmost
-/// surviving enemy, a counterattack from every survivor, and one energy and
-/// lifecycle tick — in that order. The whole progression lands on
-/// [`Battle::trace`].
+/// Each round runs poison ticks, the equipped items' triggered effects, the
+/// player's strike at the frontmost surviving enemy, a counterattack from
+/// every survivor, and one energy and lifecycle tick — in that order. The
+/// whole progression lands on [`Battle::trace`].
 pub fn resolve_battle(battle: &mut Battle) -> BattleResult {
     let mut result = BattleResult::Stalemate;
     while battle.round < balance::MAX_BATTLE_ROUNDS {
@@ -651,6 +754,7 @@ pub fn resolve_battle(battle: &mut Battle) -> BattleResult {
         let mut log = round_log(battle);
 
         poison_ticks(battle, &mut log);
+        item_effects(battle, &mut log);
         player_strikes(battle, &mut log);
         // A cleared formation has nobody left to strike back.
         let cleared = battle.enemies.is_empty();
@@ -682,6 +786,7 @@ pub fn resolve_battle(battle: &mut Battle) -> BattleResult {
 fn round_log(battle: &Battle) -> RoundLog {
     RoundLog {
         enemies_remaining: battle.enemies.len(),
+        item_triggers: Vec::new(),
         player_health: battle.player.combatant.health.current,
         player_magical_shield: battle.player.combatant.magical_shield.current,
         player_physical_shield: battle.player.combatant.physical_shield.current,
@@ -1349,6 +1454,334 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// An item carrying one effect, at full condition and no energy modifier,
+    /// so a test varies the effect and nothing else.
+    fn item_with(kind: EffectKind) -> Item {
+        Item {
+            condition: 100,
+            effects: vec![ItemEffect { kind, when: None }],
+            energy_modifier: 0,
+        }
+    }
+
+    /// A focused player — stability 80 against an empty signature, which caps
+    /// the energy factor at +250 per-mille — carrying `items`.
+    fn carrying(items: Vec<Item>) -> PlayerCombatant {
+        PlayerCombatant {
+            items,
+            ..player(500, 0, 0, 80)
+        }
+    }
+
+    /// A tanky foe with no shields and no attack of its own, so every point of
+    /// power the player brings lands on Health and nothing else moves.
+    fn dummy() -> EnemyEntry {
+        let mut dummy = EnemyEntry::new("Dummy", 900, 0);
+        dummy.magical_shield = 0;
+        dummy.physical_shield = 0;
+        dummy
+    }
+
+    /// A rebuild gated on the physical shield dropping below 4.
+    fn gated_rebuild() -> Item {
+        Item {
+            condition: 100,
+            effects: vec![ItemEffect {
+                kind: EffectKind::RebuildShield {
+                    amount: 3,
+                    which: ShieldKind::Physical,
+                },
+                when: Some(items::Condition::ShieldBelow {
+                    threshold: 4,
+                    which: ShieldKind::Physical,
+                }),
+            }],
+            energy_modifier: 0,
+        }
+    }
+
+    #[test]
+    fn a_granted_attack_fires_with_the_volley() {
+        // The Golem shrugs off physical entirely, so the strike the item
+        // grants is the only one that can reach it.
+        let mut golem = EnemyEntry::new("Golem", 900, 0);
+        golem.resistances.physical = DamageResponse::Immune;
+        let mut battle = Battle::new(
+            carrying(vec![item_with(EffectKind::GrantAttack(Attack {
+                damage_type: DamageType::Solar,
+                potency: 10,
+            }))]),
+            vec![golem],
+        );
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        let fired = player_strikes_of(battle.trace.first().expect("one round logged"));
+        assert_eq!(fired.len(), 2);
+        // The player's own physical strike is nullified by the immunity...
+        assert_eq!(fired.first().map(|strike| strike.damage.power), Some(0));
+        // ...and the granted solar one lands: 13 power against the full
+        // 8-point magical shield, 5 through to Health.
+        assert_eq!(
+            fired.get(1).map(|strike| strike.damage),
+            Some(DamageReport {
+                health: 5,
+                shield: 8,
+                power: 13
+            })
+        );
+    }
+
+    #[test]
+    fn a_potency_item_raises_the_volley() {
+        // Stability 80 against an empty signature caps the energy factor at
+        // +250 per-mille, so a 10-potency strike lands as 13.
+        let mut bare = Battle::new(carrying(Vec::new()), vec![dummy()]);
+        assert_eq!(resolve_battle(&mut bare), BattleResult::Stalemate);
+        assert_eq!(
+            player_strikes_of(bare.trace.first().expect("one round logged"))
+                .first()
+                .map(|strike| strike.damage),
+            Some(DamageReport {
+                health: 13,
+                shield: 0,
+                power: 13
+            })
+        );
+
+        // Stacking another +250 per-mille on the same factor lands 15, with
+        // no new math path: one additive term inside the existing `scale`.
+        let mut empowered = Battle::new(
+            carrying(vec![item_with(EffectKind::Potency(250))]),
+            vec![dummy()],
+        );
+        assert_eq!(resolve_battle(&mut empowered), BattleResult::Stalemate);
+        assert_eq!(
+            player_strikes_of(empowered.trace.first().expect("one round logged"))
+                .first()
+                .map(|strike| strike.damage),
+            Some(DamageReport {
+                health: 15,
+                shield: 0,
+                power: 15
+            })
+        );
+    }
+
+    #[test]
+    fn stacked_potency_items_stop_at_the_cap() {
+        // Two items at the cap would stack to +1000 per-mille; the cap holds
+        // them at +500, which is where one alone lands.
+        let mut capped = Battle::new(
+            carrying(vec![
+                item_with(EffectKind::Potency(balance::MAX_ITEM_POTENCY_PERMILLES)),
+                item_with(EffectKind::Potency(balance::MAX_ITEM_POTENCY_PERMILLES)),
+            ]),
+            vec![dummy()],
+        );
+        assert_eq!(resolve_battle(&mut capped), BattleResult::Stalemate);
+        // +250 energy factor plus the capped +500 from items: 18.
+        assert_eq!(
+            player_strikes_of(capped.trace.first().expect("one round logged"))
+                .first()
+                .map(|strike| strike.damage.power),
+            Some(18)
+        );
+    }
+
+    #[test]
+    fn a_resistance_item_reduces_incoming_damage() {
+        // A 10-power bite against an 8-point shield lands 2 on Health...
+        let mut bare = Battle::new(
+            carrying(Vec::new()),
+            vec![EnemyEntry::new("Brute", 900, 10)],
+        );
+        assert_eq!(resolve_battle(&mut bare), BattleResult::Stalemate);
+        assert_eq!(
+            bare.trace.first().expect("one round logged").player_health,
+            498
+        );
+
+        // ...and a +4 physical resistance item takes 4 off the front, so the
+        // shield swallows the whole hit and Health is untouched.
+        let mut guarded = Battle::new(
+            carrying(vec![item_with(EffectKind::Resistance {
+                amount: 4,
+                damage_type: DamageType::Physical,
+            })]),
+            vec![EnemyEntry::new("Brute", 900, 10)],
+        );
+        assert_eq!(resolve_battle(&mut guarded), BattleResult::Stalemate);
+        assert_eq!(
+            guarded
+                .trace
+                .first()
+                .expect("one round logged")
+                .player_health,
+            500
+        );
+    }
+
+    #[test]
+    fn a_rebuild_item_restores_a_depleted_shield() {
+        let mut battle = Battle::new(
+            carrying(vec![item_with(EffectKind::RebuildShield {
+                amount: 3,
+                which: ShieldKind::Physical,
+            })]),
+            vec![dummy()],
+        );
+        // Knocked down before the first round so the item phase has a gap to
+        // close; the Dummy deals no damage of its own.
+        battle.player.combatant.physical_shield.current = 2;
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        let first = battle.trace.first().expect("one round logged");
+        // The round log records the effect and what it actually put back.
+        assert_eq!(
+            first.item_triggers,
+            vec![ItemTrigger {
+                kind: EffectKind::RebuildShield {
+                    amount: 3,
+                    which: ShieldKind::Physical,
+                },
+                restored: 3,
+                target: PLAYER_NAME.to_owned(),
+            }]
+        );
+        assert_eq!(first.player_physical_shield, 5);
+    }
+
+    #[test]
+    fn a_rebuild_item_never_exceeds_the_shield_maximum() {
+        let mut battle = Battle::new(
+            carrying(vec![item_with(EffectKind::RebuildShield {
+                amount: 3,
+                which: ShieldKind::Physical,
+            })]),
+            vec![dummy()],
+        );
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        // The shield starts full, so there is no gap to close and nothing is
+        // restored past the maximum.
+        let first = battle.trace.first().expect("one round logged");
+        assert_eq!(
+            first
+                .item_triggers
+                .first()
+                .expect("the effect fired")
+                .restored,
+            0
+        );
+        assert_eq!(first.player_physical_shield, 8);
+    }
+
+    #[test]
+    fn a_gated_rebuild_fires_only_while_its_condition_holds() {
+        let mut battle = Battle::new(carrying(vec![gated_rebuild()]), vec![dummy()]);
+        battle.player.combatant.physical_shield.current = 2;
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        let first = battle.trace.first().expect("one round logged");
+        // Below the threshold, the effect fires and closes 3 of the gap...
+        assert_eq!(first.item_triggers.len(), 1);
+        assert_eq!(first.player_physical_shield, 5);
+
+        // ...and once the shield is back above the threshold, it waits.
+        let second = battle.trace.get(1).expect("two rounds logged");
+        assert_eq!(second.item_triggers.len(), 0);
+        assert_eq!(second.player_physical_shield, 5);
+    }
+
+    #[test]
+    fn a_gated_rebuild_is_skipped_while_its_condition_fails() {
+        let mut battle = Battle::new(carrying(vec![gated_rebuild()]), vec![dummy()]);
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        // A standing shield is not below the threshold, so the effect never
+        // fires and the trace stays clean.
+        assert!(
+            battle
+                .trace
+                .iter()
+                .all(|round| round.item_triggers.is_empty())
+        );
+        assert_eq!(
+            battle
+                .trace
+                .first()
+                .expect("one round logged")
+                .player_physical_shield,
+            8
+        );
+    }
+
+    #[test]
+    fn a_poison_item_gives_the_player_a_source() {
+        let mut battle = Battle::new(
+            carrying(vec![item_with(EffectKind::ApplyPoison(poison()))]),
+            vec![dummy()],
+        );
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        let first = battle.trace.first().expect("one round logged");
+        // The item phase lands the status on the frontmost foe.
+        assert_eq!(
+            first.item_triggers,
+            vec![ItemTrigger {
+                kind: EffectKind::ApplyPoison(poison()),
+                restored: 0,
+                target: "Dummy".to_owned(),
+            }]
+        );
+        // From the next round on it ticks the foe's Health past both shields.
+        let ticks = battle
+            .trace
+            .get(1)
+            .expect("two rounds logged")
+            .strikes
+            .iter()
+            .filter(|strike| strike.damage_type == DamageType::Poison)
+            .count();
+        assert_eq!(ticks, 1);
+        let foe = battle.enemies.first().expect("the Dummy survived");
+        assert!(foe.combatant.poison.is_some());
+    }
+
+    #[test]
+    fn an_item_with_no_combat_effects_is_inert() {
+        let formation = || {
+            vec![
+                EnemyEntry::new("Rat", 12, 3),
+                EnemyEntry::new("Snake", 20, 4),
+            ]
+        };
+        let bare = {
+            let mut battle = Battle::new(player(60, 10, 5, 45), formation());
+            let result = resolve_battle(&mut battle);
+            (result, battle.round, battle.trace.clone())
+        };
+        // An item that carries neither combat effects nor an energy modifier
+        // changes nothing at all: the energy modifier is a separate,
+        // pre-existing axis that scales essence rather than fighting.
+        let loaded = {
+            let mut battle = Battle::new(
+                PlayerCombatant {
+                    items: vec![Item {
+                        condition: 100,
+                        effects: Vec::new(),
+                        energy_modifier: 0,
+                    }],
+                    ..player(60, 10, 5, 45)
+                },
+                formation(),
+            );
+            let result = resolve_battle(&mut battle);
+            (result, battle.round, battle.trace.clone())
+        };
+        assert_eq!(bare, loaded);
     }
 
     #[test]

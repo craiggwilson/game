@@ -2,11 +2,13 @@
 
 use bevy::ecs::component::Component;
 
+use crate::items::ItemEffect;
+
 /// Equipment carried by a character entity.
 ///
 /// Items are kept on the character rather than as separate entities because
-/// the core rules only need the aggregated list (energy modifiers and
-/// condition) when resolving rewards and corruption.
+/// the core rules only need the aggregated list (energy modifiers, combat
+/// effects, and condition) when resolving rewards, corruption, and combat.
 #[derive(Component, Default)]
 pub struct Equipment {
     /// Items currently carried by the character.
@@ -46,27 +48,33 @@ pub struct Enemy {
 
 /// An item carried by a character.
 ///
-/// Only two modifiers exist in this change: an energy modifier that scales
-/// essence gains, and a condition that corruption permanently degrades.
-/// The effective energy modifier is `energy_modifier * condition / 100`, so
-/// degradation also shrinks the item's contribution to energy growth.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Three modifiers exist: an energy modifier that scales essence gains, a
+/// condition that corruption permanently degrades, and the combat effects the
+/// item grants while equipped (see [`crate::items`]). The effective energy
+/// modifier is `energy_modifier * condition / 100`, so degradation also
+/// shrinks the item's contribution to energy growth. Combat effects are not
+/// scaled by condition — an item keeps fighting at any condition.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Item {
-    /// Percentage modifier applied to energy gains at full condition
-    /// (e.g. `20` means +20% essence).
-    pub energy_modifier: i32,
     /// Current condition; starts at 100 and is permanently reduced while
     /// the carrier is corrupted.
     pub condition: i32,
+    /// Combat effects the item grants while equipped. Empty for an item that
+    /// only scales essence gains.
+    pub effects: Vec<ItemEffect>,
+    /// Percentage modifier applied to energy gains at full condition
+    /// (e.g. `20` means +20% essence).
+    pub energy_modifier: i32,
 }
 
 impl Item {
-    /// Creates a new item at full condition.
+    /// Creates a new item at full condition carrying no combat effects.
     #[must_use]
     pub const fn new(energy_modifier: i32) -> Self {
         Self {
-            energy_modifier,
             condition: 100,
+            effects: Vec::new(),
+            energy_modifier,
         }
     }
 

@@ -8,6 +8,7 @@ pub mod balance;
 pub mod battle;
 pub mod combat;
 pub mod components;
+pub mod items;
 pub mod plugins;
 pub mod rules;
 pub mod systems;

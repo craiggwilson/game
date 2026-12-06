@@ -374,8 +374,9 @@ mod tests {
         // Degraded item (condition 50) only contributes half its modifier:
         // effective +10%, so 10 -> 11 and 5 -> 5 (truncated).
         let degraded = vec![Item {
-            energy_modifier: 20,
             condition: 50,
+            effects: Vec::new(),
+            energy_modifier: 20,
         }];
         let mut fresh = blank_stats(0, 0, 40);
         apply_reward(&mut fresh, &reward, &degraded);

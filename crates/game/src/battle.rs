@@ -818,6 +818,7 @@ fn lose_health(target: &mut BattleCombatant, amount: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::ItemArchetype;
 
     fn poison() -> PoisonStatus {
         PoisonStatus {
@@ -1460,6 +1461,7 @@ mod tests {
     /// so a test varies the effect and nothing else.
     fn item_with(kind: EffectKind) -> Item {
         Item {
+            archetype: ItemArchetype::Physical,
             condition: 100,
             effects: vec![ItemEffect { kind, when: None }],
             energy_modifier: 0,
@@ -1487,6 +1489,7 @@ mod tests {
     /// A rebuild gated on the physical shield dropping below 4.
     fn gated_rebuild() -> Item {
         Item {
+            archetype: ItemArchetype::Physical,
             condition: 100,
             effects: vec![ItemEffect {
                 kind: EffectKind::RebuildShield {
@@ -1770,6 +1773,7 @@ mod tests {
             let mut battle = Battle::new(
                 PlayerCombatant {
                     items: vec![Item {
+                        archetype: ItemArchetype::Physical,
                         condition: 100,
                         effects: Vec::new(),
                         energy_modifier: 0,

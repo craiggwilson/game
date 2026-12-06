@@ -10,6 +10,7 @@
 //! the whole combat loop stays in exact integer math.
 
 use crate::combat::Reward;
+use crate::components::ItemArchetype;
 
 /// Health every battle combatant starts with when its stat block sets none.
 pub const BATTLE_START_HEALTH: i32 = 30;
@@ -98,6 +99,89 @@ pub const DEFAULT_UNIQUE_ABILITY: &str = "Uniqueness";
 /// Per-item magnitudes live on the effect itself; this bounds the total so
 /// stacking several potency items cannot run away with the combat math.
 pub const MAX_ITEM_POTENCY_PERMILLES: i32 = 500;
+
+/// Stability points a physical item adds while equipped.
+pub const PHYSICAL_STABILITY: i32 = 5;
+
+/// Weight a physical item occupies.
+pub const PHYSICAL_WEIGHT: i32 = 3;
+
+/// Energy pressure a physical item contributes.
+pub const PHYSICAL_PRESSURE: i32 = 0;
+
+/// Stability points a magic/energy item adds while equipped.
+pub const MAGIC_STABILITY: i32 = 0;
+
+/// Weight a magic/energy item occupies.
+pub const MAGIC_WEIGHT: i32 = 1;
+
+/// Energy pressure a magic/energy item contributes.
+pub const MAGIC_PRESSURE: i32 = 4;
+
+/// Stability points an artifact item adds while equipped (negative: artifacts
+/// destabilize).
+pub const ARTIFACT_STABILITY: i32 = -6;
+
+/// Weight an artifact item occupies.
+pub const ARTIFACT_WEIGHT: i32 = 2;
+
+/// Energy pressure an artifact item contributes.
+pub const ARTIFACT_PRESSURE: i32 = 10;
+
+/// Weight capacity a character starts with before stability scaling.
+pub const BASE_WEIGHT_CAPACITY: i32 = 10;
+
+/// Points of base stability per extra unit of weight capacity.
+///
+/// At 10, every 10 points of stability grant one more weight of capacity.
+pub const CAPACITY_PER_STABILITY: i32 = 10;
+
+/// Floor on effective stability, so a loadout of stability reducers cannot
+/// drive the corruption comparison below zero.
+pub const MIN_EFFECTIVE_STABILITY: i32 = 0;
+
+/// Potency bonus granted by the Balanced Alignment affinity, in per-mille.
+///
+/// Balanced Alignment: one physical and one magic/energy item equipped
+/// together — the matter and energy pairing the Solar-Lunar Alignment vision
+/// describes.
+pub const BALANCED_ALIGNMENT_PERMILLES: i32 = 150;
+
+/// The stability modifier an archetype contributes while equipped.
+#[must_use]
+pub const fn archetype_stability(archetype: ItemArchetype) -> i32 {
+    match archetype {
+        ItemArchetype::Physical => PHYSICAL_STABILITY,
+        ItemArchetype::Magic => MAGIC_STABILITY,
+        ItemArchetype::Artifact => ARTIFACT_STABILITY,
+    }
+}
+
+/// The weight an archetype occupies.
+#[must_use]
+pub const fn archetype_weight(archetype: ItemArchetype) -> i32 {
+    match archetype {
+        ItemArchetype::Physical => PHYSICAL_WEIGHT,
+        ItemArchetype::Magic => MAGIC_WEIGHT,
+        ItemArchetype::Artifact => ARTIFACT_WEIGHT,
+    }
+}
+
+/// The energy pressure an archetype contributes.
+#[must_use]
+pub const fn archetype_pressure(archetype: ItemArchetype) -> i32 {
+    match archetype {
+        ItemArchetype::Physical => PHYSICAL_PRESSURE,
+        ItemArchetype::Magic => MAGIC_PRESSURE,
+        ItemArchetype::Artifact => ARTIFACT_PRESSURE,
+    }
+}
+
+/// Weight capacity for a character with `base_stability` stability.
+#[must_use]
+pub const fn weight_capacity(base_stability: i32) -> i32 {
+    BASE_WEIGHT_CAPACITY + base_stability / CAPACITY_PER_STABILITY
+}
 
 /// Whether an energy signature has crossed the uniqueness threshold.
 #[must_use]

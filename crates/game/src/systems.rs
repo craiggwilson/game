@@ -8,9 +8,10 @@ use bevy::prelude::*;
 use crate::balance;
 use crate::battle::BattleCombatant;
 use crate::components::{
-    Enemy, Equipment, LunarEnergy, Player, SolarEnergy, Stability, TransformationKind,
+    Enemy, Equipment, Item, LunarEnergy, Player, SolarEnergy, Stability, TransformationKind,
     UniquenessState,
 };
+use crate::itemization;
 use crate::rules::{self, CharacterStats};
 
 /// Formation members the battle system can strike and be struck by.
@@ -37,15 +38,36 @@ pub fn transform_tick_system(mut query: Query<&mut UniquenessState>) {
     }
 }
 
+/// The stats the lifecycle systems resolve against: the character's own
+/// energy and stability, adjusted by the equipped loadout.
+///
+/// Physical gear raises effective stability; energy pressure rides on the
+/// signature so it counts against stability the same way excess energy does.
+/// With no equipment this is exactly the character's own stats, so an
+/// unequipped character resolves identically to before itemization.
+fn loadout_stats(solar: i32, lunar: i32, base_stability: i32, items: &[Item]) -> CharacterStats {
+    let stability = itemization::effective_stability(base_stability, items);
+    let pressure = itemization::total_pressure(items);
+    CharacterStats::new(solar + pressure, lunar, stability)
+}
+
 /// Transitions `Blank` characters across the uniqueness threshold.
 ///
-/// The outcome depends on stability at the moment of crossing: `Unique` or
-/// `Transformed`. The transformation kind follows the dominant energy type.
+/// The outcome depends on effective stability at the moment of crossing:
+/// `Unique` or `Transformed`. The transformation kind follows the dominant
+/// energy type.
 pub fn uniqueness_system(
-    mut query: Query<(&SolarEnergy, &LunarEnergy, &Stability, &mut UniquenessState)>,
+    mut query: Query<(
+        &SolarEnergy,
+        &LunarEnergy,
+        &Stability,
+        Option<&Equipment>,
+        &mut UniquenessState,
+    )>,
 ) {
-    for (solar, lunar, stability, mut state) in &mut query {
-        let stats = CharacterStats::new(solar.0, lunar.0, stability.0);
+    for (solar, lunar, stability, equipment, mut state) in &mut query {
+        let items: &[Item] = equipment.map_or(&[], |equipment| &equipment.items);
+        let stats = loadout_stats(solar.0, lunar.0, stability.0, items);
         let kind = if solar.0 >= lunar.0 {
             TransformationKind::Solar
         } else {
@@ -62,9 +84,11 @@ pub fn uniqueness_system(
 /// Runs the corruption state machine and degrades equipped items while the
 /// character is corrupted.
 ///
-/// Degradation is permanent: recovery and purification never restore item
-/// condition. Only `Blank` characters can corrupt or recover, so
-/// `Unique` characters are immune by construction.
+/// Corruption risk compares the character's effective stability (base plus
+/// the equipped loadout's modifier) against a signature carrying the
+/// loadout's energy pressure. Degradation is permanent: recovery and
+/// purification never restore item condition. Only `Blank` characters can
+/// corrupt or recover, so `Unique` characters are immune by construction.
 pub fn corruption_system(
     mut query: Query<(
         &SolarEnergy,
@@ -75,7 +99,15 @@ pub fn corruption_system(
     )>,
 ) {
     for (solar, lunar, stability, mut state, equipment) in &mut query {
-        let stats = CharacterStats::new(solar.0, lunar.0, stability.0);
+        // Scoped so the read borrow of `equipment` ends before the mutation
+        // below moves it.
+        let stats = {
+            let items: &[Item] = match &equipment {
+                Some(equipment) => &equipment.items,
+                None => &[],
+            };
+            loadout_stats(solar.0, lunar.0, stability.0, items)
+        };
         if let Some(mut equipment) = equipment {
             let rate = if matches!(*state, UniquenessState::Corrupted) {
                 stats.degradation_rate()
@@ -170,7 +202,7 @@ fn frontmost(order: &[(Entity, usize)], enemies: &Formation) -> Option<Entity> {
 mod tests {
     use super::*;
     use crate::battle::{Attack, BattleCombatant, DamageType, PoisonStatus};
-    use crate::components::{Equipment, Item, Player};
+    use crate::components::{Equipment, Item, ItemArchetype, Player};
 
     fn character_app() -> App {
         let mut app = App::new();
@@ -261,20 +293,20 @@ mod tests {
                 Stability(40),
                 UniquenessState::Blank,
                 Equipment {
-                    items: vec![Item::new(10)],
+                    items: vec![Item::new(10, ItemArchetype::Magic)],
                 },
             ))
             .id();
         app.update();
-        // Signature 61 is one point past the margin: corrupted. Degradation
-        // only applies while already corrupted, so it lands on the next
-        // tick.
+        // The magic item's 4 pressure lifts the signature to 65, one point
+        // past the margin over stability 40: corrupted. Degradation only
+        // applies while already corrupted, so it lands on the next tick.
         assert_eq!(
             app.world().get::<UniquenessState>(entity),
             Some(&UniquenessState::Corrupted)
         );
         app.update();
-        // 21 points unstable (61 vs 40): rate = 1 + 21/10 = 3 per tick.
+        // 25 points unstable (65 vs 40): rate = 1 + 25/10 = 3 per tick.
         let condition = app
             .world()
             .get::<Equipment>(entity)
@@ -294,6 +326,7 @@ mod tests {
                 UniquenessState::Corrupted,
                 Equipment {
                     items: vec![Item {
+                        archetype: ItemArchetype::Physical,
                         condition: 50,
                         effects: Vec::new(),
                         energy_modifier: 10,
@@ -302,9 +335,10 @@ mod tests {
             ))
             .id();
         app.update();
-        // Signature 60 is within the margin: recovered to Blank. The tick
-        // ran while still corrupted (20 points unstable, rate 3), so the
-        // condition dropped to 47 and recovery did not restore it.
+        // The physical item's +5 stability lifts effective stability to 45,
+        // so signature 60 is back within the margin: recovered to Blank. The
+        // tick ran while still corrupted (15 points unstable, rate 2), so the
+        // condition dropped to 48 and recovery did not restore it.
         assert_eq!(
             app.world().get::<UniquenessState>(entity),
             Some(&UniquenessState::Blank)
@@ -313,7 +347,7 @@ mod tests {
             .world()
             .get::<Equipment>(entity)
             .and_then(|equipment| equipment.items.first().map(|item| item.condition));
-        assert_eq!(condition, Some(47));
+        assert_eq!(condition, Some(48));
     }
 
     /// Spawns a player and one enemy into a battle app.

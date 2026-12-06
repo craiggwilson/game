@@ -176,6 +176,7 @@ const fn scaled_gain(base: i32, modifier: i32) -> i32 {
 mod tests {
     use super::*;
     use crate::balance;
+    use crate::components::ItemArchetype;
 
     fn blank_stats(solar: i32, lunar: i32, stability: i32) -> CharacterStats {
         CharacterStats::new(solar, lunar, stability)
@@ -329,7 +330,10 @@ mod tests {
 
     #[test]
     fn item_degradation_is_permanent_and_scales_with_instability() {
-        let mut items = vec![Item::new(20), Item::new(0)];
+        let mut items = vec![
+            Item::new(20, ItemArchetype::Physical),
+            Item::new(0, ItemArchetype::Physical),
+        ];
         let calm = blank_stats(10, 0, 50);
         let hot = blank_stats(80, 0, 50); // 30 points unstable
 
@@ -367,13 +371,14 @@ mod tests {
         assert_eq!(stats, blank_stats(10, 5, 40));
 
         // +20% item at full condition.
-        let items = vec![Item::new(20)];
+        let items = vec![Item::new(20, ItemArchetype::Physical)];
         apply_reward(&mut stats, &reward, &items);
         assert_eq!(stats, blank_stats(22, 11, 40));
 
         // Degraded item (condition 50) only contributes half its modifier:
         // effective +10%, so 10 -> 11 and 5 -> 5 (truncated).
         let degraded = vec![Item {
+            archetype: ItemArchetype::Physical,
             condition: 50,
             effects: Vec::new(),
             energy_modifier: 20,

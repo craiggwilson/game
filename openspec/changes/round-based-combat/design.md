@@ -2,15 +2,15 @@
 
 ## Context
 
-The core already has: a deterministic 1v1 `resolve_combat` (instant potency-vs-defense comparison), the `Energy`/`Stability`/`UniquenessState` model with solar/lunar components, corruption as a risk/reward lever, a `Health` component (currently a regen-only placeholder), and a pure-rules + thin-ECS-systems architecture. This change reworks combat into a sustained round-based system with two depletable shields and typed damage, headlessly. See the archived `core-energy-and-combat` change for the underlying mechanics.
+The core already has: a deterministic 1v1 `resolve_combat` (instant potency-vs-defense comparison), the `Energy`/`Stability`/`UniquenessState` model with solar/lunar components, corruption as a risk/reward lever, a `Health` component (currently a regen-only placeholder), and a pure-rules + thin-ECS-systems architecture. This change reworks combat into a sustained round-based system with a depletable physical shield and typed damage, headlessly. See the archived `core-energy-and-combat` change for the underlying mechanics.
 
 ## Goals / Non-Goals
 
 **Goals:**
 
-- A round-based 1-vs-N battle loop (player vs formation) with player-first, frontmost targeting.
-- Two shields (physical, magical) that absorb damage before Health, with overflow into Health.
-- Four damage types (physical, solar, lunar, poison) mapped to shield families, with per-type resistance/immunity.
+- A round-based 1-vs-N battle loop (player vs formation) with player-first, frontmost targeting, firing whole attack loadouts.
+- A physical shield that absorbs physical damage before Health, with overflow into Health; solar/lunar land on Health directly.
+- Four damage types (physical, solar, lunar, poison), with per-type resistance/immunity/vulnerability.
 - Poison as a damage-over-time status that bypasses shields and is cleansable.
 - Per-enemy essence rewards granted on defeat, so the player's signature can shift mid-battle.
 - All pure, unit-tested, with balance constants in `balance.rs`.
@@ -25,25 +25,25 @@ The core already has: a deterministic 1v1 `resolve_combat` (instant potency-vs-d
 
 ## Decisions
 
-### Two shields, two attack families
+### One shield; magic lands on Health directly
 
-Each combatant carries a **physical shield** and a **magical shield**. Attack mapping:
+Each combatant carries a **physical shield** — the only shield. Attack mapping:
 
-| Type | Targets | After the shield breaks |
+| Type | Targets | Lands on |
 |---|---|---|
 | physical | physical shield | overflow → Health |
-| solar / lunar | magical shield | overflow → Health |
-| poison | bypasses both | DoT ticks Health each round |
+| solar / lunar | (no shield) | Health directly, mitigated by resistance |
+| poison | bypasses the shield | DoT ticks Health each round |
 
-This makes loadouts two-sided: an enemy (or player) weak on one shield family is exploitable, and immunities force counter-builds. That is the preparation loop the design exists for.
+This makes loadouts two-sided: an enemy (or player) immune or resistant to one type is exploitable with another, and immunities force counter-builds. That is the preparation loop the design exists for.
 
 ### Damage = effective power, overflow carries
 
 An attack computes `effective_power` from potency via the existing energy factor and corruption bonus, then applies the type mapping above. Overflow past a broken shield carries into Health (confirmed by the user) — big hits feel powerful and reward breaking through.
 
-### Per-type resistance and immunity
+### Per-type resistance, immunity, and vulnerability
 
-Each combatant carries a resistance/immunity value per damage type. Immunity → 0 damage; resistance → fixed reduction. It applies to whatever the damage would hit (the matching shield, or Health once that shield is down, or poison ticks). Exact numbers are balance, tuned via the sim harness.
+Each combatant carries a resistance value per damage type. Immunity → 0 damage; positive resistance → fixed reduction; negative resistance (vulnerability) → amplification. It applies to whatever the damage would hit (the physical shield for physical, Health for solar/lunar, or poison ticks). Exact numbers are balance, tuned via the sim harness.
 
 ### Poison is a DoT status
 
@@ -55,7 +55,7 @@ Each enemy in the formation carries an essence reward (from its stat table entry
 
 ### Enemies are per-enemy stat tables
 
-Each enemy is defined by a stat table entry: potency, physical/magical shield, Health, per-type resistance/immunity, attack type, innate abilities (e.g., poison), and essence reward. Formations are built from these entries. This is the data model the battle loop consumes; specific enemy content is a later phase.
+Each enemy is defined by a stat table entry: potency, physical shield, Health, per-type resistance/immunity/vulnerability, attack loadout, innate abilities (e.g., poison), and essence reward. Formations are built from these entries. This is the data model the battle loop consumes; specific enemy content is a later phase.
 
 ### Poison sources differ by side
 
@@ -67,11 +67,11 @@ The energy factor and corruption potency bonus modify effective power for all da
 
 ### Shields can be rebuilt — hook only
 
-The model reserves a rebuild mechanism (items/abilities restore shield up to max). Specific mechanics (cooldowns, charges, attrition bounds) are deferred to the items phase per the user; the spec only requires the hook and the "no exceeding max" rule. Attrition concern (rebuild outpacing stripping → infinite fights) is noted as a balance risk for that phase.
+The model reserves a rebuild mechanism (items/abilities restore the physical shield up to max). Specific mechanics (cooldowns, charges, attrition bounds) are deferred to the items phase per the user; the spec only requires the hook and the "no exceeding max" rule. Attrition concern (rebuild outpacing stripping → infinite fights) is noted as a balance risk for that phase.
 
 ### Round structure
 
-Within a round: (1) poison ticks on all combatants, (2) the player strikes the frontmost surviving enemy, (3) every surviving enemy strikes the player, (4) the energy/stability/corruption state machine ticks once. Defeated enemies (Health ≤ 0) leave the formation immediately after the strike that killed them and grant their essence to the player's signature.
+Within a round: (1) poison ticks on all combatants, (2) the player fires its whole loadout at the frontmost survivors (carry-over retargeting), (3) every surviving enemy fires its loadout at the player, (4) the energy/stability/corruption state machine ticks once. Defeated enemies (Health ≤ 0) leave the formation immediately after the strike that killed them and grant their essence to the player's signature.
 
 ### Relationship to combat-resolution
 
@@ -82,7 +82,8 @@ The instant `resolve_combat` remains available as a single-clash primitive. The 
 - [Risk] Two combat models coexist (instant + round-based) → Mitigation: document that round-based is primary; reconcile later.
 - [Risk] Shield rebuild could outpace stripping and stall fights → Mitigation: rebuild mechanics deferred to items phase with attrition bounds as a stated requirement there.
 - [Risk] Damage scaling could one-shot → Mitigation: balance Health/shield values vs potency in `balance.rs`, tune via sim harness.
-- [Risk] Four types × two shields × resistances is a large test matrix → Mitigation: unit-test each mapping and one immunity/resistance case per type.
+- [Risk] Four types × resistances/vulnerabilities is a test matrix → Mitigation: unit-test each mapping and one immunity/resistance/vulnerability case per type.
+- [Risk] Solar/lunar land on Health with no shield buffer, so elemental bursts can spike → Mitigation: tune Health and elemental potency in `balance.rs`; resistances and vulnerabilities modulate.
 - [Risk] Mid-battle essence gain can backfire — signature growth lowers the energy factor or triggers corruption at a bad moment → Mitigation: that is the intended tension ("it could turn the battle"); tune essence values in `balance.rs`.
 
 ## Resolved (was Open Questions)

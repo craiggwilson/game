@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the damage type list, how each type interacts with the two shields and Health, per-type resistance and immunity, and poison as a damage-over-time status.
+Defines the damage type list, how each type interacts with the physical shield and Health, per-type resistance, immunity, and vulnerability, and poison as a damage-over-time status.
 
 ## ADDED Requirements
 
@@ -18,17 +18,17 @@ The system SHALL have physical damage reduce the target's physical shield, with 
 
 #### Scenario: Physical hits the physical shield
 - **WHEN** a physical attack lands on a combatant with an intact physical shield
-- **THEN** the physical shield absorbs the damage and the magical shield is unaffected
+- **THEN** the physical shield absorbs the damage and Health is unchanged
 
-### Requirement: Solar and lunar target the magical shield
-The system SHALL have solar and lunar elemental damage reduce the target's magical shield, with overflow into Health once the shield is broken.
+### Requirement: Solar and lunar land on Health directly
+The system SHALL have solar and lunar elemental damage bypass the physical shield and land on Health directly, mitigated only by the target's per-type resistance.
 
-#### Scenario: Elemental hits the magical shield
-- **WHEN** a solar attack lands on a combatant with an intact magical shield
-- **THEN** the magical shield absorbs the damage and the physical shield is unaffected
+#### Scenario: Elemental damage reaches Health
+- **WHEN** a solar attack lands on a combatant
+- **THEN** the attack's power, after resistance, is dealt to Health and no shield absorbs it
 
 ### Requirement: Poison bypasses shields and damages over time
-The system SHALL apply poison as a damage-over-time status that ignores both shields and deals damage directly to Health on subsequent rounds until it expires or is cleansed.
+The system SHALL apply poison as a damage-over-time status that ignores shields and deals damage directly to Health on subsequent rounds until it expires or is cleansed.
 
 #### Scenario: Poison ticks Health directly
 - **WHEN** a combatant with an active poison status begins a round
@@ -38,8 +38,8 @@ The system SHALL apply poison as a damage-over-time status that ignores both shi
 - **WHEN** a cleansing effect is applied to a poisoned combatant
 - **THEN** the poison status is removed before it ticks again
 
-### Requirement: Resistance and immunity are per type
-The system SHALL allow each combatant to carry a resistance or immunity value per damage type, and SHALL apply it to damage of that type — immunity reduces the damage to zero and resistance reduces it by a fixed amount.
+### Requirement: Resistance, immunity, and vulnerability are per type
+The system SHALL allow each combatant to carry a resistance value per damage type, and SHALL apply it to damage of that type — a positive value reduces the damage by a fixed amount, a negative value (vulnerability) amplifies it, and immunity reduces the damage to zero.
 
 #### Scenario: An immunity nullifies a type
 - **WHEN** an immune combatant is hit by damage of the type they are immune to
@@ -48,6 +48,10 @@ The system SHALL allow each combatant to carry a resistance or immunity value pe
 #### Scenario: Resistance reduces damage
 - **WHEN** a resistant combatant is hit by damage of the resisted type
 - **THEN** the combatant takes reduced damage of that type
+
+#### Scenario: Vulnerability amplifies damage
+- **WHEN** a combatant with a negative resistance (vulnerability) to a type is hit by damage of that type
+- **THEN** the combatant takes amplified damage of that type
 
 ### Requirement: Preparation against immunities is possible
 The system SHALL allow a loadout to include attacks of more than one type so that a combatant immune or resistant to one type can still be defeated with another.

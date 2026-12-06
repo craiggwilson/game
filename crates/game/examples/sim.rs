@@ -57,9 +57,8 @@ fn main() {
 fn round_based_battle() {
     println!("-- Round-based battle (1 vs 3, physical + solar loadout) --");
     println!(
-        "stat-table defaults: health={start_health} magical_shield={magical} physical_shield={physical}; poison={poison_tick}/round for {poison_rounds} rounds; cap={cap} rounds",
+        "stat-table defaults: health={start_health} physical_shield={physical}; poison={poison_tick}/round for {poison_rounds} rounds; cap={cap} rounds",
         start_health = balance::BATTLE_START_HEALTH,
-        magical = balance::BATTLE_START_MAGICAL_SHIELD,
         physical = balance::BATTLE_START_PHYSICAL_SHIELD,
         poison_tick = balance::POISON_DAMAGE_PER_TICK,
         poison_rounds = balance::POISON_ROUNDS,
@@ -76,11 +75,10 @@ fn round_based_battle() {
     );
     for round in &battle.trace {
         println!(
-            "  round {:>2}: hp={:>2} phys_shield={:>2} mag_shield={:>2} | signature={:>3} state={:?} | {} left",
+            "  round {:>2}: hp={:>2} phys_shield={:>2} | signature={:>3} state={:?} | {} left",
             round.round,
             round.player_health,
             round.player_physical_shield,
-            round.player_magical_shield,
             round.signature,
             round.state,
             round.enemies_remaining,
@@ -101,7 +99,7 @@ fn round_based_battle() {
 /// A focused attacker carrying a two-type loadout, on the edge of corruption.
 fn mixed_player() -> PlayerCombatant {
     // The loadout is the point: every attack here fires each round, in order.
-    let mut combatant = BattleCombatant::new(44, 12, 12, 0);
+    let mut combatant = BattleCombatant::new(44, 12, 0);
     combatant.attacks = vec![
         Attack {
             damage_type: DamageType::Physical,
@@ -143,7 +141,7 @@ fn shadow_formation() -> Vec<EnemyEntry> {
     let mut snake = EnemyEntry::new("Snake", 30, 3);
     // Blunt force barely scratches it, so the Solar attack is what counts.
     snake.resistances.physical = DamageResponse::Resistant(3);
-    // ...but its venom lands on Health, past both shields.
+    // ...but its venom lands on Health, past the shield.
     snake.innate_poison = Some(PoisonStatus {
         damage_per_tick: balance::POISON_DAMAGE_PER_TICK,
         rounds: balance::POISON_ROUNDS,

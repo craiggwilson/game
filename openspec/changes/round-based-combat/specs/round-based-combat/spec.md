@@ -28,19 +28,23 @@ The system SHALL grant the defeated enemy's essence to the player's signature at
 - **WHEN** a mid-battle essence gain pushes the player's signature across the corruption margin
 - **THEN** the player enters the corrupted state on the next state tick
 
-### Requirement: The player strikes the frontmost enemy each round
-The system SHALL have the player attack the frontmost surviving enemy once per round.
+### Requirement: The player's loadout strikes each round
+The system SHALL have the player fire its entire attack loadout each round, each attack targeting the frontmost surviving enemy at the moment it resolves, so that a kill carries the rest of the volley onto the next survivor.
 
 #### Scenario: The frontmost enemy is targeted
 - **WHEN** a round begins with at least one enemy surviving
-- **THEN** the player's attack targets the frontmost surviving enemy
+- **THEN** every attack in the player's loadout fires, each against the frontmost surviving enemy at that moment
+
+#### Scenario: A kill carries the volley onto the next enemy
+- **WHEN** an attack in the player's volley defeats the frontmost enemy
+- **THEN** the next attack in the same volley targets the next frontmost survivor
 
 ### Requirement: Every surviving enemy strikes back each round
-The system SHALL have every surviving enemy attack the player once per round.
+The system SHALL have every surviving enemy fire its entire attack loadout at the player each round.
 
 #### Scenario: The swarm applies pressure
 - **WHEN** multiple enemies survive the player's strike
-- **THEN** each of them attacks the player in the same round
+- **THEN** each of them fires its loadout at the player in the same round
 
 ### Requirement: Energy and lifecycle states tick each round
 The system SHALL advance the energy/stability/corruption state machine once per round so transformation durations expire and corruption is evaluated during the battle.

@@ -24,33 +24,39 @@ const PLAYER_NAME: &str = "player";
 
 /// How an attack is classified.
 ///
-/// The type picks which defensive layer the attack lands on: physical takes
-/// the physical shield, solar and lunar take the magical shield, and poison
-/// bypasses both.
+/// The type picks which defensive layer the attack lands on: only physical
+/// is absorbed by the physical shield; solar, lunar, and poison land on
+/// Health directly.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DamageType {
     /// Elemental damage driven by the lunar half of the signature.
     Lunar,
     /// Weapon and body damage that takes the physical shield.
     Physical,
-    /// Corrosive damage that bypasses both shields.
+    /// Corrosive damage that bypasses the shield.
     Poison,
     /// Elemental damage driven by the solar half of the signature.
     Solar,
 }
 
-/// How much of one damage type a combatant shrugs off.
+/// How a combatant answers damage of one type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DamageResponse {
-    /// Takes damage of this type with a flat amount removed first.
+    /// Takes damage of this type adjusted by a flat amount: a positive value
+    /// is a resistance that removes that much up front, and a negative value
+    /// is a vulnerability that amplifies the hit by its magnitude.
     Resistant(i32),
     /// Takes no damage of this type at all.
     Immune,
 }
 
 impl DamageResponse {
-    /// How much power this response removes from an incoming hit, never
-    /// more than the hit carried.
+    /// How much power this response removes from an incoming hit, never more
+    /// than the hit carried. A vulnerability (a negative [`Resistant`])
+    /// removes a negative amount — that is, it amplifies the hit. Note this
+    /// also means a zero-power hit against a vulnerability lands as the
+    /// vulnerability's magnitude; real attacks always carry potency, so this
+    /// edge never fires in play.
     #[must_use]
     pub fn reduces(&self, power: i32) -> i32 {
         let carried = power.max(0);
@@ -66,7 +72,8 @@ impl DamageResponse {
 pub struct DamageReport {
     /// Health the target actually lost, after the zero floor.
     pub health: i32,
-    /// Power the target's matching shield absorbed.
+    /// Power the target's physical shield absorbed; always zero for solar,
+    /// lunar, and poison, which land on Health directly.
     pub shield: i32,
     /// Power that reached the target once resistance and immunity were
     /// applied.
@@ -123,7 +130,7 @@ impl Resistances {
 /// A depletable defensive layer that absorbs damage before Health.
 ///
 /// Shields never recover on their own; putting one back is an item or
-/// ability effect (see [`rebuild_shield`]).
+/// ability effect (see [`Shield::rebuild`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Shield {
     /// Shield points remaining, never below zero.
@@ -138,11 +145,23 @@ impl Shield {
     pub const fn new(max: i32) -> Self {
         Self { current: max, max }
     }
+
+    /// Restores `amount` shield points, up to the shield's maximum, and
+    /// returns how much was actually restored.
+    ///
+    /// This is the rebuild hook items and abilities will use; the specific
+    /// rebuild mechanics are deferred to the items phase.
+    #[must_use]
+    pub fn rebuild(&mut self, amount: i32) -> i32 {
+        let standing = self.current;
+        self.current = (standing + amount).min(self.max);
+        self.current - standing
+    }
 }
 
 /// An active poison status.
 ///
-/// Poison ticks Health every round, ignoring both shields, until its rounds
+/// Poison ticks Health every round, ignoring the shield, until its rounds
 /// run out or a cleansing effect removes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PoisonStatus {
@@ -178,9 +197,8 @@ pub struct BattleCombatant {
     pub attacks: Vec<Attack>,
     /// Health: the resource both sides whittle down.
     pub health: Health,
-    /// Absorbs solar and lunar damage before Health.
-    pub magical_shield: Shield,
-    /// Absorbs physical damage before Health.
+    /// Absorbs physical damage before Health. Solar, lunar, and poison
+    /// damage bypass it and land on Health directly.
     pub physical_shield: Shield,
     /// Poison currently afflicting this combatant.
     pub poison: Option<PoisonStatus>,
@@ -189,24 +207,94 @@ pub struct BattleCombatant {
 }
 
 impl BattleCombatant {
+    /// Lands one attack of `damage_type` and `power` on this combatant.
+    ///
+    /// Resistance and immunity are applied once, up front, so they mitigate
+    /// whatever the damage would hit. Only physical damage is absorbed by the
+    /// physical shield, with any overflow past a broken shield carrying into
+    /// Health; solar, lunar, and poison land on Health directly.
+    pub fn apply_damage(&mut self, damage_type: DamageType, power: i32) -> DamageReport {
+        let reached = power - self.resistances.response(damage_type).reduces(power);
+        if reached <= 0 {
+            return DamageReport {
+                health: 0,
+                shield: 0,
+                power: 0,
+            };
+        }
+        // Only the physical shield stands between a physical attack and
+        // Health; every other type lands on Health directly.
+        if damage_type == DamageType::Physical {
+            let standing = self.physical_shield.current;
+            let absorbed = standing.min(reached);
+            self.physical_shield.current = standing - absorbed;
+            DamageReport {
+                health: lose_health(self, reached - absorbed),
+                shield: absorbed,
+                power: reached,
+            }
+        } else {
+            DamageReport {
+                health: lose_health(self, reached),
+                shield: 0,
+                power: reached,
+            }
+        }
+    }
+
+    /// Afflicts this combatant with `poison`.
+    ///
+    /// Reapplying never weakens a status already running: the stronger tick
+    /// and the longer duration win.
+    pub fn apply_poison(&mut self, poison: PoisonStatus) {
+        let strongest = self.poison.map_or(poison, |active| PoisonStatus {
+            damage_per_tick: active.damage_per_tick.max(poison.damage_per_tick),
+            rounds: active.rounds.max(poison.rounds),
+        });
+        self.poison = Some(strongest);
+    }
+
+    /// Removes an active poison status, as a cleansing effect would.
+    #[must_use]
+    pub const fn cleanse(&mut self) -> Option<PoisonStatus> {
+        self.poison.take()
+    }
+
     /// Creates a combatant from its stat block, unresisted to every damage
     /// type and carrying a single [`DamageType::Physical`] attack.
     ///
     /// Callers that need an elemental or poison attack, a wider loadout, or a
     /// resistance profile, set those fields on the result.
     #[must_use]
-    pub fn new(health: i32, magical_shield: i32, physical_shield: i32, potency: i32) -> Self {
+    pub fn new(health: i32, physical_shield: i32, potency: i32) -> Self {
         Self {
             attacks: vec![Attack {
                 damage_type: DamageType::Physical,
                 potency,
             }],
             health: Health::new(health),
-            magical_shield: Shield::new(magical_shield),
             physical_shield: Shield::new(physical_shield),
             poison: None,
             resistances: Resistances::neutral(),
         }
+    }
+
+    /// Ticks the poison on this combatant, spending one round of it and
+    /// removing the status once it runs out.
+    ///
+    /// Poison damage lands on Health regardless of the shield, though the
+    /// combatant's poison resistance still applies. Returns `None` when there
+    /// was nothing to tick.
+    pub fn tick_poison(&mut self) -> Option<DamageReport> {
+        let status = self.poison?;
+        self.poison = match status.rounds.checked_sub(1) {
+            Some(0) | None => None,
+            Some(remaining) => Some(PoisonStatus {
+                damage_per_tick: status.damage_per_tick,
+                rounds: remaining,
+            }),
+        };
+        Some(self.apply_damage(DamageType::Poison, status.damage_per_tick))
     }
 }
 
@@ -229,8 +317,6 @@ pub struct EnemyEntry {
     /// The player never gains poison innately; theirs comes from an item or
     /// ability.
     pub innate_poison: Option<PoisonStatus>,
-    /// Magical shield this enemy starts with.
-    pub magical_shield: i32,
     /// Human-readable name, used by the trace and the simulation harness.
     pub name: &'static str,
     /// Physical shield this enemy starts with.
@@ -255,7 +341,6 @@ impl EnemyEntry {
             essence: balance::DEFAULT_ENEMY_ESSENCE,
             health,
             innate_poison: None,
-            magical_shield: balance::BATTLE_START_MAGICAL_SHIELD,
             name,
             physical_shield: balance::BATTLE_START_PHYSICAL_SHIELD,
             resistances: Resistances::neutral(),
@@ -268,7 +353,6 @@ impl EnemyEntry {
         BattleCombatant {
             attacks: self.attacks.clone(),
             health: Health::new(self.health),
-            magical_shield: Shield::new(self.magical_shield),
             physical_shield: Shield::new(self.physical_shield),
             poison: None,
             resistances: self.resistances,
@@ -383,8 +467,6 @@ pub struct RoundLog {
     pub enemies_remaining: usize,
     /// Player Health at the end of the round.
     pub player_health: i32,
-    /// Player magical shield at the end of the round.
-    pub player_magical_shield: i32,
     /// Player physical shield at the end of the round.
     pub player_physical_shield: i32,
     /// 1-based round number.
@@ -395,106 +477,6 @@ pub struct RoundLog {
     pub state: UniquenessState,
     /// Every exchange that happened, in resolution order.
     pub strikes: Vec<Strike>,
-}
-
-/// Lands one attack of `damage_type` and `power` on `target`.
-///
-/// Resistance and immunity are applied once, up front, so they mitigate
-/// whatever the damage would hit — the matching shield, Health once that
-/// shield is broken, or a poison tick. The surviving power then takes the
-/// matching shield, and any overflow past a broken shield carries into
-/// Health.
-pub fn apply_damage(
-    target: &mut BattleCombatant,
-    damage_type: DamageType,
-    power: i32,
-) -> DamageReport {
-    let reached = power - target.resistances.response(damage_type).reduces(power);
-    if reached <= 0 {
-        return DamageReport {
-            health: 0,
-            shield: 0,
-            power: 0,
-        };
-    }
-    // Poison bypasses both shields and lands on Health directly.
-    if damage_type == DamageType::Poison {
-        return DamageReport {
-            health: lose_health(target, reached),
-            shield: 0,
-            power: reached,
-        };
-    }
-    let physical = matches!(damage_type, DamageType::Physical);
-    let standing = if physical {
-        target.physical_shield.current
-    } else {
-        target.magical_shield.current
-    };
-    let absorbed = standing.min(reached);
-    let overflow = reached - absorbed;
-    if physical {
-        target.physical_shield.current = standing - absorbed;
-    } else {
-        target.magical_shield.current = standing - absorbed;
-    }
-    DamageReport {
-        health: lose_health(target, overflow),
-        shield: absorbed,
-        power: reached,
-    }
-}
-
-/// Afflicts `target` with `poison`.
-///
-/// Reapplying never weakens a status already running: the stronger tick and
-/// the longer duration win.
-pub fn apply_poison(target: &mut BattleCombatant, poison: PoisonStatus) {
-    let strongest = target.poison.map_or(poison, |active| PoisonStatus {
-        damage_per_tick: active.damage_per_tick.max(poison.damage_per_tick),
-        rounds: active.rounds.max(poison.rounds),
-    });
-    target.poison = Some(strongest);
-}
-
-/// Removes an active poison status, as a cleansing effect would.
-#[must_use]
-pub const fn cleanse(target: &mut BattleCombatant) -> Option<PoisonStatus> {
-    target.poison.take()
-}
-
-/// Restores `amount` shield points, up to the shield's maximum, and returns
-/// how much was actually restored.
-///
-/// This is the rebuild hook items and abilities will use; the specific
-/// rebuild mechanics are deferred to the items phase.
-#[must_use]
-pub fn rebuild_shield(shield: &mut Shield, amount: i32) -> i32 {
-    let standing = shield.current;
-    shield.current = (standing + amount).min(shield.max);
-    shield.current - standing
-}
-
-/// Ticks the poison on `target`, spending one round of it and removing the
-/// status once it runs out.
-///
-/// Poison damage lands on Health regardless of the shields, though the
-/// target's poison resistance still applies. Returns `None` when there was
-/// nothing to tick.
-pub fn tick_poison(target: &mut BattleCombatant) -> Option<DamageReport> {
-    let status = target.poison?;
-    target.poison = match status.rounds.checked_sub(1) {
-        Some(0) | None => None,
-        Some(remaining) => Some(PoisonStatus {
-            damage_per_tick: status.damage_per_tick,
-            rounds: remaining,
-        }),
-    };
-    Some(apply_damage(
-        target,
-        DamageType::Poison,
-        status.damage_per_tick,
-    ))
 }
 
 /// Advances the player's lifecycle by one round.
@@ -570,7 +552,7 @@ fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
             break;
         };
         let power = combat::effective_power(attack.potency, &stats, &uniqueness);
-        let damage = apply_damage(&mut target.combatant, attack.damage_type, power);
+        let damage = target.combatant.apply_damage(attack.damage_type, power);
         log.strikes.push(Strike {
             damage,
             damage_type: attack.damage_type,
@@ -591,11 +573,10 @@ fn enemies_strike(battle: &mut Battle, log: &mut RoundLog) {
         // player's, not theirs.
         let attacks = enemy.combatant.attacks.clone();
         for attack in attacks {
-            let damage = apply_damage(
-                &mut battle.player.combatant,
-                attack.damage_type,
-                attack.potency,
-            );
+            let damage = battle
+                .player
+                .combatant
+                .apply_damage(attack.damage_type, attack.potency);
             log.strikes.push(Strike {
                 damage,
                 damage_type: attack.damage_type,
@@ -607,14 +588,14 @@ fn enemies_strike(battle: &mut Battle, log: &mut RoundLog) {
         // not an attack, so it lands once per enemy however wide the
         // loadout is.
         if let Some(poison) = enemy.entry.innate_poison {
-            apply_poison(&mut battle.player.combatant, poison);
+            battle.player.combatant.apply_poison(poison);
         }
     }
 }
 
 /// Ticks poison on everyone still standing, and drops those it kills.
 fn poison_ticks(battle: &mut Battle, log: &mut RoundLog) {
-    if let Some(report) = tick_poison(&mut battle.player.combatant) {
+    if let Some(report) = battle.player.combatant.tick_poison() {
         log.strikes.push(Strike {
             damage: report,
             damage_type: DamageType::Poison,
@@ -625,7 +606,7 @@ fn poison_ticks(battle: &mut Battle, log: &mut RoundLog) {
     // combatant is mutated.
     for enemy in &mut battle.enemies {
         let source = enemy.entry.name.to_owned();
-        let Some(report) = tick_poison(&mut enemy.combatant) else {
+        let Some(report) = enemy.combatant.tick_poison() else {
             continue;
         };
         log.strikes.push(Strike {
@@ -683,7 +664,6 @@ fn round_log(battle: &Battle) -> RoundLog {
     RoundLog {
         enemies_remaining: battle.enemies.len(),
         player_health: battle.player.combatant.health.current,
-        player_magical_shield: battle.player.combatant.magical_shield.current,
         player_physical_shield: battle.player.combatant.physical_shield.current,
         round: battle.round,
         signature: battle.player.stats.signature(),
@@ -696,7 +676,6 @@ fn round_log(battle: &Battle) -> RoundLog {
 fn snapshot(battle: &Battle, log: &mut RoundLog) {
     log.enemies_remaining = battle.enemies.len();
     log.player_health = battle.player.combatant.health.current;
-    log.player_magical_shield = battle.player.combatant.magical_shield.current;
     log.player_physical_shield = battle.player.combatant.physical_shield.current;
     log.signature = battle.player.stats.signature();
     log.state = battle.player.state.clone();
@@ -730,12 +709,7 @@ mod tests {
 
     fn player(health: i32, solar: i32, lunar: i32, stability: i32) -> PlayerCombatant {
         PlayerCombatant {
-            combatant: BattleCombatant::new(
-                health,
-                balance::BATTLE_START_MAGICAL_SHIELD,
-                balance::BATTLE_START_PHYSICAL_SHIELD,
-                10,
-            ),
+            combatant: BattleCombatant::new(health, balance::BATTLE_START_PHYSICAL_SHIELD, 10),
             items: Vec::new(),
             stats: CharacterStats::new(solar, lunar, stability),
             state: UniquenessState::Blank,
@@ -744,8 +718,8 @@ mod tests {
 
     #[test]
     fn physical_damage_takes_the_physical_shield_only() {
-        let mut target = BattleCombatant::new(20, 10, 10, 0);
-        let report = apply_damage(&mut target, DamageType::Physical, 6);
+        let mut target = BattleCombatant::new(20, 10, 0);
+        let report = target.apply_damage(DamageType::Physical, 6);
         assert_eq!(
             report,
             DamageReport {
@@ -755,26 +729,32 @@ mod tests {
             }
         );
         assert_eq!(target.physical_shield.current, 4);
-        assert_eq!(target.magical_shield.current, 10);
         assert_eq!(target.health.current, 20);
     }
 
     #[test]
-    fn solar_and_lunar_damage_take_the_magical_shield_only() {
+    fn solar_and_lunar_damage_lands_on_health_directly() {
         for damage_type in [DamageType::Solar, DamageType::Lunar] {
-            let mut target = BattleCombatant::new(20, 10, 10, 0);
-            let report = apply_damage(&mut target, damage_type, 6);
-            assert_eq!(report.shield, 6);
-            assert_eq!(report.health, 0);
-            assert_eq!(target.magical_shield.current, 4);
+            let mut target = BattleCombatant::new(20, 10, 0);
+            let report = target.apply_damage(damage_type, 6);
+            // No shield absorbs elemental damage: the whole 6 lands on Health.
+            assert_eq!(
+                report,
+                DamageReport {
+                    health: 6,
+                    shield: 0,
+                    power: 6
+                }
+            );
             assert_eq!(target.physical_shield.current, 10);
+            assert_eq!(target.health.current, 14);
         }
     }
 
     #[test]
     fn overflow_past_a_broken_shield_carries_into_health() {
-        let mut target = BattleCombatant::new(20, 10, 3, 0);
-        let report = apply_damage(&mut target, DamageType::Physical, 10);
+        let mut target = BattleCombatant::new(20, 3, 0);
+        let report = target.apply_damage(DamageType::Physical, 10);
         assert_eq!(target.physical_shield.current, 0);
         assert_eq!(
             report,
@@ -789,8 +769,8 @@ mod tests {
 
     #[test]
     fn a_broken_shield_stops_absorbing() {
-        let mut target = BattleCombatant::new(20, 10, 0, 0);
-        let report = apply_damage(&mut target, DamageType::Physical, 8);
+        let mut target = BattleCombatant::new(20, 0, 0);
+        let report = target.apply_damage(DamageType::Physical, 8);
         assert_eq!(
             report,
             DamageReport {
@@ -804,16 +784,16 @@ mod tests {
 
     #[test]
     fn health_never_goes_below_zero() {
-        let mut target = BattleCombatant::new(5, 0, 0, 0);
-        let report = apply_damage(&mut target, DamageType::Physical, 50);
+        let mut target = BattleCombatant::new(5, 0, 0);
+        let report = target.apply_damage(DamageType::Physical, 50);
         assert_eq!(target.health.current, 0);
         assert_eq!(report.health, 5);
     }
 
     #[test]
-    fn poison_bypasses_both_shields() {
-        let mut target = BattleCombatant::new(20, 10, 10, 0);
-        let report = apply_damage(&mut target, DamageType::Poison, 4);
+    fn poison_bypasses_the_shield() {
+        let mut target = BattleCombatant::new(20, 10, 0);
+        let report = target.apply_damage(DamageType::Poison, 4);
         assert_eq!(
             report,
             DamageReport {
@@ -824,14 +804,13 @@ mod tests {
         );
         assert_eq!(target.health.current, 16);
         assert_eq!(target.physical_shield.current, 10);
-        assert_eq!(target.magical_shield.current, 10);
     }
 
     #[test]
     fn immunity_nullifies_a_type() {
-        let mut target = BattleCombatant::new(20, 10, 10, 0);
+        let mut target = BattleCombatant::new(20, 10, 0);
         target.resistances.physical = DamageResponse::Immune;
-        let report = apply_damage(&mut target, DamageType::Physical, 50);
+        let report = target.apply_damage(DamageType::Physical, 50);
         assert_eq!(
             report,
             DamageReport {
@@ -846,10 +825,10 @@ mod tests {
 
     #[test]
     fn resistance_reduces_what_the_hit_lands_on() {
-        let mut target = BattleCombatant::new(20, 10, 10, 0);
+        let mut target = BattleCombatant::new(20, 10, 0);
         target.resistances.physical = DamageResponse::Resistant(4);
         // The reduction comes off the shield while it stands...
-        let report = apply_damage(&mut target, DamageType::Physical, 10);
+        let report = target.apply_damage(DamageType::Physical, 10);
         assert_eq!(
             report,
             DamageReport {
@@ -860,7 +839,7 @@ mod tests {
         );
         // ...and off Health once it is broken, applied only once either way.
         target.physical_shield.current = 0;
-        let report = apply_damage(&mut target, DamageType::Physical, 10);
+        let report = target.apply_damage(DamageType::Physical, 10);
         assert_eq!(
             report,
             DamageReport {
@@ -873,9 +852,10 @@ mod tests {
 
     #[test]
     fn a_resistance_larger_than_the_hit_absorbs_it_all() {
-        let mut target = BattleCombatant::new(20, 10, 10, 0);
+        let mut target = BattleCombatant::new(20, 10, 0);
         target.resistances.solar = DamageResponse::Resistant(50);
-        let report = apply_damage(&mut target, DamageType::Solar, 5);
+        let report = target.apply_damage(DamageType::Solar, 5);
+        // Resistance swallows the whole hit, so nothing reaches Health.
         assert_eq!(
             report,
             DamageReport {
@@ -884,26 +864,45 @@ mod tests {
                 power: 0
             }
         );
-        assert_eq!(target.magical_shield.current, 10);
+        assert_eq!(target.health.current, 20);
+    }
+
+    #[test]
+    fn vulnerability_amplifies_the_hit() {
+        let mut target = BattleCombatant::new(20, 10, 0);
+        target.resistances.physical = DamageResponse::Resistant(-5);
+        // A negative resistance is a vulnerability: it adds to the hit
+        // instead of subtracting, so 10 power lands as 15.
+        let report = target.apply_damage(DamageType::Physical, 10);
+        assert_eq!(
+            report,
+            DamageReport {
+                health: 5,
+                shield: 10,
+                power: 15
+            }
+        );
+        assert_eq!(target.physical_shield.current, 0);
+        assert_eq!(target.health.current, 15);
     }
 
     #[test]
     fn an_immune_type_can_be_countered_with_another() {
         // Physically immune, but not to the elements: a solar loadout still
-        // gets through.
-        let mut target = BattleCombatant::new(20, 10, 10, 0);
+        // gets through, landing straight on Health.
+        let mut target = BattleCombatant::new(20, 10, 0);
         target.resistances.physical = DamageResponse::Immune;
-        assert_eq!(apply_damage(&mut target, DamageType::Physical, 10).power, 0);
-        assert_eq!(apply_damage(&mut target, DamageType::Solar, 10).shield, 10);
+        assert_eq!(target.apply_damage(DamageType::Physical, 10).power, 0);
+        assert_eq!(target.apply_damage(DamageType::Solar, 10).health, 10);
     }
 
     #[test]
-    fn poison_ticks_health_each_round_past_the_shields() {
-        let mut target = BattleCombatant::new(20, 10, 10, 0);
-        apply_poison(&mut target, poison());
+    fn poison_ticks_health_each_round_past_the_shield() {
+        let mut target = BattleCombatant::new(20, 10, 0);
+        target.apply_poison(poison());
         // Three rounds of ticking, then the status is spent.
         for expected in [18, 16, 14] {
-            let report = tick_poison(&mut target).expect("poison should still tick");
+            let report = target.tick_poison().expect("poison should still tick");
             assert_eq!(
                 report,
                 DamageReport {
@@ -915,49 +914,46 @@ mod tests {
             assert_eq!(target.health.current, expected);
             assert_eq!(target.physical_shield.current, 10);
         }
-        assert!(tick_poison(&mut target).is_none());
+        assert!(target.tick_poison().is_none());
         assert!(target.poison.is_none());
     }
 
     #[test]
     fn poison_respects_poison_resistance_and_immunity() {
-        let mut resistant = BattleCombatant::new(20, 10, 10, 0);
+        let mut resistant = BattleCombatant::new(20, 10, 0);
         resistant.resistances.poison = DamageResponse::Resistant(2);
-        apply_poison(&mut resistant, poison());
-        assert_eq!(tick_poison(&mut resistant).expect("ticks").health, 0);
+        resistant.apply_poison(poison());
+        assert_eq!(resistant.tick_poison().expect("ticks").health, 0);
         assert_eq!(resistant.health.current, 20);
 
-        let mut immune = BattleCombatant::new(20, 10, 10, 0);
+        let mut immune = BattleCombatant::new(20, 10, 0);
         immune.resistances.poison = DamageResponse::Immune;
-        apply_poison(&mut immune, poison());
+        immune.apply_poison(poison());
         // Immunity stops the damage but the status still runs its course.
-        assert_eq!(tick_poison(&mut immune).expect("ticks").health, 0);
+        assert_eq!(immune.tick_poison().expect("ticks").health, 0);
         assert!(immune.poison.is_some());
     }
 
     #[test]
     fn cleansing_removes_poison_before_it_ticks_again() {
-        let mut target = BattleCombatant::new(20, 10, 10, 0);
-        apply_poison(&mut target, poison());
-        assert_eq!(cleanse(&mut target), Some(poison()));
-        assert!(tick_poison(&mut target).is_none());
+        let mut target = BattleCombatant::new(20, 10, 0);
+        target.apply_poison(poison());
+        assert_eq!(target.cleanse(), Some(poison()));
+        assert!(target.tick_poison().is_none());
         assert_eq!(target.health.current, 20);
     }
 
     #[test]
     fn reapplying_poison_never_weakens_it() {
-        let mut target = BattleCombatant::new(20, 10, 10, 0);
-        apply_poison(&mut target, poison());
-        tick_poison(&mut target);
+        let mut target = BattleCombatant::new(20, 10, 0);
+        target.apply_poison(poison());
+        target.tick_poison();
         // A weaker but longer application keeps the stronger tick and takes
         // the longer duration.
-        apply_poison(
-            &mut target,
-            PoisonStatus {
-                damage_per_tick: 1,
-                rounds: 5,
-            },
-        );
+        target.apply_poison(PoisonStatus {
+            damage_per_tick: 1,
+            rounds: 5,
+        });
         assert_eq!(
             target.poison,
             Some(PoisonStatus {
@@ -966,29 +962,21 @@ mod tests {
             })
         );
         // A weaker and shorter one changes nothing.
-        apply_poison(
-            &mut target,
-            PoisonStatus {
-                damage_per_tick: 1,
-                rounds: 1,
-            },
-        );
+        target.apply_poison(PoisonStatus {
+            damage_per_tick: 1,
+            rounds: 1,
+        });
         assert_eq!(target.poison.map(|status| status.rounds), Some(5));
     }
 
     #[test]
     fn rebuilding_a_shield_never_exceeds_its_maximum() {
         let mut shield = Shield::new(10);
-        apply_damage(
-            &mut BattleCombatant::new(0, 0, 0, 0),
-            DamageType::Physical,
-            1,
-        );
         shield.current = 4;
-        assert_eq!(rebuild_shield(&mut shield, 3), 3);
+        assert_eq!(shield.rebuild(3), 3);
         assert_eq!(shield.current, 7);
         // Only the gap to the maximum is restored.
-        assert_eq!(rebuild_shield(&mut shield, 100), 3);
+        assert_eq!(shield.rebuild(100), 3);
         assert_eq!(shield.current, 10);
     }
 
@@ -1012,7 +1000,7 @@ mod tests {
             battle.player.stats.lunar,
             2 * balance::DEFAULT_ENEMY_ESSENCE.lunar
         );
-        // The player never took a hit, so its shields are untouched.
+        // The player's Health was never touched.
         assert_eq!(battle.player.combatant.health.current, 100);
     }
 
@@ -1121,7 +1109,7 @@ mod tests {
         let mut battle = Battle::new(player(500, 0, 0, 80), vec![entry]);
         assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
         // The player carries no poison item, yet it is poisoned and bleeding
-        // Health past its shields.
+        // Health past its shield.
         assert!(battle.player.combatant.poison.is_some());
         assert!(battle.player.combatant.health.current < 500);
     }
@@ -1135,13 +1123,10 @@ mod tests {
         battle.player.combatant.attacks = vec![attack(DamageType::Solar, 10)];
         let ooze = battle.enemies.first_mut().expect("one enemy");
         ooze.combatant.resistances.solar = DamageResponse::Immune;
-        apply_poison(
-            &mut ooze.combatant,
-            PoisonStatus {
-                damage_per_tick: balance::POISON_DAMAGE_PER_TICK,
-                rounds: balance::POISON_ROUNDS,
-            },
-        );
+        ooze.combatant.apply_poison(PoisonStatus {
+            damage_per_tick: balance::POISON_DAMAGE_PER_TICK,
+            rounds: balance::POISON_ROUNDS,
+        });
         assert_eq!(resolve_battle(&mut battle), BattleResult::Victory);
         assert_eq!(
             battle.player.stats.signature(),
@@ -1178,9 +1163,8 @@ mod tests {
     #[test]
     fn a_mixed_loadout_counts_an_immunity_out() {
         // The Golem shrugs off physical entirely, so the player's physical
-        // attack is nullified and the solar one is what does the work. This
-        // is the reason immunities exist: a single-type attacker cannot
-        // answer it at all.
+        // attack is nullified and the solar one is what does the work — and
+        // solar lands straight on Health, with no shield to chew through.
         //
         // Tanky enough to outlast the round cap, so the fight is still
         // running when the trace is read.
@@ -1205,20 +1189,19 @@ mod tests {
                 power: 0
             })
         );
-        // The solar one lands past the broken magical shield.
+        // The solar one lands on Health directly: 13 power, none absorbed.
         assert_eq!(
             fired.get(1).map(|strike| strike.damage),
             Some(DamageReport {
-                health: 5,
-                shield: 8,
+                health: 13,
+                shield: 0,
                 power: 13
             })
         );
 
         let golem = battle.enemies.first().expect("the golem survived");
-        assert_eq!(golem.combatant.magical_shield.current, 0);
-        // Untouched: the physical attack never got past the immunity, so
-        // the shield the physical shield would have taken is still standing.
+        // Untouched: the physical attack never got past the immunity, so the
+        // physical shield it would have taken is still standing.
         assert_eq!(golem.combatant.physical_shield.current, 8);
     }
 
@@ -1277,8 +1260,8 @@ mod tests {
         assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
 
         let fired = player_strikes_of(battle.trace.first().expect("one round logged"));
-        // Physical is untouched by the resistance: 13 power, 8 absorbed, 5
-        // through to Health.
+        // Physical is untouched by the resistance: 13 power, 8 absorbed by
+        // the shield, 5 through to Health.
         assert_eq!(
             fired.first().map(|strike| strike.damage),
             Some(DamageReport {
@@ -1287,12 +1270,13 @@ mod tests {
                 power: 13
             })
         );
-        // Solar loses 5 up front, so only 8 reaches the magical shield.
+        // Solar loses 5 to resistance up front, and what is left lands on
+        // Health directly — there is no shield for it to hit.
         assert_eq!(
             fired.get(1).map(|strike| strike.damage),
             Some(DamageReport {
-                health: 0,
-                shield: 8,
+                health: 8,
+                shield: 0,
                 power: 8
             })
         );
@@ -1301,7 +1285,7 @@ mod tests {
     #[test]
     fn an_enemy_fires_its_whole_loadout_at_the_player() {
         // The Viper brings a bite and a venom coat: both land, and the
-        // poison is the one that ignores the player's shields.
+        // poison is the one that ignores the player's shield.
         let mut viper = EnemyEntry::new("Viper", 800, 4);
         viper.attacks = vec![
             attack(DamageType::Physical, 4),
@@ -1326,7 +1310,7 @@ mod tests {
                     shield: 4,
                     power: 4
                 },
-                // The venom: straight past both shields onto Health.
+                // The venom: straight past the shield onto Health.
                 DamageReport {
                     health: 3,
                     shield: 0,

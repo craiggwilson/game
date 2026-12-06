@@ -8,7 +8,7 @@
 
 use game::balance;
 use game::battle::{
-    self, Battle, BattleCombatant, DamageResponse, DamageType, EnemyEntry, PlayerCombatant,
+    self, Attack, Battle, BattleCombatant, DamageResponse, DamageType, EnemyEntry, PlayerCombatant,
     PoisonStatus,
 };
 use game::combat::{self, CombatOutcome, Combatant, Encounter, Reward, Side};
@@ -49,11 +49,13 @@ fn main() {
 /// round by round instead of in a single exchange.
 ///
 /// The formation is built to show off the parts of the model that the instant
-/// resolution does not have: a hoard that pushes the signature into
-/// corruption mid-fight, per-type resistances that eat part of every hit, and
-/// an innate poison that bleeds the player's Health past its shield.
+/// resolution does not have: a mixed loadout whose every attack fires each
+/// round, a hoard that pushes the signature into corruption mid-fight,
+/// per-type resistances and an immunity that only one of the two attack types
+/// can answer, and an innate poison that bleeds the player's Health past its
+/// shield.
 fn round_based_battle() {
-    println!("-- Round-based battle (1 vs 3, Solar attacks) --");
+    println!("-- Round-based battle (1 vs 3, physical + solar loadout) --");
     println!(
         "stat-table defaults: health={start_health} magical_shield={magical} physical_shield={physical}; poison={poison_tick}/round for {poison_rounds} rounds; cap={cap} rounds",
         start_health = balance::BATTLE_START_HEALTH,
@@ -64,7 +66,7 @@ fn round_based_battle() {
         cap = balance::MAX_BATTLE_ROUNDS,
     );
 
-    let mut battle = Battle::new(solar_player(), shadow_formation());
+    let mut battle = Battle::new(mixed_player(), shadow_formation());
     let result = battle::resolve_battle(&mut battle);
 
     println!(
@@ -96,12 +98,20 @@ fn round_based_battle() {
     }
 }
 
-/// A focused Solar attacker on the edge of corruption.
-fn solar_player() -> PlayerCombatant {
-    let mut combatant = BattleCombatant::new(40, 12, 12, 14);
-    // One attack type only: everything the player owns is Solar, so a Solar
-    // resistance costs an enemy real damage reduction.
-    combatant.attack_type = DamageType::Solar;
+/// A focused attacker carrying a two-type loadout, on the edge of corruption.
+fn mixed_player() -> PlayerCombatant {
+    // The loadout is the point: every attack here fires each round, in order.
+    let mut combatant = BattleCombatant::new(44, 12, 12, 0);
+    combatant.attacks = vec![
+        Attack {
+            damage_type: DamageType::Physical,
+            potency: 10,
+        },
+        Attack {
+            damage_type: DamageType::Solar,
+            potency: 12,
+        },
+    ];
     PlayerCombatant {
         combatant,
         items: vec![Item::new(20)],
@@ -112,18 +122,26 @@ fn solar_player() -> PlayerCombatant {
     }
 }
 
-/// The formation the Solar player is pitched against.
+/// The formation the mixed loadout is pitched against.
+///
+/// Each enemy is hardened against exactly one of the player's two types, so
+/// neither attack alone clears the fight: the Snake shrugs off physical and
+/// needs the Solar, and the Gargoyle is outright immune to Solar and needs
+/// the physical. That is what "immunities force a loadout" means in practice.
 fn shadow_formation() -> Vec<EnemyEntry> {
-    let mut wisp = EnemyEntry::new("Wisp", 12, 2);
-    wisp.attack_type = DamageType::Solar;
+    let mut wisp = EnemyEntry::new("Wisp", 4, 2);
+    wisp.attacks = vec![Attack {
+        damage_type: DamageType::Solar,
+        potency: 2,
+    }];
     // A guardian's hoard: enough essence to corrupt the player mid-fight.
     wisp.essence = Reward {
         solar: 30,
         lunar: 25,
     };
 
-    let mut snake = EnemyEntry::new("Snake", 24, 3);
-    // Blunt force barely scratches it...
+    let mut snake = EnemyEntry::new("Snake", 30, 3);
+    // Blunt force barely scratches it, so the Solar attack is what counts.
     snake.resistances.physical = DamageResponse::Resistant(3);
     // ...but its venom lands on Health, past both shields.
     snake.innate_poison = Some(PoisonStatus {
@@ -131,9 +149,9 @@ fn shadow_formation() -> Vec<EnemyEntry> {
         rounds: balance::POISON_ROUNDS,
     });
 
-    let mut gargoyle = EnemyEntry::new("Gargoyle", 30, 4);
-    // Elemental attacks are shrugged off, so only sustained pressure kills it.
-    gargoyle.resistances.solar = DamageResponse::Resistant(6);
+    let mut gargoyle = EnemyEntry::new("Gargoyle", 34, 4);
+    // Elemental attacks do nothing at all here: only the physical one lands.
+    gargoyle.resistances.solar = DamageResponse::Immune;
     gargoyle.essence = Reward { solar: 8, lunar: 4 };
 
     vec![wisp, snake, gargoyle]

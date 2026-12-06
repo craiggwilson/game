@@ -152,20 +152,30 @@ pub struct PoisonStatus {
     pub rounds: u32,
 }
 
+/// One typed attack in a combatant's loadout.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attack {
+    /// What kind of damage this attack deals.
+    pub damage_type: DamageType,
+    /// Raw offensive power of this attack, before the energy factor.
+    pub potency: i32,
+}
+
 /// The live battle state of one combatant.
 ///
 /// Both sides of a battle share this shape so the resolution functions stay
 /// side-agnostic. The player layers energy and lifecycle state on top (see
-/// [`PlayerCombatant`]); enemies strike with the raw potency in their stat
+/// [`PlayerCombatant`]); enemies strike with the raw potencies in their stat
 /// table entry.
 ///
 /// This is also an ECS component: the battle systems drive the round loop
 /// over it directly, with no read-back glue that could drift from the pure
-/// model.
-#[derive(Component, Debug, Clone, Copy)]
+/// model. It cannot be `Copy` because a loadout is a `Vec`.
+#[derive(Component, Debug, Clone)]
 pub struct BattleCombatant {
-    /// How this combatant's own attacks are classified.
-    pub attack_type: DamageType,
+    /// Every attack this combatant brings, all of which fire each round in
+    /// this order.
+    pub attacks: Vec<Attack>,
     /// Health: the resource both sides whittle down.
     pub health: Health,
     /// Absorbs solar and lunar damage before Health.
@@ -174,27 +184,27 @@ pub struct BattleCombatant {
     pub physical_shield: Shield,
     /// Poison currently afflicting this combatant.
     pub poison: Option<PoisonStatus>,
-    /// Raw offensive power.
-    pub potency: i32,
     /// Per-type resistance and immunity.
     pub resistances: Resistances,
 }
 
 impl BattleCombatant {
     /// Creates a combatant from its stat block, unresisted to every damage
-    /// type and attacking with [`DamageType::Physical`].
+    /// type and carrying a single [`DamageType::Physical`] attack.
     ///
-    /// Callers that need an elemental or poison attack, or a resistance
-    /// profile, set those fields on the result.
+    /// Callers that need an elemental or poison attack, a wider loadout, or a
+    /// resistance profile, set those fields on the result.
     #[must_use]
-    pub const fn new(health: i32, magical_shield: i32, physical_shield: i32, potency: i32) -> Self {
+    pub fn new(health: i32, magical_shield: i32, physical_shield: i32, potency: i32) -> Self {
         Self {
-            attack_type: DamageType::Physical,
+            attacks: vec![Attack {
+                damage_type: DamageType::Physical,
+                potency,
+            }],
             health: Health::new(health),
             magical_shield: Shield::new(magical_shield),
             physical_shield: Shield::new(physical_shield),
             poison: None,
-            potency,
             resistances: Resistances::neutral(),
         }
     }
@@ -204,10 +214,11 @@ impl BattleCombatant {
 ///
 /// Formations are built from these entries, so enemy content is a data
 /// problem: a new enemy is a table row, not code.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct EnemyEntry {
-    /// How this enemy's attacks are classified.
-    pub attack_type: DamageType,
+    /// Every attack this enemy brings, all of which fire each round in this
+    /// order.
+    pub attacks: Vec<Attack>,
     /// Essence granted to the player the instant this enemy is defeated.
     pub essence: Reward,
     /// Health this enemy starts with.
@@ -224,8 +235,6 @@ pub struct EnemyEntry {
     pub name: &'static str,
     /// Physical shield this enemy starts with.
     pub physical_shield: i32,
-    /// Raw offensive power.
-    pub potency: i32,
     /// Per-type resistance and immunity.
     pub resistances: Resistances,
 }
@@ -233,35 +242,37 @@ pub struct EnemyEntry {
 impl EnemyEntry {
     /// Creates an enemy from its stat table row.
     ///
-    /// Attack type, essence, and resistances take their defaults; set them
-    /// on the returned entry when the table needs something unusual.
+    /// The loadout defaults to a single [`DamageType::Physical`] attack, and
+    /// essence and resistances take theirs; set them on the returned entry
+    /// when the table needs something unusual.
     #[must_use]
-    pub const fn new(name: &'static str, health: i32, potency: i32) -> Self {
+    pub fn new(name: &'static str, health: i32, potency: i32) -> Self {
         Self {
-            attack_type: DamageType::Physical,
+            attacks: vec![Attack {
+                damage_type: DamageType::Physical,
+                potency,
+            }],
             essence: balance::DEFAULT_ENEMY_ESSENCE,
             health,
             innate_poison: None,
             magical_shield: balance::BATTLE_START_MAGICAL_SHIELD,
             name,
             physical_shield: balance::BATTLE_START_PHYSICAL_SHIELD,
-            potency,
             resistances: Resistances::neutral(),
         }
     }
 
     /// The live battle state this entry starts a fight with.
     #[must_use]
-    pub const fn combatant(&self) -> BattleCombatant {
-        let mut combatant = BattleCombatant::new(
-            self.health,
-            self.magical_shield,
-            self.physical_shield,
-            self.potency,
-        );
-        combatant.attack_type = self.attack_type;
-        combatant.resistances = self.resistances;
-        combatant
+    pub fn combatant(&self) -> BattleCombatant {
+        BattleCombatant {
+            attacks: self.attacks.clone(),
+            health: Health::new(self.health),
+            magical_shield: Shield::new(self.magical_shield),
+            physical_shield: Shield::new(self.physical_shield),
+            poison: None,
+            resistances: self.resistances,
+        }
     }
 }
 
@@ -317,9 +328,9 @@ impl Battle {
         Self {
             enemies: entries
                 .into_iter()
-                .map(|entry| Enemy {
-                    entry,
-                    combatant: entry.combatant(),
+                .map(|entry| {
+                    let combatant = entry.combatant();
+                    Enemy { entry, combatant }
                 })
                 .collect(),
             player,
@@ -344,15 +355,19 @@ pub enum BattleResult {
 }
 
 /// One attack or poison tick inside a round.
+///
+/// A combatant with a multi-attack loadout produces one of these per attack,
+/// in loadout order, so a renderer can replay a round strike by strike.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Strike {
     /// What the strike did.
     pub damage: DamageReport,
     /// Damage type the strike carried.
     pub damage_type: DamageType,
-    /// Who struck, or — for a poison tick — who is poisoned. The player's
-    /// strike always lands on the frontmost surviving enemy, so a renderer
-    /// tracking the formation can attribute it.
+    /// Who struck, or — for a poison tick — who is poisoned. Every attack in
+    /// a loadout shares one source, so a renderer tracking the formation
+    /// resolves the target itself: each attack lands on the frontmost enemy
+    /// still standing when it fires.
     pub source: String,
 }
 
@@ -535,46 +550,62 @@ fn collect_the_fallen(battle: &mut Battle) {
     }
 }
 
-/// Resolves the player's strike against the frontmost surviving enemy.
+/// Fires the player's whole loadout at the formation.
+///
+/// Every attack lands in loadout order on whatever is frontmost *at that
+/// moment*, so a kill carries the rest of the volley onto the next survivor
+/// instead of fizzling. The energy factor depends only on the player's stats
+/// and lifecycle state, so it is the same modifier for every attack — applied
+/// to that attack's own raw potency.
 fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
-    let Some(target) = battle.enemies.first_mut() else {
-        return;
-    };
-    let damage_type = battle.player.combatant.attack_type;
-    let damage = apply_damage(
-        &mut target.combatant,
-        damage_type,
-        combat::effective_power(
-            battle.player.combatant.potency,
-            &battle.player.stats,
-            &battle.player.state,
-        ),
-    );
-    log.strikes.push(Strike {
-        damage,
-        damage_type,
-        source: PLAYER_NAME.to_owned(),
-    });
-    collect_the_fallen(battle);
-}
-
-/// Has every surviving enemy strike the player.
-fn enemies_strike(battle: &mut Battle, log: &mut RoundLog) {
-    for enemy in &mut battle.enemies {
-        let source = enemy.entry.name.to_owned();
-        let damage_type = enemy.combatant.attack_type;
-        let damage = apply_damage(
-            &mut battle.player.combatant,
-            damage_type,
-            enemy.combatant.potency,
-        );
+    // Copied out so the loadout can be iterated while the formation is
+    // mutated underneath it.
+    let attacks = battle.player.combatant.attacks.clone();
+    let stats = battle.player.stats;
+    let uniqueness = battle.player.state.clone();
+    for attack in attacks {
+        let Some(target) = battle.enemies.first_mut() else {
+            // The formation is gone; the rest of the volley has nothing to
+            // hit and simply ends.
+            break;
+        };
+        let power = combat::effective_power(attack.potency, &stats, &uniqueness);
+        let damage = apply_damage(&mut target.combatant, attack.damage_type, power);
         log.strikes.push(Strike {
             damage,
-            damage_type,
-            source,
+            damage_type: attack.damage_type,
+            source: PLAYER_NAME.to_owned(),
         });
+        // Re-check the formation after every attack so a kill retargets the
+        // next one.
+        collect_the_fallen(battle);
+    }
+}
+
+/// Has every surviving enemy fire its whole loadout at the player.
+fn enemies_strike(battle: &mut Battle, log: &mut RoundLog) {
+    for enemy in &battle.enemies {
+        let source = enemy.entry.name.to_owned();
+        // Copied out so the player can be mutated while the loadout is
+        // iterated. Enemies use raw potency: the energy factor is the
+        // player's, not theirs.
+        let attacks = enemy.combatant.attacks.clone();
+        for attack in attacks {
+            let damage = apply_damage(
+                &mut battle.player.combatant,
+                attack.damage_type,
+                attack.potency,
+            );
+            log.strikes.push(Strike {
+                damage,
+                damage_type: attack.damage_type,
+                source: source.clone(),
+            });
+        }
         // An innate poison ability lands with the strike, so the player can
-        // be poisoned without carrying any poison item.
+        // be poisoned without carrying any poison item. It is an ability,
+        // not an attack, so it lands once per enemy however wide the
+        // loadout is.
         if let Some(poison) = enemy.entry.innate_poison {
             apply_poison(&mut battle.player.combatant, poison);
         }
@@ -687,6 +718,13 @@ mod tests {
         PoisonStatus {
             damage_per_tick: balance::POISON_DAMAGE_PER_TICK,
             rounds: balance::POISON_ROUNDS,
+        }
+    }
+
+    fn attack(damage_type: DamageType, potency: i32) -> Attack {
+        Attack {
+            damage_type,
+            potency,
         }
     }
 
@@ -983,7 +1021,7 @@ mod tests {
         // The player is too weak to break the brute's shield and too frail
         // to survive its counterattacks.
         let mut battle = Battle::new(player(6, 0, 0, 80), vec![EnemyEntry::new("Brute", 40, 9)]);
-        battle.player.combatant.potency = 1;
+        battle.player.combatant.attacks = vec![attack(DamageType::Physical, 1)];
         assert_eq!(resolve_battle(&mut battle), BattleResult::Defeat);
         assert_eq!(battle.player.combatant.health.current, 0);
         // The brute survived, so it dropped nothing.
@@ -1094,7 +1132,7 @@ mod tests {
         // An item lands the poison before the fight proper, and the Ooze is
         // immune to the player's elemental attack, so poison is the only
         // thing that can kill it.
-        battle.player.combatant.attack_type = DamageType::Solar;
+        battle.player.combatant.attacks = vec![attack(DamageType::Solar, 10)];
         let ooze = battle.enemies.first_mut().expect("one enemy");
         ooze.combatant.resistances.solar = DamageResponse::Immune;
         apply_poison(
@@ -1119,13 +1157,183 @@ mod tests {
             player(100, 0, 0, 80),
             vec![EnemyEntry::new("Wraith", 100, 1)],
         );
-        battle.player.combatant.attack_type = DamageType::Solar;
+        battle.player.combatant.attacks = vec![attack(DamageType::Solar, 10)];
         battle.player.combatant.resistances.physical = DamageResponse::Immune;
         let wraith = battle.enemies.first_mut().expect("one enemy");
         wraith.combatant.resistances.solar = DamageResponse::Immune;
         assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
         assert_eq!(battle.round, balance::MAX_BATTLE_ROUNDS);
         assert_eq!(battle.trace.len(), balance::MAX_BATTLE_ROUNDS as usize);
+    }
+
+    /// The player's strikes from one round, in the order they fired.
+    fn player_strikes_of(round: &RoundLog) -> Vec<&Strike> {
+        round
+            .strikes
+            .iter()
+            .filter(|strike| strike.source == PLAYER_NAME)
+            .collect()
+    }
+
+    #[test]
+    fn a_mixed_loadout_counts_an_immunity_out() {
+        // The Golem shrugs off physical entirely, so the player's physical
+        // attack is nullified and the solar one is what does the work. This
+        // is the reason immunities exist: a single-type attacker cannot
+        // answer it at all.
+        //
+        // Tanky enough to outlast the round cap, so the fight is still
+        // running when the trace is read.
+        let mut golem = EnemyEntry::new("Golem", 900, 1);
+        golem.resistances.physical = DamageResponse::Immune;
+        let mut battle = Battle::new(player(500, 0, 0, 80), vec![golem]);
+        battle.player.combatant.attacks = vec![
+            attack(DamageType::Physical, 10),
+            attack(DamageType::Solar, 10),
+        ];
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        let fired = player_strikes_of(battle.trace.first().expect("one round logged"));
+        assert_eq!(fired.len(), 2);
+        // The physical attack is nullified outright: nothing reaches the
+        // Golem, so neither shield nor Health moves.
+        assert_eq!(
+            fired.first().map(|strike| strike.damage),
+            Some(DamageReport {
+                health: 0,
+                shield: 0,
+                power: 0
+            })
+        );
+        // The solar one lands past the broken magical shield.
+        assert_eq!(
+            fired.get(1).map(|strike| strike.damage),
+            Some(DamageReport {
+                health: 5,
+                shield: 8,
+                power: 13
+            })
+        );
+
+        let golem = battle.enemies.first().expect("the golem survived");
+        assert_eq!(golem.combatant.magical_shield.current, 0);
+        // Untouched: the physical attack never got past the immunity, so
+        // the shield the physical shield would have taken is still standing.
+        assert_eq!(golem.combatant.physical_shield.current, 8);
+    }
+
+    #[test]
+    fn a_kill_carries_the_rest_of_the_volley_onto_the_next_enemy() {
+        // Two attacks in one round: the first drops the frontmost rat, and
+        // the second re-targets the bat instead of fizzling on a corpse.
+        let mut battle = Battle::new(
+            player(500, 0, 0, 80),
+            vec![
+                EnemyEntry::new("Rat", 4, 1),
+                // Both attacks keep landing on the bat, so it has to outlast
+                // the round cap at two strikes a round.
+                EnemyEntry::new("Bat", 2000, 1),
+            ],
+        );
+        battle.player.combatant.attacks = vec![
+            attack(DamageType::Physical, 10),
+            attack(DamageType::Physical, 10),
+        ];
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        let first = battle.trace.first().expect("one round logged");
+        let fired = player_strikes_of(first);
+        assert_eq!(fired.len(), 2);
+        // The second attack hit a living target — a full 8-point shield and
+        // 5 carried through to Health. Had it fizzled on the dead rat, the
+        // volley would have logged only the first strike.
+        assert_eq!(
+            fired.get(1).map(|strike| strike.damage),
+            Some(DamageReport {
+                health: 5,
+                shield: 8,
+                power: 13
+            })
+        );
+        // One kill, and the bat is the survivor.
+        assert_eq!(first.enemies_remaining, 1);
+        assert_eq!(
+            battle.enemies.first().map(|enemy| enemy.entry.name),
+            Some("Bat")
+        );
+    }
+
+    #[test]
+    fn each_attack_meets_the_targets_resistance_for_its_own_type() {
+        // The Wraith resists solar but not physical, so the same loadout is
+        // reduced on one attack and full on the other.
+        let mut wraith = EnemyEntry::new("Wraith", 1200, 1);
+        wraith.resistances.solar = DamageResponse::Resistant(5);
+        let mut battle = Battle::new(player(500, 0, 0, 80), vec![wraith]);
+        battle.player.combatant.attacks = vec![
+            attack(DamageType::Physical, 10),
+            attack(DamageType::Solar, 10),
+        ];
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        let fired = player_strikes_of(battle.trace.first().expect("one round logged"));
+        // Physical is untouched by the resistance: 13 power, 8 absorbed, 5
+        // through to Health.
+        assert_eq!(
+            fired.first().map(|strike| strike.damage),
+            Some(DamageReport {
+                health: 5,
+                shield: 8,
+                power: 13
+            })
+        );
+        // Solar loses 5 up front, so only 8 reaches the magical shield.
+        assert_eq!(
+            fired.get(1).map(|strike| strike.damage),
+            Some(DamageReport {
+                health: 0,
+                shield: 8,
+                power: 8
+            })
+        );
+    }
+
+    #[test]
+    fn an_enemy_fires_its_whole_loadout_at_the_player() {
+        // The Viper brings a bite and a venom coat: both land, and the
+        // poison is the one that ignores the player's shields.
+        let mut viper = EnemyEntry::new("Viper", 800, 4);
+        viper.attacks = vec![
+            attack(DamageType::Physical, 4),
+            attack(DamageType::Poison, 3),
+        ];
+        let mut battle = Battle::new(player(500, 0, 0, 80), vec![viper]);
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        let first = battle.trace.first().expect("one round logged");
+        let viper: Vec<&Strike> = first
+            .strikes
+            .iter()
+            .filter(|strike| strike.source == "Viper")
+            .collect();
+        let reports: Vec<DamageReport> = viper.iter().map(|strike| strike.damage).collect();
+        assert_eq!(
+            reports,
+            [
+                // The bite: absorbed by the physical shield.
+                DamageReport {
+                    health: 0,
+                    shield: 4,
+                    power: 4
+                },
+                // The venom: straight past both shields onto Health.
+                DamageReport {
+                    health: 3,
+                    shield: 0,
+                    power: 3
+                },
+            ]
+        );
     }
 
     #[test]

@@ -81,12 +81,21 @@ exists for.
 
 ### Damage Types
 
-Four types exist: **physical**, **solar**, **lunar**, and **poison**. Each
-combatant attacks with exactly one type and carries a per-type
-resistance/immunity profile. Resistance is a flat reduction applied once, up
-front, before the damage is split between shield and Health; immunity reduces
-the hit to nothing. Because a single attack type cannot answer every profile,
-immunities force loadouts that cover more than one type.
+Four types exist: **physical**, **solar**, **lunar**, and **poison**.
+
+Every combatant carries a **loadout**: an ordered list of typed attacks, each
+with its own raw potency. All of them fire every round, in order. A loadout of
+one attack is simply the smallest case.
+
+Each combatant also carries a per-type resistance/immunity profile, and
+resistance is judged **per attack**: a flat reduction applied up front, before
+that attack's damage is split between shield and Health, with immunity reducing
+it to nothing. So a mixed loadout meets a different defence on each swing — one
+attack can be shrugged off entirely while the next lands full strength.
+
+That is the reason immunities exist. A combatant that attacks with a single
+type is completely answerable by one immunity; a loadout covering more than
+one type is not. Immunities force breadth.
 
 **Poison** is the odd one out: it bypasses both shields and ticks Health every
 round until its duration runs out or a cleansing effect removes it. That is
@@ -98,10 +107,14 @@ innately poisonous enemy is dangerous even against a heavily shielded player.
 One round resolves in a fixed order:
 
 1. Poison ticks on everyone still standing.
-2. The player strikes the frontmost surviving enemy.
-3. Every surviving enemy strikes back (an innate poison ability lands with its
-   strike).
+2. The player fires its whole loadout at the formation.
+3. Every surviving enemy fires its own loadout back (an innate poison ability
+   lands once per enemy, however wide that enemy's loadout is).
 4. One energy and lifecycle tick for the player.
+
+Each of the player's attacks targets the frontmost survivor *at that moment*,
+so a kill carries the rest of the volley onto the next enemy instead of
+wasting it. An attack with nothing left to hit simply ends the volley.
 
 An enemy is removed the instant its Health reaches zero and grants its essence
 **immediately**, not at victory. That is the point: a kill mid-fight can push

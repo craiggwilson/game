@@ -99,9 +99,16 @@ pub fn corruption_system(
 /// Advances one round of a 1-vs-N battle over components.
 ///
 /// The exchange is what the components own: poison ticks on everyone still
-/// standing, the player strikes the frontmost surviving enemy, and every
-/// survivor strikes back. An enemy at zero Health stops fighting, which is
-/// how it leaves the formation.
+/// standing, the player fires its whole loadout at the formation, and every
+/// survivor fires its own loadout back. An enemy at zero Health stops
+/// fighting, which is how it leaves the formation.
+///
+/// Each of the player's attacks re-targets the frontmost *survivor*, so a
+/// kill carries the rest of the volley onto the next enemy instead of
+/// fizzling — the same carry-over the pure loop in [`crate::battle`] does.
+///
+/// Damage here is raw potency: the energy factor comes from the lifecycle
+/// systems above, not from the exchange itself.
 ///
 /// Essence from a defeat and the energy/lifecycle tick are separate
 /// concerns already covered by [`corruption_system`] and the reward rules.
@@ -128,27 +135,41 @@ pub fn battle_round_system(
         battle::tick_poison(&mut enemy);
     }
 
-    // Single-target, frontmost only: a fallen enemy is skipped.
-    let frontmost = order.iter().find_map(|(entity, _)| {
+    // The whole loadout fires, each attack re-targeting the frontmost
+    // survivor so a kill carries the rest of the volley forward.
+    let attacks = combatant.attacks.clone();
+    for attack in attacks {
+        let Some(frontmost) = frontmost(&order, &enemies) else {
+            // The formation is gone; the rest of the volley ends here.
+            break;
+        };
+        let Ok((_, mut target, _)) = enemies.get_mut(frontmost) else {
+            break;
+        };
+        battle::apply_damage(&mut target, attack.damage_type, attack.potency);
+    }
+
+    for (_, enemy, _) in enemies.iter() {
+        if enemy.health.current <= 0 {
+            continue;
+        }
+        // Copied out so the player can be mutated while the loadout is
+        // iterated.
+        let attacks = enemy.attacks.clone();
+        for attack in attacks {
+            battle::apply_damage(&mut combatant, attack.damage_type, attack.potency);
+        }
+    }
+}
+
+/// The entity of the frontmost enemy still standing, if any.
+fn frontmost(order: &[(Entity, usize)], enemies: &Formation) -> Option<Entity> {
+    order.iter().find_map(|(entity, _)| {
         enemies
             .get(*entity)
             .is_ok_and(|(_, enemy, _)| enemy.health.current > 0)
             .then_some(*entity)
-    });
-    let Some(frontmost) = frontmost else {
-        return;
-    };
-    let Ok((_, mut target, _)) = enemies.get_mut(frontmost) else {
-        return;
-    };
-    battle::apply_damage(&mut target, combatant.attack_type, combatant.potency);
-
-    for (_, enemy, _) in enemies.iter_mut() {
-        if enemy.health.current <= 0 {
-            continue;
-        }
-        battle::apply_damage(&mut combatant, enemy.attack_type, enemy.potency);
-    }
+    })
 }
 
 /// A simple system that ticks every frame.
@@ -164,7 +185,7 @@ pub fn tick(mut query: Query<&mut Health>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::battle::{BattleCombatant, PoisonStatus};
+    use crate::battle::{Attack, BattleCombatant, DamageType, PoisonStatus};
     use crate::components::{Equipment, Item, Player};
 
     fn character_app() -> App {
@@ -394,6 +415,32 @@ mod tests {
         assert_eq!(foe.physical_shield.current, 8);
         // The status spent one of its rounds.
         assert_eq!(foe.poison.map(|status| status.rounds), Some(1));
+    }
+
+    #[test]
+    fn battle_round_system_fires_the_whole_loadout() {
+        let mut app = battle_app();
+        // Two attacks, and both land on the frontmost foe in one round.
+        let mut combatant = BattleCombatant::new(20, 8, 8, 0);
+        combatant.attacks = vec![
+            Attack {
+                damage_type: DamageType::Physical,
+                potency: 10,
+            },
+            Attack {
+                damage_type: DamageType::Solar,
+                potency: 10,
+            },
+        ];
+        let (_, foe_entity) = spawn_battle(&mut app, combatant, BattleCombatant::new(20, 8, 8, 3));
+        app.update();
+
+        let foe = app.world().get::<BattleCombatant>(foe_entity).expect("foe");
+        // Each 10-power attack breaks its own 8-point shield and carries 2
+        // through to Health.
+        assert_eq!(foe.physical_shield.current, 0);
+        assert_eq!(foe.magical_shield.current, 0);
+        assert_eq!(foe.health.current, 16);
     }
 
     #[test]

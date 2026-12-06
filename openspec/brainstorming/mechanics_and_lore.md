@@ -61,7 +61,7 @@ As your `Energy Signature` increases, your UI and character sprite change (from 
 - [x] **Basic Item Model**: Implement `Physical` vs `Energy` item types and their effects on stats. (Minimal for now: items carry an energy modifier that scales essence gains and a condition that corruption degrades permanently. Full itemization is Phase 3.)
 - [x] **Combat Logic**: Implement the auto-battle math (Potency vs Defense, adjusted by Energy). (Deterministic resolution in `crates/game/src/combat.rs`; victories grant essence rewards that feed the signature.)
 - [x] **The Threshold**: Implement the "Uniqueness" trigger and the "Corruption" debuff. (Pure state machines in `crates/game/src/rules.rs`, wired by ECS systems in `systems.rs`.)
-- [x] **Round-Based Combat**: Implement Health, the physical shield, damage types, poison, and the round loop. (Pure model and resolution in `crates/game/src/battle.rs`, driven over components by `systems::battle_round_system`.)
+- [x] **Round-Based Combat**: Implement Health, the two shields, damage types, poison, and the round loop. (Pure model and resolution in `crates/game/src/battle.rs`, driven over components by `systems::battle_round_system`.)
 
 ## 5. Round-Based Combat
 
@@ -70,14 +70,14 @@ statuses, and mid-fight energy growth all have somewhere to happen.
 Implemented as pure functions over plain data in `crates/game/src/battle.rs`;
 the ECS layer is a thin wrapper that drives the same functions over components.
 
-### The Physical Shield
+### Two Shields
 
-Every combatant carries a **physical shield** in front of its Health — the only
-shield. Physical damage is absorbed by it, and any overflow past a broken
-shield carries straight into Health. Solar and lunar damage bypass the shield
-and land on Health directly, mitigated only by resistance. Shields never
-regenerate on their own — putting one back is an item or ability effect, which
-is the hook `Shield::rebuild` exists for.
+Every combatant carries a **physical shield** and a **magical shield** in front
+of its Health. Physical damage is absorbed by the physical shield, solar and
+lunar damage by the magical shield, and any overflow past a broken shield
+carries straight into Health. Poison bypasses both and lands on Health
+directly. Shields never regenerate on their own — putting one back is an item
+or ability effect, which is the hook `Shield::rebuild` exists for.
 
 ### Damage Types
 
@@ -99,7 +99,7 @@ type is completely answerable by one immunity; a loadout covering more than
 one type is not. Immunities force breadth.
 
 **Poison** is the odd one out: it is a damage-over-time status rather than a
-single hit, and it bypasses the shield to tick Health every round until its
+single hit, and it bypasses both shields to tick Health every round until its
 duration runs out or a cleansing effect removes it. That is what makes it the
 answer to a shielded or immune target — and the reason an innately poisonous
 enemy is dangerous even against a heavily shielded player.
@@ -137,11 +137,12 @@ so resolution stays in exact integer math.
 | Constant | Value | Meaning |
 | --- | --- | --- |
 | `BATTLE_START_HEALTH` | 30 | Health a combatant starts with when its stat block sets none. |
+| `BATTLE_START_MAGICAL_SHIELD` | 8 | Magical shield a combatant starts with when its stat block sets none. |
 | `BATTLE_START_PHYSICAL_SHIELD` | 8 | Physical shield a combatant starts with when its stat block sets none. |
 | `DEFAULT_RESISTANCE` | 0 | Flat reduction assumed for a damage type a stat table does not resist. |
 | `DEFAULT_ENEMY_ESSENCE` | 6 solar, 3 lunar | Essence an enemy with no stat-table reward of its own drops on defeat. |
 | `MAX_BATTLE_ROUNDS` | 40 | Rounds a battle can run before it is called a stalemate (a safety bound, not a pacing knob). |
-| `POISON_DAMAGE_PER_TICK` | 2 Health/round | Health an active poison status removes per round, past the shield. |
+| `POISON_DAMAGE_PER_TICK` | 2 Health/round | Health an active poison status removes per round, past both shields. |
 | `POISON_ROUNDS` | 3 | Rounds an applied poison status lasts, counting the round it landed in. |
 | `UNIQUENESS_THRESHOLD` | 100 | Signature at/above which a Blank character triggers a Uniqueness event. |
 | `CORRUPTION_MARGIN` | 20 | Signature above `stability + 20` triggers corruption. |

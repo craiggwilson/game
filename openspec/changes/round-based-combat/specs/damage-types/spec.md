@@ -2,7 +2,7 @@
 
 ## Purpose
 
-Defines the damage type list, how each type interacts with the physical shield and Health, per-type resistance, immunity, and vulnerability, and poison as a damage-over-time status.
+Defines the damage type list, how each type interacts with the two shields and Health, per-type resistance, immunity, and vulnerability, and poison as a damage-over-time status.
 
 ## ADDED Requirements
 
@@ -18,17 +18,17 @@ The system SHALL have physical damage reduce the target's physical shield, with 
 
 #### Scenario: Physical hits the physical shield
 - **WHEN** a physical attack lands on a combatant with an intact physical shield
-- **THEN** the physical shield absorbs the damage and Health is unchanged
+- **THEN** the physical shield absorbs the damage and the magical shield is unaffected
 
-### Requirement: Solar and lunar land on Health directly
-The system SHALL have solar and lunar elemental damage bypass the physical shield and land on Health directly, mitigated only by the target's per-type resistance.
+### Requirement: Solar and lunar target the magical shield
+The system SHALL have solar and lunar elemental damage reduce the target's magical shield, with overflow into Health once the shield is broken.
 
-#### Scenario: Elemental damage reaches Health
-- **WHEN** a solar attack lands on a combatant
-- **THEN** the attack's power, after resistance, is dealt to Health and no shield absorbs it
+#### Scenario: Elemental hits the magical shield
+- **WHEN** a solar attack lands on a combatant with an intact magical shield
+- **THEN** the magical shield absorbs the damage and the physical shield is unaffected
 
 ### Requirement: Poison bypasses shields and damages over time
-The system SHALL apply poison as a damage-over-time status that ignores shields and deals damage directly to Health on subsequent rounds until it expires or is cleansed.
+The system SHALL apply poison as a damage-over-time status that ignores both shields and deals damage directly to Health on subsequent rounds until it expires or is cleansed.
 
 #### Scenario: Poison ticks Health directly
 - **WHEN** a combatant with an active poison status begins a round

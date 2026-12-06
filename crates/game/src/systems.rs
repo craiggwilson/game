@@ -348,8 +348,8 @@ mod tests {
         // The player outguns the foe, whose shield absorbs the first hit.
         let (player_entity, foe_entity) = spawn_battle(
             &mut app,
-            BattleCombatant::new(20, 8, 12),
-            BattleCombatant::new(20, 8, 3),
+            BattleCombatant::new(20, 8, 8, 12),
+            BattleCombatant::new(20, 8, 8, 3),
         );
         app.update();
 
@@ -372,16 +372,16 @@ mod tests {
         let mut app = battle_app();
         let player_entity = app
             .world_mut()
-            .spawn((Player, BattleCombatant::new(20, 8, 12)))
+            .spawn((Player, BattleCombatant::new(20, 8, 8, 12)))
             .id();
         // Spawned back to front so the sort, not the spawn order, decides.
         let rear = app
             .world_mut()
-            .spawn((Enemy { index: 1 }, BattleCombatant::new(20, 8, 3)))
+            .spawn((Enemy { index: 1 }, BattleCombatant::new(20, 8, 8, 3)))
             .id();
         let front = app
             .world_mut()
-            .spawn((Enemy { index: 0 }, BattleCombatant::new(20, 8, 3)))
+            .spawn((Enemy { index: 0 }, BattleCombatant::new(20, 8, 8, 3)))
             .id();
         app.update();
 
@@ -400,14 +400,14 @@ mod tests {
     #[test]
     fn battle_round_system_ticks_poison_past_the_shields() {
         let mut app = battle_app();
-        let mut poisoned = BattleCombatant::new(20, 20, 3);
+        let mut poisoned = BattleCombatant::new(20, 8, 20, 3);
         poisoned.poison = Some(PoisonStatus {
             damage_per_tick: 4,
             rounds: 2,
         });
         // A 20-point physical shield fully absorbs the player's 12-power
         // strike, so the only Health loss is the poison tick.
-        let (_, foe_entity) = spawn_battle(&mut app, BattleCombatant::new(20, 8, 12), poisoned);
+        let (_, foe_entity) = spawn_battle(&mut app, BattleCombatant::new(20, 8, 8, 12), poisoned);
         app.update();
 
         let foe = app.world().get::<BattleCombatant>(foe_entity).expect("foe");
@@ -421,7 +421,7 @@ mod tests {
     fn battle_round_system_fires_the_whole_loadout() {
         let mut app = battle_app();
         // Two attacks, and both land on the frontmost foe in one round.
-        let mut combatant = BattleCombatant::new(20, 8, 0);
+        let mut combatant = BattleCombatant::new(20, 8, 8, 0);
         combatant.attacks = vec![
             Attack {
                 damage_type: DamageType::Physical,
@@ -432,15 +432,15 @@ mod tests {
                 potency: 10,
             },
         ];
-        let (_, foe_entity) = spawn_battle(&mut app, combatant, BattleCombatant::new(20, 8, 3));
+        let (_, foe_entity) = spawn_battle(&mut app, combatant, BattleCombatant::new(20, 8, 8, 3));
         app.update();
 
         let foe = app.world().get::<BattleCombatant>(foe_entity).expect("foe");
-        // The physical attack breaks the 8-point shield and carries 2 into
-        // Health; the solar one has no shield to stop it, so all 10 land on
-        // Health as well.
+        // Each 10-power attack breaks its own 8-point shield and carries 2
+        // through to Health.
         assert_eq!(foe.physical_shield.current, 0);
-        assert_eq!(foe.health.current, 8);
+        assert_eq!(foe.magical_shield.current, 0);
+        assert_eq!(foe.health.current, 16);
     }
 
     #[test]
@@ -448,9 +448,9 @@ mod tests {
         let mut app = battle_app();
         let player_entity = app
             .world_mut()
-            .spawn((Player, BattleCombatant::new(20, 8, 12)))
+            .spawn((Player, BattleCombatant::new(20, 8, 8, 12)))
             .id();
-        let mut fallen = BattleCombatant::new(20, 8, 50);
+        let mut fallen = BattleCombatant::new(20, 8, 8, 50);
         fallen.health.current = 0;
         app.world_mut().spawn((Enemy { index: 0 }, fallen));
         app.update();

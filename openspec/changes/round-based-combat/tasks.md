@@ -22,12 +22,12 @@
 - [x] 5.1 Extend the headless simulation harness to run a 1-vs-N battle and print round-by-round progression (Health, both shields, energy, state, damage per exchange), and verify it runs via `cargo run -p game --example sim`.
 - [x] 5.2 Update `openspec/brainstorming/mechanics_and_lore.md` with the two-shield model, damage types, and new balance constants, and verify it matches the implemented `balance` module.
 
-## 6. Single-Shield & Loadout Refinements
+## 6. Review Refinements
 
-- [x] 6.1 Drop the magical shield: solar/lunar damage lands on Health directly (mitigated only by resistance); remove `magical_shield` from the combat data model and `BATTLE_START_MAGICAL_SHIELD` from `balance.rs`; update unit tests and the sim; verify `cargo test -p game` and `cargo run -p game --example sim` pass.
+- [x] 6.1 Considered dropping the magical shield, then restored the two-shield model after review: solar/lunar damage chews the magical shield (overflow carries into Health), poison still bypasses both; `magical_shield` and `BATTLE_START_MAGICAL_SHIELD` are back in the data model and `balance.rs`; unit tests and the sim updated; verify `cargo test -p game` and `cargo run -p game --example sim` pass.
 - [x] 6.2 Formalize negative resistance as vulnerability: a negative `Resistant` value amplifies that type's damage; document it on `DamageResponse` and add a unit test; verify `cargo test -p game` passes.
 - [x] 6.3 Move combatant-intrinsic free functions onto their types (`apply_damage`/`apply_poison`/`tick_poison`/`cleanse` onto `BattleCombatant`, `rebuild_shield` onto `Shield`) with no behavior change; keep `resolve_battle` and the round pipeline as free functions; verify `cargo test -p game` passes.
-- [x] 6.4 Update `openspec/brainstorming/mechanics_and_lore.md` for the single-shield model and vulnerability.
+- [x] 6.4 Update `openspec/brainstorming/mechanics_and_lore.md` for the two-shield model and vulnerability.
 
 ## Workflow follow-up
 

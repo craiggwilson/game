@@ -14,6 +14,10 @@ use crate::combat::Reward;
 /// Health every battle combatant starts with when its stat block sets none.
 pub const BATTLE_START_HEALTH: i32 = 30;
 
+/// Magical shield every battle combatant starts with when its stat block
+/// sets none.
+pub const BATTLE_START_MAGICAL_SHIELD: i32 = 8;
+
 /// Physical shield every battle combatant starts with when its stat block
 /// sets none.
 pub const BATTLE_START_PHYSICAL_SHIELD: i32 = 8;

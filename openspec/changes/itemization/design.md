@@ -104,9 +104,12 @@ erodes the stability side.
 
 `Affinity` is a small enum/data table in `balance.rs` (e.g. Solar-Lunar
 Alignment) mapping a match predicate over the equipped set to a bonus. The change
-ships the hook and one or two example affinities; exact affinities and magnitudes
-remain balance tuning. No new combat math — a bonus reuses existing modifiers
-(potency, resistance) where possible.
+ships the hook, one example affinity (Balanced Alignment: one physical + one
+magic item), and applies its potency bonus in combat: the matched set's per-mille
+rides the existing item-bonus scale in `battle.rs`, added on top of the capped
+item potency so a set bonus is never swallowed by the effect cap. Exact
+affinities and magnitudes remain balance tuning. No new combat math — the bonus
+reuses the existing potency modifier.
 
 ## Risks / Trade-offs
 

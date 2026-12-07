@@ -35,6 +35,9 @@
   weight, artifact swings both ways; capacity rises with stability; an
   overweight candidate is rejected; a negative net modifier floors correctly; an
   unmatched set yields no affinity bonus.
+- [x] 3.6 Fold the matched set's affinity potency onto the combat item-bonus
+  path (`battle.rs`), reusing the existing per-mille scale, and add a battle
+  test proving a matched set out-damages an unmatched one.
 
 ## 4. Wire effective stability + pressure (systems.rs)
 

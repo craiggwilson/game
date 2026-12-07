@@ -55,6 +55,6 @@ becomes a real lever on corruption and uniqueness risk, not just a damage list.
 - **Code:** new itemization rules in `crates/game` (archetype, weight, pressure
   fields and pure resolution helpers), wired into the existing stability/signature
   and reward paths; all numbers as constants in `balance.rs`. No floats, no RNG.
-- **Out of scope:** the concrete item roster, specific affinity set-bonus effects
-  and their magnitudes, unique/legendary item tiers, and any inventory UI — this
-  change defines the equip and stability/pressure mechanics only.
+- **Out of scope:** the concrete item roster, affinities beyond the one example
+  shipped (Balanced Alignment), unique/legendary item tiers, and any inventory UI
+  — this change defines the equip and stability/pressure mechanics only.

@@ -17,6 +17,7 @@ use bevy::ecs::component::Component;
 use crate::balance;
 use crate::combat::{self, Reward};
 use crate::components::{Health, Item, UniquenessState};
+use crate::itemization;
 use crate::items::{self, EffectKind, ItemEffect, ShieldKind};
 use crate::rules::{self, CharacterStats};
 
@@ -605,7 +606,12 @@ fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
     let attacks = effective_loadout(battle);
     let stats = battle.player.stats;
     let uniqueness = battle.player.state.clone();
-    let item_bonus = items::potency_bonus(&battle.player.items);
+    // The affinity's potency rides the same per-mille path as item effects,
+    // added on top of the (capped) item potency so a set bonus is never
+    // swallowed by the effect cap.
+    let item_bonus = items::potency_bonus(&battle.player.items)
+        + itemization::affinity_bonus(&battle.player.items)
+            .map_or(0, |bonus| bonus.potency_permilles);
     for attack in attacks {
         let Some(target) = battle.enemies.first_mut() else {
             // The formation is gone; the rest of the volley has nothing to
@@ -1590,6 +1596,45 @@ mod tests {
                 .first()
                 .map(|strike| strike.damage.power),
             Some(18)
+        );
+    }
+
+    #[test]
+    fn a_matched_set_grants_its_affinity_bonus() {
+        // Balanced Alignment needs one physical and one magic item. Neither
+        // carries a potency effect, so the only lift over a bare player is the
+        // affinity's +150 per-mille: the capped energy factor 250 plus 150
+        // scales a 10-potency strike to 14 (from 13 bare).
+        let mut matched = Battle::new(
+            carrying(vec![
+                Item::new(0, ItemArchetype::Physical),
+                Item::new(0, ItemArchetype::Magic),
+            ]),
+            vec![dummy()],
+        );
+        assert_eq!(resolve_battle(&mut matched), BattleResult::Stalemate);
+        assert_eq!(
+            player_strikes_of(matched.trace.first().expect("one round logged"))
+                .first()
+                .map(|strike| strike.damage.power),
+            Some(14)
+        );
+
+        // Two physical items match no affinity, so the strike lands at the
+        // bare player's 13 — the +1 is entirely the affinity.
+        let mut unmatched = Battle::new(
+            carrying(vec![
+                Item::new(0, ItemArchetype::Physical),
+                Item::new(0, ItemArchetype::Physical),
+            ]),
+            vec![dummy()],
+        );
+        assert_eq!(resolve_battle(&mut unmatched), BattleResult::Stalemate);
+        assert_eq!(
+            player_strikes_of(unmatched.trace.first().expect("one round logged"))
+                .first()
+                .map(|strike| strike.damage.power),
+            Some(13)
         );
     }
 

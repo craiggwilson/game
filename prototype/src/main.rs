@@ -1,7 +1,15 @@
 //! The visual presentation layer for the game.
 //!
-//! This crate depends on the `game` core library and adds Bevy's rendering
-//! and windowing capabilities.
+//! A windowed port of the text POC (`crates/game/examples/gameplay.rs`): the
+//! scripted six-stage run, each battle resolved by the pure rules and replayed
+//! on screen with paced timing. Stand-in visuals only — rectangles for
+//! combatants, bars for Health and shields, text for the header, log, loot,
+//! and epilogue.
+
+mod input;
+mod playback;
+mod run;
+mod scene;
 
 use bevy::prelude::*;
 use game::GamePlugin;
@@ -9,22 +17,22 @@ use game::GamePlugin;
 fn main() {
     App::new()
         .add_plugins(DefaultPlugins)
+        // Harmless here: the core's ECS systems query components the
+        // prototype never spawns, so they idle (design decision 7).
         .add_plugins(GamePlugin)
-        .add_systems(Startup, setup)
+        .insert_resource(playback::Playback::new())
+        .add_systems(Startup, scene::setup)
+        .add_systems(
+            Update,
+            (
+                input::handle_input,
+                playback::advance_playback,
+                scene::sync_visuals,
+                scene::update_foes,
+                scene::update_bars,
+                scene::update_text,
+            )
+                .chain(),
+        )
         .run();
-}
-
-fn setup(mut commands: Commands) {
-    // Camera for 2D
-    commands.spawn(Camera2d);
-
-    // Simple sprite to verify rendering
-    commands.spawn((
-        Sprite {
-            color: Color::srgb(0.8, 0.2, 0.2),
-            custom_size: Some(Vec2::new(50.0, 50.0)),
-            ..default()
-        },
-        Transform::from_xyz(0.0, 0.0, 0.0),
-    ));
 }

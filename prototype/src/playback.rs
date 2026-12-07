@@ -1,0 +1,549 @@
+//! The presentation state machine: resolve each battle with the pure rules,
+//! then reveal its trace on a paced clock.
+//!
+//! One run, one timeline: the stage table and carried-over run state live here,
+//! and every phase transition advances a cursor into the current battle's
+//! resolved trace. Mirrors the text POC's "replay, don't stream" approach.
+
+// Bevy system parameters are always owned by the schedule; the lint's
+// by-reference suggestion cannot be expressed in a system signature.
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "Bevy system parameters must be owned"
+)]
+
+use bevy::prelude::*;
+use game::battle::{
+    self, Battle, BattleResult, DamageReport, DamageType, ItemTrigger, RoundLog, Strike,
+};
+use game::components::UniquenessState;
+use game::items::EffectKind;
+
+use crate::run::{
+    self, PLAYER_SOURCE, ROUND_PAUSE_MS, Run, START_HEALTH, START_MAGICAL_SHIELD,
+    START_PHYSICAL_SHIELD, STRIKE_PAUSE_MS, Stage,
+};
+
+/// Pause after the stage header, in seconds.
+const INTRO_SECS: f32 = 2.2;
+/// Pause on the round header line, in seconds.
+const ROUND_HEADER_SECS: f32 = 0.35;
+// Pacing durations are tiny; f32 precision is ample for them.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "pacing durations are far below 2^24 ms"
+)]
+/// Pause between individual strikes, in seconds.
+const STRIKE_SECS: f32 = STRIKE_PAUSE_MS as f32 / 1000.0;
+/// Pause after a round's triggers, in seconds.
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "pacing durations are far below 2^24 ms"
+)]
+const ROUND_END_SECS: f32 = ROUND_PAUSE_MS as f32 / 1000.0;
+/// Pause on the battle result, in seconds.
+const BATTLE_END_SECS: f32 = 0.9;
+/// Pause on the loot reveal, in seconds.
+const LOOT_SECS: f32 = 2.0;
+
+/// One phase of the run's presentation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Phase {
+    /// Showing the stage header before the battle resolves.
+    StageIntro,
+    /// Showing the round header line.
+    RoundHeader,
+    /// Revealing the round's strikes one at a time.
+    Strike,
+    /// Showing a round's triggered item effects.
+    RoundEnd,
+    /// Showing how the battle ended.
+    BattleEnd,
+    /// Showing the loot reveal.
+    Loot,
+    /// Showing the end-of-run summary.
+    Epilogue,
+}
+
+/// Which defensive or health pool a bar reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Layer {
+    /// Health.
+    Health,
+    /// Physical shield.
+    Physical,
+    /// Magical shield.
+    Magical,
+}
+
+/// Live display state of one combatant, driven by the revealed strikes.
+pub struct ViewStats {
+    /// Health remaining, never below zero.
+    pub health: i32,
+    /// Magical shield remaining.
+    pub magical_shield: i32,
+    /// Starting Health, the bar's full width.
+    pub max_health: i32,
+    /// Starting magical shield.
+    pub max_magical_shield: i32,
+    /// Starting physical shield.
+    pub max_physical_shield: i32,
+    /// The combatant's name, matched against strike sources.
+    pub name: String,
+    /// Physical shield remaining.
+    pub physical_shield: i32,
+}
+
+impl ViewStats {
+    /// A full-strength view named `name`.
+    fn fresh(name: &str, health: i32, magical: i32, physical: i32) -> Self {
+        Self {
+            health,
+            magical_shield: magical,
+            max_health: health,
+            max_magical_shield: magical,
+            max_physical_shield: physical,
+            name: name.to_owned(),
+            physical_shield: physical,
+        }
+    }
+
+    /// Whether this combatant can still fight.
+    pub const fn alive(&self) -> bool {
+        self.health > 0
+    }
+
+    /// The fraction of `layer` remaining, clamped to the bar's 0..1 range.
+    pub fn fraction(&self, layer: Layer) -> f32 {
+        let (current, max) = match layer {
+            Layer::Health => (self.health, self.max_health),
+            Layer::Physical => (self.physical_shield, self.max_physical_shield),
+            Layer::Magical => (self.magical_shield, self.max_magical_shield),
+        };
+        if max <= 0 {
+            return 0.0;
+        }
+        let ratio = f64::from(current.max(0)) / f64::from(max);
+        // The ratio is in 0..=1, so the f64→f32 narrowing cannot drop anything meaningful.
+        #[allow(clippy::cast_possible_truncation, reason = "ratio is in 0..=1")]
+        let fraction = ratio as f32;
+        fraction.clamp(0.0, 1.0)
+    }
+
+    /// Folds one strike's damage report into this view.
+    fn absorb(&mut self, damage_type: DamageType, report: &DamageReport) {
+        self.health -= report.health;
+        match damage_type {
+            // Poison bypasses shields and lands on Health only.
+            DamageType::Poison => {}
+            DamageType::Physical => {
+                self.physical_shield = (self.physical_shield - report.shield).max(0);
+            }
+            DamageType::Solar | DamageType::Lunar => {
+                self.magical_shield = (self.magical_shield - report.shield).max(0);
+            }
+        }
+    }
+}
+
+/// The whole presentation: scripted stages, carried run state, and the cursor
+/// into the current battle's trace.
+#[derive(Resource)]
+pub struct Playback {
+    /// Loot/result/epilogue banner text.
+    pub banner: String,
+    /// The resolved battle whose trace is being replayed.
+    battle: Option<Battle>,
+    /// How the current battle ended.
+    battle_result: BattleResult,
+    /// Seconds left on the current phase's clock.
+    clock: f32,
+    /// Whether every encounter has been won.
+    cleared: bool,
+    /// Whether the run has finished playing out.
+    pub done: bool,
+    /// Essence gained in the current battle, for the result line.
+    essence_gained: i32,
+    /// Live display state of the enemies, frontmost first.
+    pub foe_views: Vec<ViewStats>,
+    /// Stage header text.
+    pub header: String,
+    /// Battle log lines, oldest first.
+    pub log: Vec<String>,
+    /// Whether playback is paused.
+    pub paused: bool,
+    /// The current presentation phase.
+    phase: Phase,
+    /// The player's energy signature before the current battle.
+    pre_signature: i32,
+    /// Live display state of the player.
+    pub player_view: ViewStats,
+    /// Cursor into the current battle's trace.
+    round_index: usize,
+    /// The carried-over run state.
+    run: Run,
+    /// Playback speed factor set by the keyboard.
+    pub speed: f32,
+    /// The scripted stage table.
+    stages: Vec<Stage>,
+    /// Index of the current stage.
+    stage_index: usize,
+    /// Cursor into the current round's strikes.
+    strike_index: usize,
+    /// Bumped whenever the battle visuals must be rebuilt or cleared.
+    pub views_generation: u32,
+}
+
+impl Playback {
+    /// A fresh playback of the scripted run.
+    pub fn new() -> Self {
+        let stages = run::stages();
+        let run = Run::new();
+        let header = stage_header(stages.first(), &run);
+        Self {
+            banner: String::new(),
+            battle: None,
+            battle_result: BattleResult::Victory,
+            clock: INTRO_SECS,
+            cleared: true,
+            done: false,
+            essence_gained: 0,
+            foe_views: Vec::new(),
+            header,
+            log: Vec::new(),
+            paused: false,
+            phase: Phase::StageIntro,
+            pre_signature: 0,
+            player_view: ViewStats::fresh(
+                PLAYER_SOURCE,
+                START_HEALTH,
+                START_MAGICAL_SHIELD,
+                START_PHYSICAL_SHIELD,
+            ),
+            round_index: 0,
+            run,
+            speed: 1.0,
+            stages,
+            stage_index: 0,
+            strike_index: 0,
+            views_generation: 0,
+        }
+    }
+}
+
+/// Advances the playback clock and steps the state machine as phases expire.
+pub fn advance_playback(time: Res<Time>, mut playback: ResMut<Playback>) {
+    if playback.paused || playback.done {
+        return;
+    }
+    let elapsed = time.delta_secs() * playback.speed;
+    playback.clock -= elapsed;
+    // Guarded so a phase that forgets to re-arm the clock cannot hang the run.
+    let mut guard = 0;
+    while playback.clock <= 0.0 && !playback.done && guard < 64 {
+        playback.step();
+        guard += 1;
+    }
+}
+
+impl Playback {
+    /// One state-machine step, dispatched by the current phase.
+    fn step(&mut self) {
+        match self.phase {
+            Phase::StageIntro => self.begin_battle(),
+            Phase::RoundHeader => self.begin_round(),
+            Phase::Strike => self.reveal_strike(),
+            Phase::RoundEnd => self.close_round(),
+            Phase::BattleEnd => self.finish_battle(),
+            Phase::Loot => self.advance_stage(),
+            Phase::Epilogue => self.done = true,
+        }
+    }
+
+    /// The current round's log, if the trace has one.
+    fn current_round(&self) -> Option<&RoundLog> {
+        self.battle
+            .as_ref()
+            .and_then(|battle| battle.trace.get(self.round_index))
+    }
+
+    /// The current strike, if the round has one left to reveal.
+    fn current_strike(&self) -> Option<Strike> {
+        self.current_round()
+            .and_then(|round| round.strikes.get(self.strike_index))
+            .cloned()
+    }
+
+    /// Resolves the stage's battle, builds fresh views, and starts the trace.
+    fn begin_battle(&mut self) {
+        let Some(stage) = self.stages.get(self.stage_index) else {
+            self.enter_epilogue();
+            return;
+        };
+        self.pre_signature = self.run.stats.signature();
+        let mut battle = Battle::new(run::player_combatant(&self.run), stage.foes.clone());
+        self.battle_result = battle::resolve_battle(&mut battle);
+        self.essence_gained = battle.player.stats.signature() - self.pre_signature;
+        self.player_view = ViewStats::fresh(
+            PLAYER_SOURCE,
+            START_HEALTH,
+            START_MAGICAL_SHIELD,
+            START_PHYSICAL_SHIELD,
+        );
+        self.foe_views = stage
+            .foes
+            .iter()
+            .map(|foe| {
+                ViewStats::fresh(
+                    foe.name,
+                    foe.health,
+                    foe.magical_shield,
+                    foe.physical_shield,
+                )
+            })
+            .collect();
+        self.log.clear();
+        self.banner.clear();
+        self.battle = Some(battle);
+        self.round_index = 0;
+        self.strike_index = 0;
+        self.views_generation += 1;
+        self.phase = Phase::RoundHeader;
+        self.clock = ROUND_HEADER_SECS;
+    }
+
+    /// Shows the round header line and starts revealing its strikes.
+    fn begin_round(&mut self) {
+        if let Some(line) = self.current_round().map(round_header_line) {
+            self.push_log(line);
+        }
+        self.phase = Phase::Strike;
+        self.clock = STRIKE_SECS;
+    }
+
+    /// Reveals the next strike, or closes the round once they run out.
+    fn reveal_strike(&mut self) {
+        let Some(strike) = self.current_strike() else {
+            self.push_round_tail();
+            self.phase = Phase::RoundEnd;
+            self.clock = ROUND_END_SECS;
+            return;
+        };
+        self.apply_strike(&strike);
+        self.push_log(strike_line(&strike));
+        self.strike_index += 1;
+        self.clock = STRIKE_SECS;
+    }
+
+    /// Folds a revealed strike into the display state.
+    fn apply_strike(&mut self, strike: &Strike) {
+        let Some(target) = self.target_view(strike) else {
+            return;
+        };
+        target.absorb(strike.damage_type, &strike.damage);
+    }
+
+    /// Resolves who a strike lands on: poison hits its named target, the
+    /// player's volley hits the frontmost enemy, and enemy strikes hit you.
+    fn target_view(&mut self, strike: &Strike) -> Option<&mut ViewStats> {
+        if strike.damage_type == DamageType::Poison {
+            return self.find_view(&strike.source);
+        }
+        if strike.source == PLAYER_SOURCE {
+            return self.foe_views.iter_mut().find(|view| view.alive());
+        }
+        Some(&mut self.player_view)
+    }
+
+    /// Finds a view by the name a strike or trigger carries.
+    fn find_view(&mut self, name: &str) -> Option<&mut ViewStats> {
+        if self.player_view.name == name {
+            return Some(&mut self.player_view);
+        }
+        self.foe_views.iter_mut().find(|view| view.name == name)
+    }
+
+    /// Logs the round's triggered item effects and lifecycle state.
+    fn push_round_tail(&mut self) {
+        for line in self.round_tail_lines() {
+            self.push_log(line);
+        }
+    }
+
+    /// The round's trigger and lifecycle lines, if the trace has the round.
+    fn round_tail_lines(&self) -> Vec<String> {
+        let Some(round) = self.current_round() else {
+            return Vec::new();
+        };
+        let mut lines = round
+            .item_triggers
+            .iter()
+            .map(trigger_line)
+            .collect::<Vec<_>>();
+        if round.state != UniquenessState::Blank {
+            lines.push(format!("state: {:?}", round.state));
+        }
+        lines
+    }
+
+    /// Moves to the next round, or to the battle result once the trace ends.
+    fn close_round(&mut self) {
+        self.round_index += 1;
+        let more_rounds = self
+            .battle
+            .as_ref()
+            .is_some_and(|battle| self.round_index < battle.trace.len());
+        if more_rounds {
+            self.phase = Phase::RoundHeader;
+            self.clock = ROUND_HEADER_SECS;
+            return;
+        }
+        self.push_log(result_line(self.battle_result));
+        self.push_log(format!("essence gained: {}", self.essence_gained));
+        self.phase = Phase::BattleEnd;
+        self.clock = BATTLE_END_SECS;
+    }
+
+    /// Carries the outcome back into the run and reveals the loot or the end.
+    fn finish_battle(&mut self) {
+        let Some(battle) = self.battle.take() else {
+            self.enter_epilogue();
+            return;
+        };
+        run::carry_back(&mut self.run, battle);
+        if self.battle_result != BattleResult::Victory {
+            self.cleared = false;
+            self.push_log("the run ends here.".to_owned());
+            self.enter_epilogue();
+            return;
+        }
+        match self
+            .stages
+            .get(self.stage_index)
+            .and_then(|stage| stage.loot.as_ref())
+        {
+            Some(loot) => {
+                self.banner = run::grant_loot(&mut self.run, loot);
+                self.phase = Phase::Loot;
+                self.clock = LOOT_SECS;
+            }
+            None => self.enter_epilogue(),
+        }
+    }
+
+    /// Moves to the next stage header, or the epilogue after the last stage.
+    fn advance_stage(&mut self) {
+        self.stage_index += 1;
+        self.banner.clear();
+        match self.stages.get(self.stage_index) {
+            Some(stage) => {
+                self.header = stage_header(Some(stage), &self.run);
+                self.phase = Phase::StageIntro;
+                self.clock = INTRO_SECS;
+            }
+            None => self.enter_epilogue(),
+        }
+    }
+
+    /// Shows the end-of-run summary and stops the clock.
+    fn enter_epilogue(&mut self) {
+        self.banner = epilogue_text(&self.run, self.cleared);
+        self.phase = Phase::Epilogue;
+        self.views_generation += 1;
+        self.done = true;
+    }
+
+    /// Appends a line to the battle log.
+    fn push_log(&mut self, line: String) {
+        self.log.push(line);
+    }
+
+    /// Whether a battle's trace is loaded and its visuals should exist.
+    pub const fn has_battle(&self) -> bool {
+        self.battle.is_some()
+    }
+}
+
+/// The encounter header: the stage name, the formation, and the loadout.
+fn stage_header(stage: Option<&Stage>, run: &Run) -> String {
+    let Some(stage) = stage else {
+        return String::new();
+    };
+    let mut lines = vec![format!("=== {} ===", stage.name)];
+    lines.extend(stage.foes.iter().map(run::foe_line));
+    lines.push(format!("loadout: {}", run::loadout_summary(run)));
+    lines.push(format!(
+        "your strike lands for ~{}",
+        run::strike_preview(run)
+    ));
+    lines.join("\n")
+}
+
+/// One resolved round's header line.
+fn round_header_line(round: &RoundLog) -> String {
+    format!(
+        "round {} · you {}hp [phys {} · mag {}] · sig {} · {} foe(s) left",
+        round.round,
+        round.player_health,
+        round.player_physical_shield,
+        round.player_magical_shield,
+        round.signature,
+        round.enemies_remaining,
+    )
+}
+
+/// One strike's log line, labeling the player's own as "You".
+fn strike_line(strike: &Strike) -> String {
+    let who = if strike.source == PLAYER_SOURCE {
+        "You"
+    } else {
+        strike.source.as_str()
+    };
+    format!(
+        "{who:<7} {:<8} power {:>2} -> shield {:>2} · health {:>2}",
+        format!("{:?}", strike.damage_type).to_lowercase(),
+        strike.damage.power,
+        strike.damage.shield,
+        strike.damage.health,
+    )
+}
+
+/// One triggered item effect's log line.
+fn trigger_line(trigger: &ItemTrigger) -> String {
+    match trigger.kind {
+        EffectKind::RebuildShield { .. } => format!(
+            "an item rebuilds {} shield on {}",
+            trigger.restored, trigger.target
+        ),
+        EffectKind::ApplyPoison(_) => format!("poison seeps into {}", trigger.target),
+        other => format!("item effect {:?} -> {}", other, trigger.target),
+    }
+}
+
+/// How the battle ended.
+fn result_line(result: BattleResult) -> String {
+    match result {
+        BattleResult::Victory => "** Victory **".to_owned(),
+        BattleResult::Defeat => "** Defeat **".to_owned(),
+        BattleResult::Stalemate => "** Stalemate **".to_owned(),
+    }
+}
+
+/// The end-of-run summary card.
+fn epilogue_text(run: &Run, cleared: bool) -> String {
+    let mut lines = vec!["=== RUN COMPLETE ===".to_owned()];
+    lines.push(if cleared {
+        "You cleared every encounter.".to_owned()
+    } else {
+        "The run ends here.".to_owned()
+    });
+    lines.push("Items acquired:".to_owned());
+    lines.extend(run.acquired.iter().map(|name| format!(" - {name}")));
+    lines.push(format!(
+        "Essence: solar {} · lunar {} · signature {}",
+        run.stats.solar,
+        run.stats.lunar,
+        run.stats.signature()
+    ));
+    lines.join("\n")
+}

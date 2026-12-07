@@ -147,6 +147,36 @@ pub const MIN_EFFECTIVE_STABILITY: i32 = 0;
 /// describes.
 pub const BALANCED_ALIGNMENT_PERMILLES: i32 = 150;
 
+// Reward offer curve. Every number `reward::offer_rewards` derives from the
+// run seed and the wave index lives here, so the offer pacing is a
+// single-block edit.
+
+/// Reward choices presented after each victory: pick 1-of-3 every wave.
+pub const REWARD_OFFER_COUNT: usize = 3;
+
+/// Waves between reward milestones, presenting the fuller pool including
+/// Rare-tier options.
+pub const REWARD_MILESTONE_EVERY: i32 = 5;
+
+/// Milestones between innate ability offers: every other milestone presents
+/// an innate ability (waves 10, 20, ...).
+pub const REWARD_INNATE_EVERY: i32 = 2;
+
+/// Draw weight of a Common item in an offer pool.
+pub const OFFER_WEIGHT_COMMON: i32 = 6;
+
+/// Draw weight of an Uncommon item in an offer pool.
+pub const OFFER_WEIGHT_UNCOMMON: i32 = 3;
+
+/// Draw weight of a Rare item in an offer pool (milestones only).
+pub const OFFER_WEIGHT_RARE: i32 = 1;
+
+/// Attack potency an innate ability may grant, in per-mille.
+pub const INNATE_POTENCY_PERMILLES: i32 = 100;
+
+/// Stability an innate ability may grant.
+pub const INNATE_STABILITY: i32 = 8;
+
 // Wave generation curve. Every number `wave::generate_wave` derives from the
 // wave index lives here, so the difficulty curve is a single-block edit.
 

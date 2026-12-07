@@ -2,9 +2,9 @@
 //!
 //! A windowed port of the text POC (`crates/game/examples/gameplay.rs`): a run
 //! of generated waves, each battle resolved by the pure rules and replayed on
-//! screen with paced timing. Stand-in visuals only — rectangles for
-//! combatants, bars for Health and shields, text for the header, log, loot,
-//! and epilogue.
+//! screen with paced timing, and a 1-of-3 reward choice between waves.
+//! Stand-in visuals only — rectangles for combatants, bars for Health and
+//! shields, cards for the offer, text for the header, log, and epilogue.
 
 mod input;
 mod playback;
@@ -28,6 +28,7 @@ fn main() {
                 input::handle_input,
                 playback::advance_playback,
                 scene::sync_visuals,
+                scene::sync_offer_cards,
                 scene::update_foes,
                 scene::update_bars,
                 scene::update_text,

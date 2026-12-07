@@ -11,6 +11,7 @@ pub mod components;
 pub mod itemization;
 pub mod items;
 pub mod plugins;
+pub mod reward;
 pub mod rules;
 pub mod systems;
 pub mod wave;

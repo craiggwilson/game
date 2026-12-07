@@ -22,6 +22,7 @@
 use crate::balance;
 use crate::components::{Item, ItemArchetype};
 use crate::items::EffectKind;
+use crate::reward::{self, InnateAbility};
 
 /// The bonus an equipped set matching a defined affinity grants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -80,6 +81,22 @@ pub fn total_pressure(items: &[Item]) -> i32 {
 #[must_use]
 pub fn effective_stability(base_stability: i32, items: &[Item]) -> i32 {
     (base_stability + net_stability_modifier(items)).max(balance::MIN_EFFECTIVE_STABILITY)
+}
+
+/// The stability the corruption and uniqueness checks should use with innate
+/// grants folded in.
+///
+/// [`effective_stability`] plus the total innate stability: an innate ability
+/// shifts the corruption line through the same fold the equipped loadout
+/// uses, rather than through a new math path of its own.
+#[must_use]
+pub fn effective_stability_with_innates(
+    base_stability: i32,
+    items: &[Item],
+    innates: &[InnateAbility],
+) -> i32 {
+    (base_stability + net_stability_modifier(items) + reward::innate_stability(innates))
+        .max(balance::MIN_EFFECTIVE_STABILITY)
 }
 
 /// Whether `candidate` fits the loadout `items` without exceeding the weight
@@ -274,5 +291,37 @@ mod tests {
         let reducers = vec![item_with(EffectKind::Stability(-5))];
         assert_eq!(net_stability_modifier(&reducers), -5);
         assert_eq!(effective_stability(70, &reducers), 65);
+    }
+
+    #[test]
+    fn an_innate_stability_grant_shifts_the_corruption_line() {
+        // The innate grant joins the same fold the loadout uses: base plus
+        // the loadout's net modifier plus the innate's total, floored alike.
+        let innate = InnateAbility {
+            blurb: "+8 stability",
+            name: "Test Anchor",
+            potency_permilles: 0,
+            stability: 8,
+        };
+        assert_eq!(effective_stability_with_innates(60, &[], &[innate]), 68);
+        // It stacks with gear and with other grants...
+        let items = vec![item(ItemArchetype::Physical)]; // +5 profile
+        assert_eq!(
+            effective_stability_with_innates(60, &items, &[innate, innate]),
+            81
+        );
+        // ...and an empty grant set leaves the plain fold untouched.
+        assert_eq!(effective_stability_with_innates(60, &[], &[]), 60);
+        // The floor holds with innate reducers too.
+        let drain = InnateAbility {
+            blurb: "-9 stability",
+            name: "Test Drain",
+            potency_permilles: 0,
+            stability: -9,
+        };
+        assert_eq!(
+            effective_stability_with_innates(3, &[], &[drain]),
+            balance::MIN_EFFECTIVE_STABILITY
+        );
     }
 }

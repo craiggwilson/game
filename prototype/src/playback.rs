@@ -19,6 +19,7 @@ use game::battle::{
 };
 use game::components::UniquenessState;
 use game::items::EffectKind;
+use game::reward::RewardChoice;
 
 use crate::run::{
     self, PLAYER_SOURCE, ROUND_PAUSE_MS, Run, START_HEALTH, START_MAGICAL_SHIELD,
@@ -44,8 +45,6 @@ const STRIKE_SECS: f32 = STRIKE_PAUSE_MS as f32 / 1000.0;
 const ROUND_END_SECS: f32 = ROUND_PAUSE_MS as f32 / 1000.0;
 /// Pause on the battle result, in seconds.
 const BATTLE_END_SECS: f32 = 0.9;
-/// Pause on the loot reveal, in seconds.
-const LOOT_SECS: f32 = 2.0;
 
 /// One phase of the run's presentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,8 +59,8 @@ pub enum Phase {
     RoundEnd,
     /// Showing how the battle ended.
     BattleEnd,
-    /// Showing the loot reveal.
-    Loot,
+    /// Waiting for the player's 1-of-3 reward pick; the clock is frozen.
+    Reward,
     /// Showing the end-of-run summary.
     Epilogue,
 }
@@ -151,7 +150,7 @@ impl ViewStats {
 /// and the cursor into the current battle's trace.
 #[derive(Resource)]
 pub struct Playback {
-    /// Loot/result/epilogue banner text.
+    /// Reward/result/epilogue banner text.
     pub banner: String,
     /// The resolved battle whose trace is being replayed.
     battle: Option<Battle>,
@@ -169,6 +168,10 @@ pub struct Playback {
     pub header: String,
     /// Battle log lines, oldest first.
     pub log: Vec<String>,
+    /// The current 1-of-3 reward offer, while the `Reward` phase waits.
+    pub offers: Vec<RewardChoice>,
+    /// Bumped whenever the offer cards must be rebuilt or cleared.
+    pub offers_generation: u32,
     /// Whether playback is paused.
     pub paused: bool,
     /// The current presentation phase.
@@ -209,6 +212,8 @@ impl Playback {
             foe_views: Vec::new(),
             header,
             log: Vec::new(),
+            offers: Vec::new(),
+            offers_generation: 0,
             paused: false,
             phase: Phase::StageIntro,
             pre_signature: 0,
@@ -253,9 +258,32 @@ impl Playback {
             Phase::Strike => self.reveal_strike(),
             Phase::RoundEnd => self.close_round(),
             Phase::BattleEnd => self.finish_battle(),
-            Phase::Loot => self.advance_stage(),
+            // The reward phase waits for the player's pick (the input system
+            // calls [`Playback::pick_reward`]); its clock is frozen.
+            Phase::Reward => {}
             Phase::Epilogue => self.done = true,
         }
+    }
+
+    /// Whether the run is waiting for the player's reward pick.
+    pub const fn awaiting_reward(&self) -> bool {
+        matches!(self.phase, Phase::Reward)
+    }
+
+    /// Applies the offer at `index` when the reward phase is waiting, then
+    /// moves on to the next wave. A no-op at any other time or out of range.
+    pub fn pick_reward(&mut self, index: usize) {
+        if !self.awaiting_reward() {
+            return;
+        }
+        let Some(offer) = self.offers.get(index) else {
+            return;
+        };
+        let line = run::apply_choice(&mut self.run, offer);
+        self.push_log(line);
+        self.offers.clear();
+        self.offers_generation += 1;
+        self.advance_stage();
     }
 
     /// The current round's log, if the trace has one.
@@ -401,7 +429,8 @@ impl Playback {
         self.clock = BATTLE_END_SECS;
     }
 
-    /// Carries the outcome back into the run and reveals the loot or the end.
+    /// Carries the outcome back into the run and reveals the reward offer or
+    /// the end.
     fn finish_battle(&mut self) {
         let Some(battle) = self.battle.take() else {
             self.enter_epilogue();
@@ -413,9 +442,14 @@ impl Playback {
             self.enter_epilogue();
             return;
         }
-        self.banner = run::grant_loot(&mut self.run, &self.stage.loot);
-        self.phase = Phase::Loot;
-        self.clock = LOOT_SECS;
+        self.offers = run::offers_for(self.wave_index);
+        self.offers_generation += 1;
+        self.banner.clear();
+        self.banner.push_str("choose a reward — 1 / 2 / 3");
+        self.phase = Phase::Reward;
+        // Frozen: the phase ends only on the player's pick, so the clock
+        // never expires and the speed and pause keys are inert here.
+        self.clock = f32::INFINITY;
     }
 
     /// Generates the next wave and shows its header.
@@ -516,7 +550,7 @@ fn epilogue_text(run: &Run, waves_cleared: i32) -> String {
     lines.push(format!(
         "Waves cleared: {waves_cleared} — the run ends here."
     ));
-    lines.push("Items acquired:".to_owned());
+    lines.push("Rewards taken:".to_owned());
     lines.extend(run.acquired.iter().map(|name| format!(" - {name}")));
     lines.push(format!(
         "Essence: solar {} · lunar {} · signature {}",

@@ -1,5 +1,6 @@
 //! Stand-in rendering: rectangles for combatants, bars for Health and
-//! shields, and text for the header, log, banner, and speed indicator.
+//! shields, cards for the reward offer, and text for the header, log, banner,
+//! and speed indicator.
 //!
 //! The scene reads the [`Playback`] resource every frame and pushes values
 //! into Bevy entities; all logic lives in playback, none here.
@@ -15,6 +16,7 @@ use bevy::prelude::*;
 use bevy::sprite::Anchor;
 
 use crate::playback::{Layer, Playback, ViewStats};
+use crate::run;
 
 /// How many log lines stay visible.
 const LOG_LINES: usize = 12;
@@ -38,16 +40,28 @@ const UNIT_Y: f32 = 60.0;
 const BAR_TOP: f32 = -45.0;
 /// The stage header text's position.
 const HEADER_POS: (f32, f32) = (-620.0, 345.0);
-/// The loot/result/epilogue banner's position.
+/// The reward/result/epilogue banner's position.
 const BANNER_POS: (f32, f32) = (0.0, 250.0);
 /// The battle log text's position.
 const LOG_POS: (f32, f32) = (-620.0, -345.0);
 /// The speed/pause indicator's position.
 const SPEED_POS: (f32, f32) = (620.0, 345.0);
+/// Offer card width, in pixels.
+const CARD_WIDTH: f32 = 300.0;
+/// Offer card height, in pixels.
+const CARD_HEIGHT: f32 = 120.0;
+/// Offer card row y position, in pixels.
+const CARD_Y: f32 = -170.0;
+/// Horizontal spacing between offer cards, in pixels.
+const CARD_STEP: f32 = 320.0;
 
 /// Marks the root entities of the current battle's visuals.
 #[derive(Component)]
 pub struct BattleRoot;
+
+/// Marks the entities of one reward offer card (backdrop plus label).
+#[derive(Component)]
+pub struct OfferCard;
 
 /// Marks one enemy's sprite, indexed into the playback's foe views.
 #[derive(Component)]
@@ -90,7 +104,7 @@ pub struct BarFill {
 pub enum Panel {
     /// The stage header.
     Header,
-    /// The loot/result/epilogue banner.
+    /// The reward/result/epilogue banner.
     Banner,
     /// The battle log.
     Log,
@@ -178,6 +192,28 @@ pub fn sync_visuals(
     }
 }
 
+/// Rebuilds the reward offer cards whenever the playback bumps its offers
+/// generation: three cards while the reward phase waits, none otherwise.
+pub fn sync_offer_cards(
+    mut commands: Commands,
+    playback: Res<Playback>,
+    cards: Query<Entity, With<OfferCard>>,
+    mut built: Local<u32>,
+) {
+    if *built == playback.offers_generation {
+        return;
+    }
+    *built = playback.offers_generation;
+    for entity in &cards {
+        commands.entity(entity).despawn();
+    }
+    if playback.awaiting_reward() {
+        for (index, offer) in playback.offers.iter().enumerate() {
+            spawn_offer_card(&mut commands, index, offer);
+        }
+    }
+}
+
 /// Recolors fallen enemies grey.
 pub fn update_foes(mut sprites: Query<(&FoeSprite, &mut Sprite)>, playback: Res<Playback>) {
     for (foe, mut sprite) in &mut sprites {
@@ -239,10 +275,57 @@ fn visible_log(playback: &Playback) -> String {
 /// The speed/pause indicator line.
 fn speed_label(playback: &Playback) -> String {
     let state = if playback.paused { "PAUSED" } else { "playing" };
+    let digits = if playback.awaiting_reward() {
+        "pick"
+    } else {
+        "speed"
+    };
     format!(
-        "{}× {}   [1/2/3 speed · space pause]",
+        "{}× {}   [1/2/3 {digits} · space pause]",
         playback.speed, state
     )
+}
+
+/// Spawns one offer card: a rarity-tinted backdrop plus its key, tier, name,
+/// and blurb.
+fn spawn_offer_card(commands: &mut Commands, index: usize, offer: &game::reward::RewardChoice) {
+    let x = CARD_STEP * (f32::from(u16::try_from(index).unwrap_or_default()) - 1.0);
+    commands.spawn((
+        OfferCard,
+        Sprite {
+            color: rarity_color(run::tier_label(offer)),
+            custom_size: Some(Vec2::new(CARD_WIDTH, CARD_HEIGHT)),
+            ..default()
+        },
+        Transform::from_xyz(x, CARD_Y, -1.0),
+    ));
+    commands.spawn((
+        OfferCard,
+        Text2d(format!(
+            "[{}] {}\n{}\n{}",
+            index + 1,
+            run::tier_label(offer),
+            offer.name,
+            offer.blurb,
+        )),
+        TextFont {
+            font_size: FontSize::Px(17.0),
+            ..default()
+        },
+        TextColor(Color::WHITE),
+        Anchor(Anchor::CENTER.as_vec()),
+        Transform::from_xyz(x, CARD_Y, 1.0),
+    ));
+}
+
+/// The card backdrop color for an offer's tier.
+fn rarity_color(tier: &str) -> Color {
+    match tier {
+        "Uncommon" => Color::srgb(0.25, 0.45, 0.8),
+        "Rare" => Color::srgb(0.85, 0.55, 0.15),
+        "Innate" => Color::srgb(0.7, 0.4, 0.8),
+        _ => Color::srgb(0.35, 0.38, 0.45),
+    }
 }
 
 /// Spawns the player, the enemies, and their bars for the current battle.

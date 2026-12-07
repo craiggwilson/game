@@ -176,6 +176,7 @@ fn equipped_player() -> PlayerCombatant {
     }];
     PlayerCombatant {
         combatant,
+        innates: Vec::new(),
         items: vec![
             // Passive: stacks onto the energy factor inside the same `scale`.
             charm(vec![ItemEffect {
@@ -255,6 +256,7 @@ fn mixed_player() -> PlayerCombatant {
     ];
     PlayerCombatant {
         combatant,
+        innates: Vec::new(),
         items: vec![Item::new(20, ItemArchetype::Physical)],
         // Stability 40 puts the corruption margin at signature 60, which the
         // Wisp's hoard crosses on its own.

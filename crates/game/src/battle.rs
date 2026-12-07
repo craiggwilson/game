@@ -19,6 +19,7 @@ use crate::combat::{self, Reward};
 use crate::components::{Health, Item, UniquenessState};
 use crate::itemization;
 use crate::items::{self, EffectKind, ItemEffect, ShieldKind};
+use crate::reward::{self, InnateAbility};
 use crate::rules::{self, CharacterStats};
 
 /// How the player is named in a [`RoundLog`]'s strikes.
@@ -398,6 +399,10 @@ pub struct Enemy {
 pub struct PlayerCombatant {
     /// The player's body.
     pub combatant: BattleCombatant,
+    /// Innate abilities granted at milestones: permanent grants that are not
+    /// items — no weight, no condition, never degraded — whose potency folds
+    /// into the same aggregation the items use (see [`crate::reward`]).
+    pub innates: Vec<InnateAbility>,
     /// Items whose energy modifier scales the essence from each defeat, whose
     /// condition corruption degrades every round, and whose combat effects
     /// (see [`crate::items`]) shape the fight while equipped.
@@ -612,10 +617,11 @@ fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
     let attacks = effective_loadout(battle);
     let stats = battle.player.stats;
     let uniqueness = battle.player.state.clone();
-    // The affinity's potency rides the same per-mille path as item effects,
-    // added on top of the (capped) item potency so a set bonus is never
-    // swallowed by the effect cap.
+    // The affinity's potency and any innate grants ride the same per-mille
+    // path as item effects, added on top of the (capped) item potency so a
+    // set bonus or an awakened power is never swallowed by the effect cap.
     let item_bonus = items::potency_bonus(&battle.player.items)
+        + reward::innate_potency(&battle.player.innates)
         + itemization::affinity_bonus(&battle.player.items)
             .map_or(0, |bonus| bonus.potency_permilles);
     for attack in attacks {
@@ -858,6 +864,7 @@ mod tests {
                 balance::BATTLE_START_PHYSICAL_SHIELD,
                 10,
             ),
+            innates: Vec::new(),
             items: Vec::new(),
             stats: CharacterStats::new(solar, lunar, stability),
             state: UniquenessState::Blank,
@@ -1629,6 +1636,41 @@ mod tests {
                 shield: 0,
                 power: 15
             })
+        );
+    }
+
+    #[test]
+    fn an_innate_ability_raises_the_volley() {
+        // An awakened potency folds through the same additive per-mille path
+        // an item effect uses: stability 80 caps the energy factor at +250,
+        // and the innate's +100 lifts the 10-potency strike from 13 to 14 —
+        // no new math path. The grant is not an item, so it occupies no
+        // weight and nothing can degrade it.
+        let awakened = PlayerCombatant {
+            innates: vec![InnateAbility {
+                blurb: "+10% attack potency",
+                name: "Test Mark",
+                potency_permilles: balance::INNATE_POTENCY_PERMILLES,
+                stability: 0,
+            }],
+            ..player(500, 0, 0, 80)
+        };
+        let mut battle = Battle::new(awakened, vec![dummy()]);
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(
+            player_strikes_of(battle.trace.first().expect("one round logged"))
+                .first()
+                .map(|strike| strike.damage.power),
+            Some(14)
+        );
+        // The bare player from the same stats lands one point lower.
+        let mut bare = Battle::new(carrying(Vec::new()), vec![dummy()]);
+        assert_eq!(resolve_battle(&mut bare), BattleResult::Stalemate);
+        assert_eq!(
+            player_strikes_of(bare.trace.first().expect("one round logged"))
+                .first()
+                .map(|strike| strike.damage.power),
+            Some(13)
         );
     }
 

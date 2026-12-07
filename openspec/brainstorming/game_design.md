@@ -38,19 +38,22 @@
 - [x] Linting/Formatting: Clippy and rustfmt configured and passing.
 
 ### Phase 2: Core Loop & Combat
-- [ ] Basic 2D rendering and input handling.
-- [ ] Auto-battler combat system (entities, health, damage).
-- [ ] Simple enemy spawning and wave progression.
+- [ ] Basic 2D rendering and input handling. ← **next** (`visual-battle-prototype` change)
+- [x] Auto-battler combat system (entities, health, damage). (round-based combat, damage types, shields — archived)
+- [ ] Simple enemy spawning and wave progression. (EnemyEntry formations exist; the gameplay POC runs scripted stages — no encounter generation yet)
 
 ### Phase 3: Inventory & Itemization
-- [ ] Inventory system (slots, weight limits).
-- [ ] Item data model (physical/magic, attributes, synergies).
-- [ ] Loot acquisition and reward selection.
+- [ ] Inventory system (slots, weight limits). (weight limits + affinity shipped; equippable slots not implemented)
+- [x] Item data model (physical/magic, attributes, synergies). (archetype, effects, potency, affinity)
+- [ ] Loot acquisition and reward selection. (gameplay POC has scripted drops; real selection is future work)
 
 ### Phase 4: Progression & Polish
-- [ ] Set bonuses and complex synergies.
+- [x] Set bonuses and complex synergies. (Balanced Alignment affinity applied in combat)
 - [ ] Story/lore integration (optional).
 - [ ] UI/UX polish and balance tuning.
+
+> Status refreshed 2026-12-07 after the text gameplay POC
+> (`crates/game/examples/gameplay.rs`, archived change `2026-12-07-gameplay-poc`).
 
 ## Architecture: Core vs Presentation
 

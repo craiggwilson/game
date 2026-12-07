@@ -1,8 +1,8 @@
 //! The visual presentation layer for the game.
 //!
-//! A windowed port of the text POC (`crates/game/examples/gameplay.rs`): the
-//! scripted six-stage run, each battle resolved by the pure rules and replayed
-//! on screen with paced timing. Stand-in visuals only — rectangles for
+//! A windowed port of the text POC (`crates/game/examples/gameplay.rs`): a run
+//! of generated waves, each battle resolved by the pure rules and replayed on
+//! screen with paced timing. Stand-in visuals only — rectangles for
 //! combatants, bars for Health and shields, text for the header, log, loot,
 //! and epilogue.
 

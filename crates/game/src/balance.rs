@@ -147,6 +147,48 @@ pub const MIN_EFFECTIVE_STABILITY: i32 = 0;
 /// describes.
 pub const BALANCED_ALIGNMENT_PERMILLES: i32 = 150;
 
+// Wave generation curve. Every number `wave::generate_wave` derives from the
+// wave index lives here, so the difficulty curve is a single-block edit.
+
+/// Enemies the first wave's formation holds.
+pub const WAVE_BASE_GROUP: i32 = 1;
+
+/// Waves per additional enemy in the formation, past the base group.
+pub const WAVE_GROUP_STEP: i32 = 2;
+
+/// Cap on the enemies one formation holds.
+pub const WAVE_MAX_GROUP: i32 = 3;
+
+/// Health each enemy of the first wave starts with.
+pub const WAVE_BASE_HEALTH: i32 = 14;
+
+/// Extra Health each enemy gains per wave.
+pub const WAVE_HEALTH_PER_WAVE: i32 = 6;
+
+/// Potency each enemy of the first wave strikes with.
+pub const WAVE_BASE_POTENCY: i32 = 3;
+
+/// Waves per +1 potency each enemy gains.
+pub const WAVE_POTENCY_EVERY: i32 = 3;
+
+/// Shield points (each layer) enemies of the first wave start with.
+pub const WAVE_BASE_SHIELD: i32 = 8;
+
+/// Waves per +1 shield point (each layer) enemies gain.
+pub const WAVE_SHIELD_EVERY: i32 = 4;
+
+/// Solar essence each enemy of the first wave drops.
+pub const WAVE_BASE_SOLAR: i32 = 6;
+
+/// Lunar essence each enemy of the first wave drops.
+pub const WAVE_BASE_LUNAR: i32 = 3;
+
+/// Waves per +1 solar essence each enemy drops.
+pub const WAVE_SOLAR_EVERY: i32 = 2;
+
+/// Waves per +1 lunar essence each enemy drops.
+pub const WAVE_LUNAR_EVERY: i32 = 3;
+
 /// The stability modifier an archetype contributes while equipped.
 #[must_use]
 pub const fn archetype_stability(archetype: ItemArchetype) -> i32 {

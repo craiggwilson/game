@@ -1,9 +1,10 @@
 //! The presentation state machine: resolve each battle with the pure rules,
 //! then reveal its trace on a paced clock.
 //!
-//! One run, one timeline: the stage table and carried-over run state live here,
-//! and every phase transition advances a cursor into the current battle's
-//! resolved trace. Mirrors the text POC's "replay, don't stream" approach.
+//! One run, one timeline: generated waves and carried-over run state live
+//! here, and every phase transition advances a cursor into the current
+//! battle's resolved trace. Mirrors the text POC's "replay, don't stream"
+//! approach.
 
 // Bevy system parameters are always owned by the schedule; the lint's
 // by-reference suggestion cannot be expressed in a system signature.
@@ -146,8 +147,8 @@ impl ViewStats {
     }
 }
 
-/// The whole presentation: scripted stages, carried run state, and the cursor
-/// into the current battle's trace.
+/// The whole presentation: the current generated wave, the carried run state,
+/// and the cursor into the current battle's trace.
 #[derive(Resource)]
 pub struct Playback {
     /// Loot/result/epilogue banner text.
@@ -158,8 +159,6 @@ pub struct Playback {
     battle_result: BattleResult,
     /// Seconds left on the current phase's clock.
     clock: f32,
-    /// Whether every encounter has been won.
-    cleared: bool,
     /// Whether the run has finished playing out.
     pub done: bool,
     /// Essence gained in the current battle, for the result line.
@@ -182,30 +181,29 @@ pub struct Playback {
     round_index: usize,
     /// The carried-over run state.
     run: Run,
+    /// The current encounter, generated from the wave index.
+    stage: Stage,
     /// Playback speed factor set by the keyboard.
     pub speed: f32,
-    /// The scripted stage table.
-    stages: Vec<Stage>,
-    /// Index of the current stage.
-    stage_index: usize,
     /// Cursor into the current round's strikes.
     strike_index: usize,
     /// Bumped whenever the battle visuals must be rebuilt or cleared.
     pub views_generation: u32,
+    /// The 1-based index of the wave being played.
+    wave_index: i32,
 }
 
 impl Playback {
-    /// A fresh playback of the scripted run.
+    /// A fresh playback of the generated run, starting at wave 1.
     pub fn new() -> Self {
-        let stages = run::stages();
         let run = Run::new();
-        let header = stage_header(stages.first(), &run);
+        let stage = run::stage_at(1);
+        let header = stage_header(&stage, &run);
         Self {
             banner: String::new(),
             battle: None,
             battle_result: BattleResult::Victory,
             clock: INTRO_SECS,
-            cleared: true,
             done: false,
             essence_gained: 0,
             foe_views: Vec::new(),
@@ -222,11 +220,11 @@ impl Playback {
             ),
             round_index: 0,
             run,
+            stage,
             speed: 1.0,
-            stages,
-            stage_index: 0,
             strike_index: 0,
             views_generation: 0,
+            wave_index: 1,
         }
     }
 }
@@ -274,14 +272,12 @@ impl Playback {
             .cloned()
     }
 
-    /// Resolves the stage's battle, builds fresh views, and starts the trace.
+    /// Generates the current wave's encounter, resolves its battle, builds
+    /// fresh views, and starts the trace.
     fn begin_battle(&mut self) {
-        let Some(stage) = self.stages.get(self.stage_index) else {
-            self.enter_epilogue();
-            return;
-        };
+        self.stage = run::stage_at(self.wave_index);
         self.pre_signature = self.run.stats.signature();
-        let mut battle = Battle::new(run::player_combatant(&self.run), stage.foes.clone());
+        let mut battle = Battle::new(run::player_combatant(&self.run), self.stage.foes.clone());
         self.battle_result = battle::resolve_battle(&mut battle);
         self.essence_gained = battle.player.stats.signature() - self.pre_signature;
         self.player_view = ViewStats::fresh(
@@ -290,7 +286,8 @@ impl Playback {
             START_MAGICAL_SHIELD,
             START_PHYSICAL_SHIELD,
         );
-        self.foe_views = stage
+        self.foe_views = self
+            .stage
             .foes
             .iter()
             .map(|foe| {
@@ -412,42 +409,29 @@ impl Playback {
         };
         run::carry_back(&mut self.run, battle);
         if self.battle_result != BattleResult::Victory {
-            self.cleared = false;
             self.push_log("the run ends here.".to_owned());
             self.enter_epilogue();
             return;
         }
-        match self
-            .stages
-            .get(self.stage_index)
-            .and_then(|stage| stage.loot.as_ref())
-        {
-            Some(loot) => {
-                self.banner = run::grant_loot(&mut self.run, loot);
-                self.phase = Phase::Loot;
-                self.clock = LOOT_SECS;
-            }
-            None => self.enter_epilogue(),
-        }
+        self.banner = run::grant_loot(&mut self.run, &self.stage.loot);
+        self.phase = Phase::Loot;
+        self.clock = LOOT_SECS;
     }
 
-    /// Moves to the next stage header, or the epilogue after the last stage.
+    /// Generates the next wave and shows its header.
     fn advance_stage(&mut self) {
-        self.stage_index += 1;
+        self.wave_index += 1;
         self.banner.clear();
-        match self.stages.get(self.stage_index) {
-            Some(stage) => {
-                self.header = stage_header(Some(stage), &self.run);
-                self.phase = Phase::StageIntro;
-                self.clock = INTRO_SECS;
-            }
-            None => self.enter_epilogue(),
-        }
+        self.stage = run::stage_at(self.wave_index);
+        self.header = stage_header(&self.stage, &self.run);
+        self.phase = Phase::StageIntro;
+        self.clock = INTRO_SECS;
     }
 
-    /// Shows the end-of-run summary and stops the clock.
+    /// Shows the end-of-run summary — with the waves cleared as the score —
+    /// and stops the clock.
     fn enter_epilogue(&mut self) {
-        self.banner = epilogue_text(&self.run, self.cleared);
+        self.banner = epilogue_text(&self.run, self.wave_index - 1);
         self.phase = Phase::Epilogue;
         self.views_generation += 1;
         self.done = true;
@@ -464,11 +448,8 @@ impl Playback {
     }
 }
 
-/// The encounter header: the stage name, the formation, and the loadout.
-fn stage_header(stage: Option<&Stage>, run: &Run) -> String {
-    let Some(stage) = stage else {
-        return String::new();
-    };
+/// The encounter header: the wave name, the formation, and the loadout.
+fn stage_header(stage: &Stage, run: &Run) -> String {
     let mut lines = vec![format!("=== {} ===", stage.name)];
     lines.extend(stage.foes.iter().map(run::foe_line));
     lines.push(format!("loadout: {}", run::loadout_summary(run)));
@@ -529,14 +510,12 @@ fn result_line(result: BattleResult) -> String {
     }
 }
 
-/// The end-of-run summary card.
-fn epilogue_text(run: &Run, cleared: bool) -> String {
+/// The end-of-run summary card, with the waves cleared as the score.
+fn epilogue_text(run: &Run, waves_cleared: i32) -> String {
     let mut lines = vec!["=== RUN COMPLETE ===".to_owned()];
-    lines.push(if cleared {
-        "You cleared every encounter.".to_owned()
-    } else {
-        "The run ends here.".to_owned()
-    });
+    lines.push(format!(
+        "Waves cleared: {waves_cleared} — the run ends here."
+    ));
     lines.push("Items acquired:".to_owned());
     lines.extend(run.acquired.iter().map(|name| format!(" - {name}")));
     lines.push(format!(

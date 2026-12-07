@@ -1,4 +1,5 @@
-//! The scripted run: stage table, scripted drops, and carry-forward state.
+//! The generated run: wave formations from the core, the cycling loot roster,
+//! and carry-forward state.
 //!
 //! Ported from the text POC (`crates/game/examples/gameplay.rs`) so the window
 //! tells the same story with the same numbers. Pure data and rules glue only —
@@ -13,6 +14,7 @@ use game::components::{Item, ItemArchetype, UniquenessState};
 use game::itemization;
 use game::items::{EffectKind, ItemEffect, potency_bonus};
 use game::rules::CharacterStats;
+use game::wave;
 
 /// Pacing: pause between individual strikes within a round, in milliseconds.
 pub const STRIKE_PAUSE_MS: u64 = 300;
@@ -44,14 +46,14 @@ pub struct Loot {
     pub name: &'static str,
 }
 
-/// One encounter: a formation and the item it drops on defeat.
+/// One encounter: a generated wave's formation and the item it drops on defeat.
 pub struct Stage {
     /// Enemies in the formation, frontmost first.
     pub foes: Vec<EnemyEntry>,
-    /// The item this encounter drops on victory, if any (the finale drops none).
-    pub loot: Option<Loot>,
+    /// The item this encounter drops on victory.
+    pub loot: Loot,
     /// Display name.
-    pub name: &'static str,
+    pub name: String,
 }
 
 /// The player state that carries from battle to battle.
@@ -175,9 +177,49 @@ pub fn foe_line(foe: &EnemyEntry) -> String {
     format!("{} — {} hp, potency {}", foe.name, foe.health, potency)
 }
 
-/// Builds an enemy from its stat-table numbers.
-fn foe(name: &'static str, health: i32, potency: i32) -> EnemyEntry {
-    EnemyEntry::new(name, health, potency)
+/// Builds the encounter for wave `index`: the core's generated formation and
+/// the roster drop the wave cycles to.
+pub fn stage_at(index: i32) -> Stage {
+    Stage {
+        foes: wave::generate_wave(index).enemies,
+        loot: roster_drop(index),
+        name: format!("Wave {index}"),
+    }
+}
+
+/// The scripted drop for wave `index`: the five-item roster cycled by index,
+/// so the loadout grows through the first waves and then plateaus against the
+/// weight capacity as repeats start arriving "too heavy, left behind".
+fn roster_drop(index: i32) -> Loot {
+    match (index - 1).rem_euclid(5) {
+        0 => iron_sword(),
+        1 => arcane_focus(),
+        2 => chaos_orb(),
+        3 => wardstone(),
+        _ => venom_vial(),
+    }
+}
+
+/// The potency drop that opens the growth curve.
+fn iron_sword() -> Loot {
+    drop(
+        "Iron Sword",
+        "+15% attack potency",
+        ItemArchetype::Physical,
+        EffectKind::Potency(150),
+        0,
+    )
+}
+
+/// The destabilizing potency artifact.
+fn chaos_orb() -> Loot {
+    drop(
+        "Chaos Orb",
+        "+25% attack potency, destabilizing",
+        ItemArchetype::Artifact,
+        EffectKind::Potency(250),
+        30,
+    )
 }
 
 /// Builds an item effect with no trigger gate (fires every round).
@@ -251,58 +293,4 @@ fn venom_vial() -> Loot {
         }),
         0,
     )
-}
-
-/// The scripted run: five encounters that each drop one item, then a finale
-/// fought with the full loadout.
-///
-/// The drop order is the growth curve: a potency item, then a granted attack
-/// (which also lights the Balanced Alignment affinity), then a bigger potency
-/// artifact, then resistance, then poison — so each battle hits harder or
-/// survives better than the last, and the finale shows the peak.
-pub fn stages() -> Vec<Stage> {
-    vec![
-        Stage {
-            foes: vec![foe("Husk", 14, 3)],
-            loot: Some(drop(
-                "Iron Sword",
-                "+15% attack potency",
-                ItemArchetype::Physical,
-                EffectKind::Potency(150),
-                0,
-            )),
-            name: "Shore Camp",
-        },
-        Stage {
-            foes: vec![foe("Snake", 18, 4), foe("Wisp", 10, 3)],
-            loot: Some(arcane_focus()),
-            name: "Bone Yard",
-        },
-        Stage {
-            foes: vec![foe("Brute", 30, 7)],
-            loot: Some(drop(
-                "Chaos Orb",
-                "+25% attack potency, destabilizing",
-                ItemArchetype::Artifact,
-                EffectKind::Potency(250),
-                30,
-            )),
-            name: "Mossy Hollow",
-        },
-        Stage {
-            foes: vec![foe("Gargoyle", 26, 6), foe("Wisp", 12, 4)],
-            loot: Some(wardstone()),
-            name: "Sunken Vault",
-        },
-        Stage {
-            foes: vec![foe("Reaver", 36, 8)],
-            loot: Some(venom_vial()),
-            name: "The Altar",
-        },
-        Stage {
-            foes: vec![foe("Relic Warden", 55, 10)],
-            loot: None,
-            name: "The Relic Throne",
-        },
-    ]
 }

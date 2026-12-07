@@ -13,5 +13,6 @@ pub mod items;
 pub mod plugins;
 pub mod rules;
 pub mod systems;
+pub mod wave;
 
 pub use plugins::GamePlugin;

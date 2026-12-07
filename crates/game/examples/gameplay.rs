@@ -1,11 +1,13 @@
 //! A text-based proof of concept for the core gameplay loop.
 //!
-//! This is a presentation spike on top of the `game` core: it plays a scripted
-//! run of encounters, resolving each fight through the real round-based combat
+//! This is a presentation spike on top of the `game` core: it plays a run of
+//! generated waves, resolving each fight through the real round-based combat
 //! rules and then replaying the trace to the terminal with paced sleeps, so the
-//! battle unfolds at a pace the eye can track. Winning an encounter drops a
-//! scripted item; equipping it (within weight capacity) makes the next fight
-//! stronger. Nothing here re-implements combat — every number comes from the
+//! battle unfolds at a pace the eye can track. Waves keep coming — generated
+//! deterministically from the wave index — until the player falls; winning one
+//! drops a scripted item (the roster cycles), and equipping it (within weight
+//! capacity) makes the next fight stronger. The epilogue reports how far the
+//! run got. Nothing here re-implements combat — every number comes from the
 //! core crate's rules.
 //!
 //! Run it with `cargo run -p game --example gameplay`, or pass `--fast` to skip
@@ -24,6 +26,7 @@ use game::components::{Item, ItemArchetype, UniquenessState};
 use game::itemization;
 use game::items::{EffectKind, ItemEffect, potency_bonus};
 use game::rules::CharacterStats;
+use game::wave;
 
 /// Pacing: pause between individual strikes within a round, in milliseconds.
 const STRIKE_PAUSE_MS: u64 = 300;
@@ -71,14 +74,14 @@ struct Loot {
     name: &'static str,
 }
 
-/// One encounter: a formation and the item it drops on defeat.
+/// One encounter: a generated wave's formation and the item it drops on defeat.
 struct Stage {
     /// Enemies in the formation, frontmost first.
     foes: Vec<EnemyEntry>,
-    /// The item this encounter drops on victory, if any (the finale drops none).
-    loot: Option<Loot>,
+    /// The item this encounter drops on victory.
+    loot: Loot,
     /// Display name.
-    name: &'static str,
+    name: String,
 }
 
 impl Run {
@@ -98,7 +101,8 @@ fn main() {
     run(fast);
 }
 
-/// The whole run: a banner, the encounter sequence, and the epilogue.
+/// The whole run: a banner, waves generated until a non-victory, and the
+/// epilogue.
 fn run(fast: bool) {
     banner();
     let mut run = Run::new();
@@ -106,16 +110,18 @@ fn run(fast: bool) {
     epilogue(&run, cleared);
 }
 
-/// Plays each encounter in order, stopping at the first defeat. Returns whether
-/// every encounter was won.
-fn play_run(run: &mut Run, fast: bool) -> bool {
-    for stage in stages() {
+/// Plays wave after wave until a non-victory (defeat or stalemate) ends the
+/// run. Returns the number of waves cleared — the run's score.
+fn play_run(run: &mut Run, fast: bool) -> i32 {
+    let mut index = 1;
+    loop {
         pause(ROUND_PAUSE_MS, fast);
+        let stage = stage_at(index);
         if !play_stage(run, &stage, fast) {
-            return false;
+            return index - 1;
         }
+        index += 1;
     }
-    true
 }
 
 /// Plays one encounter and returns whether the player won it.
@@ -126,9 +132,7 @@ fn play_stage(run: &mut Run, stage: &Stage, fast: bool) -> bool {
     if result != BattleResult::Victory {
         return false;
     }
-    if let Some(loot) = &stage.loot {
-        grant_loot(run, loot);
-    }
+    grant_loot(run, &stage.loot);
     true
 }
 
@@ -324,14 +328,10 @@ fn banner() {
     println!("Fight, win, loot an item, grow stronger. (--fast skips pacing.)");
 }
 
-/// Prints the end-of-run summary.
-fn epilogue(run: &Run, cleared: bool) {
+/// Prints the end-of-run summary, with the waves cleared as the score.
+fn epilogue(run: &Run, cleared: i32) {
     println!("\n=== RUN COMPLETE ===");
-    if cleared {
-        println!("You cleared every encounter.");
-    } else {
-        println!("The run ends here.");
-    }
+    println!("Waves cleared: {cleared} — the run ends here.");
     println!("Items acquired:");
     for name in &run.acquired {
         println!("  - {name}");
@@ -354,11 +354,6 @@ fn pause(millis: u64, fast: bool) {
 /// The lower-case name of a damage type, for the battle log.
 fn type_name(kind: DamageType) -> String {
     format!("{kind:?}").to_lowercase()
-}
-
-/// Builds an enemy from its stat-table numbers.
-fn foe(name: &'static str, health: i32, potency: i32) -> EnemyEntry {
-    EnemyEntry::new(name, health, potency)
 }
 
 /// Builds an item effect with no trigger gate (fires every round).
@@ -391,58 +386,49 @@ fn drop(
     }
 }
 
-/// The scripted run: five encounters that each drop one item, then a finale
-/// fought with the full loadout.
-///
-/// The drop order is the growth curve: a potency item, then a granted attack
-/// (which also lights the Balanced Alignment affinity), then a bigger potency
-/// artifact, then resistance, then poison — so each battle hits harder or
-/// survives better than the last, and the finale shows the peak.
-fn stages() -> Vec<Stage> {
-    vec![
-        Stage {
-            foes: vec![foe("Husk", 14, 3)],
-            loot: Some(drop(
-                "Iron Sword",
-                "+15% attack potency",
-                ItemArchetype::Physical,
-                EffectKind::Potency(150),
-                0,
-            )),
-            name: "Shore Camp",
-        },
-        Stage {
-            foes: vec![foe("Snake", 18, 4), foe("Wisp", 10, 3)],
-            loot: Some(arcane_focus()),
-            name: "Bone Yard",
-        },
-        Stage {
-            foes: vec![foe("Brute", 30, 7)],
-            loot: Some(drop(
-                "Chaos Orb",
-                "+25% attack potency, destabilizing",
-                ItemArchetype::Artifact,
-                EffectKind::Potency(250),
-                30,
-            )),
-            name: "Mossy Hollow",
-        },
-        Stage {
-            foes: vec![foe("Gargoyle", 26, 6), foe("Wisp", 12, 4)],
-            loot: Some(wardstone()),
-            name: "Sunken Vault",
-        },
-        Stage {
-            foes: vec![foe("Reaver", 36, 8)],
-            loot: Some(venom_vial()),
-            name: "The Altar",
-        },
-        Stage {
-            foes: vec![foe("Relic Warden", 55, 10)],
-            loot: None,
-            name: "The Relic Throne",
-        },
-    ]
+/// Builds the encounter for wave `index`: the core's generated formation and
+/// the roster drop the wave cycles to.
+fn stage_at(index: i32) -> Stage {
+    Stage {
+        foes: wave::generate_wave(index).enemies,
+        loot: roster_drop(index),
+        name: format!("Wave {index}"),
+    }
+}
+
+/// The scripted drop for wave `index`: the five-item roster cycled by index,
+/// so the loadout grows through the first waves and then plateaus against the
+/// weight capacity as repeats start arriving "too heavy, left behind".
+fn roster_drop(index: i32) -> Loot {
+    match (index - 1).rem_euclid(5) {
+        0 => iron_sword(),
+        1 => arcane_focus(),
+        2 => chaos_orb(),
+        3 => wardstone(),
+        _ => venom_vial(),
+    }
+}
+
+/// The potency drop that opens the growth curve.
+fn iron_sword() -> Loot {
+    drop(
+        "Iron Sword",
+        "+15% attack potency",
+        ItemArchetype::Physical,
+        EffectKind::Potency(150),
+        0,
+    )
+}
+
+/// The destabilizing potency artifact.
+fn chaos_orb() -> Loot {
+    drop(
+        "Chaos Orb",
+        "+25% attack potency, destabilizing",
+        ItemArchetype::Artifact,
+        EffectKind::Potency(250),
+        30,
+    )
 }
 
 /// The magic drop that grants a solar strike, lighting the Balanced Alignment

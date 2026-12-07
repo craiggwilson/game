@@ -9,6 +9,7 @@
 use crate::balance;
 use crate::combat::Reward;
 use crate::components::{Item, TransformationKind, UniquenessState};
+use crate::items::EffectKind;
 
 /// The energy and stability stats that drive the core rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +90,22 @@ pub const fn purify(state: &UniquenessState) -> Option<UniquenessState> {
         | UniquenessState::Unique { .. }
         | UniquenessState::Transformed { .. } => None,
     }
+}
+
+/// Purifies a corrupted character only while an equipped item carries a
+/// purification effect.
+///
+/// Composes [`purify`] with the loadout check: purification is an equipped
+/// passive with no condition and no use count, so carrying the charm is the
+/// whole cost. Returns `None` for any state other than `Corrupted`, and for
+/// a `Corrupted` character carrying no [`EffectKind::Purify`] item.
+#[must_use]
+pub fn purify_equipped(state: &UniquenessState, items: &[Item]) -> Option<UniquenessState> {
+    let carrying_charm = items
+        .iter()
+        .flat_map(|item| &item.effects)
+        .any(|effect| matches!(effect.kind, EffectKind::Purify));
+    if carrying_charm { purify(state) } else { None }
 }
 
 /// Advances a `Transformed` state by one tick, reverting to `Blank` when
@@ -177,6 +194,7 @@ mod tests {
     use super::*;
     use crate::balance;
     use crate::components::ItemArchetype;
+    use crate::items::ItemEffect;
 
     fn blank_stats(solar: i32, lunar: i32, stability: i32) -> CharacterStats {
         CharacterStats::new(solar, lunar, stability)
@@ -326,6 +344,37 @@ mod tests {
             ticks: 2,
         };
         assert_eq!(purify(&transformed), None);
+    }
+
+    /// An item carrying the equipped purification charm effect.
+    fn charm() -> Item {
+        Item {
+            archetype: ItemArchetype::Magic,
+            condition: 100,
+            effects: vec![ItemEffect {
+                kind: EffectKind::Purify,
+                when: None,
+            }],
+            energy_modifier: 0,
+        }
+    }
+
+    #[test]
+    fn an_equipped_charm_purifies_only_the_corrupted_state() {
+        let charm = vec![charm()];
+        // Corrupted while carrying a charm: cleansed.
+        assert_eq!(
+            purify_equipped(&UniquenessState::Corrupted, &charm),
+            Some(UniquenessState::Blank)
+        );
+        // Corrupted without one: the corruption persists.
+        assert_eq!(purify_equipped(&UniquenessState::Corrupted, &[]), None);
+        // A charm never touches the other states, corrupted or not.
+        assert_eq!(purify_equipped(&UniquenessState::Blank, &charm), None);
+        let unique = UniquenessState::Unique {
+            ability: "Radiance".to_owned(),
+        };
+        assert_eq!(purify_equipped(&unique, &charm), None);
     }
 
     #[test]

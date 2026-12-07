@@ -11,7 +11,10 @@
 //! loadout, the per-mille potency modifier, and the resistance profile rather
 //! than opening a new math path. The triggered kinds —
 //! [`EffectKind::RebuildShield`] and [`EffectKind::ApplyPoison`] — fire in the
-//! round's item phase.
+//! round's item phase. Two further kinds fold outside combat:
+//! [`EffectKind::Stability`] joins the loadout's stability modifier in
+//! [`crate::itemization`], and [`EffectKind::Purify`] marks an equipped charm
+//! that cleanses corruption during state progression in [`crate::rules`].
 //!
 //! Magnitudes are item data. The only global tuning is the cap on stacked
 //! potency in [`crate::balance`]; stacking across items is additive.
@@ -77,6 +80,11 @@ pub enum EffectKind {
     GrantAttack(Attack),
     /// Raises the player's attack power by `potency` per-mille.
     Potency(i32),
+    /// Marks an equipped purification charm: a corrupted character carrying
+    /// such an item is cleansed during state progression (see
+    /// [`crate::rules::purify_equipped`]). Purification is binary — the
+    /// effect carries no magnitude and no condition.
+    Purify,
     /// Restores `amount` points to one of the player's own shields, never
     /// past its maximum.
     RebuildShield {
@@ -93,6 +101,10 @@ pub enum EffectKind {
         /// The damage type the item resists.
         damage_type: DamageType,
     },
+    /// Raises the loadout's net stability modifier by `amount`, folded into
+    /// [`crate::itemization::net_stability_modifier`] alongside the archetype
+    /// profiles — a picked lever on the corruption line.
+    Stability(i32),
 }
 
 impl EffectKind {

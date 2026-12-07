@@ -9,7 +9,8 @@
 //!
 //! - [`net_stability_modifier`] folds into the character's stability for the
 //!   corruption and uniqueness checks, making the loadout a direct lever on
-//!   corruption risk (physical gear raises it, artifacts lower it).
+//!   corruption risk (physical gear raises it, artifacts lower it, and
+//!   explicit [`EffectKind::Stability`] effects shift it either way).
 //! - [`total_pressure`] adds to the character's instability the same way
 //!   excess energy does.
 //! - [`total_weight`] is checked against [`balance::weight_capacity`] by
@@ -20,6 +21,7 @@
 
 use crate::balance;
 use crate::components::{Item, ItemArchetype};
+use crate::items::EffectKind;
 
 /// The bonus an equipped set matching a defined affinity grants.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,14 +34,24 @@ pub struct AffinityBonus {
 
 /// The net stability modifier an equipped loadout contributes.
 ///
-/// Summed across the items' archetype profiles; may be negative when
-/// stability reducers outweigh the adders.
+/// Summed across the items' archetype profiles and their explicit
+/// [`EffectKind::Stability`] effects, which add alongside the profiles; may
+/// be negative when stability reducers outweigh the adders.
 #[must_use]
 pub fn net_stability_modifier(items: &[Item]) -> i32 {
-    items
+    let profiles: i32 = items
         .iter()
         .map(|item| balance::archetype_stability(item.archetype))
-        .sum()
+        .sum();
+    let effects: i32 = items
+        .iter()
+        .flat_map(|item| &item.effects)
+        .filter_map(|effect| match effect.kind {
+            EffectKind::Stability(amount) => Some(amount),
+            _ => None,
+        })
+        .sum();
+    profiles + effects
 }
 
 /// The total weight an equipped loadout occupies.
@@ -101,9 +113,21 @@ pub fn affinity_bonus(items: &[Item]) -> Option<AffinityBonus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::items::ItemEffect;
 
     fn item(archetype: ItemArchetype) -> Item {
         Item::new(0, archetype)
+    }
+
+    /// A magic item carrying one effect, so the effect's own contribution is
+    /// isolated from the archetype profile (magic contributes none).
+    fn item_with(kind: EffectKind) -> Item {
+        Item {
+            archetype: ItemArchetype::Magic,
+            condition: 100,
+            effects: vec![ItemEffect { kind, when: None }],
+            energy_modifier: 0,
+        }
     }
 
     #[test]
@@ -221,5 +245,34 @@ mod tests {
                 potency_permilles: balance::BALANCED_ALIGNMENT_PERMILLES,
             })
         );
+    }
+
+    #[test]
+    fn a_stability_effect_adds_to_the_net_modifier() {
+        // A magic item carries no archetype stability, so the whole
+        // contribution is the effect's...
+        let items = vec![item_with(EffectKind::Stability(10))];
+        assert_eq!(net_stability_modifier(&items), 10);
+        // ...and effective stability picks it up for the corruption and
+        // uniqueness comparisons.
+        assert_eq!(effective_stability(70, &items), 80);
+    }
+
+    #[test]
+    fn stability_effects_stack_with_profiles_and_each_other() {
+        let items = vec![
+            item(ItemArchetype::Physical), // +5 profile
+            item_with(EffectKind::Stability(10)),
+            item_with(EffectKind::Stability(5)),
+        ];
+        // Effects add alongside the archetype profiles.
+        assert_eq!(
+            net_stability_modifier(&items),
+            balance::PHYSICAL_STABILITY + 10 + 5
+        );
+        // A negative effect drags the modifier down the same way.
+        let reducers = vec![item_with(EffectKind::Stability(-5))];
+        assert_eq!(net_stability_modifier(&reducers), -5);
+        assert_eq!(effective_stability(70, &reducers), 65);
     }
 }

@@ -529,13 +529,19 @@ pub struct RoundLog {
 
 /// Advances the player's lifecycle by one round.
 ///
-/// Same order as the ECS systems: degrade items while corrupted, expire
-/// transformations, re-evaluate the uniqueness threshold, then corruption.
-/// Running it here is what lets a mid-battle essence gain push the
-/// signature across the corruption margin.
+/// Degrades items while corrupted, then purifies while an equipped item
+/// carries a purification effect, expires transformations, re-evaluates the
+/// uniqueness threshold, then corruption. The purify hook sits after the
+/// degrade step so the tick's rot is paid first, then the charm opens the
+/// gate: a character at or past the uniqueness threshold becomes Unique in
+/// this same tick. Running it here is what lets a mid-battle essence gain
+/// push the signature across the corruption margin.
 fn tick_state(player: &mut PlayerCombatant) {
     if matches!(player.state, UniquenessState::Corrupted) {
         rules::degrade_items(&mut player.items, player.stats.degradation_rate());
+    }
+    if let Some(next) = rules::purify_equipped(&player.state, &player.items) {
+        player.state = next;
     }
     if let Some(next) = rules::tick_transformed(&player.state) {
         player.state = next;
@@ -685,9 +691,13 @@ fn item_effects(battle: &mut Battle, log: &mut RoundLog) {
             }
             // Passive kinds shape the combatant continuously and are folded
             // into the resolution elsewhere, so there is nothing here to fire
-            // for them.
-            EffectKind::GrantAttack(_) | EffectKind::Potency(_) | EffectKind::Resistance { .. } => {
-            }
+            // for them. Purify folds into state progression and Stability
+            // into the itemization fold, neither in the item phase.
+            EffectKind::GrantAttack(_)
+            | EffectKind::Potency(_)
+            | EffectKind::Purify
+            | EffectKind::Resistance { .. }
+            | EffectKind::Stability(_) => {}
         }
     }
 }
@@ -1239,6 +1249,50 @@ mod tests {
         assert_eq!(
             battle.trace.first().map(|round| &round.state),
             Some(&UniquenessState::Corrupted)
+        );
+    }
+
+    #[test]
+    fn a_charm_saves_a_corrupted_character_in_the_same_tick() {
+        // Signature 100 sits past the corruption margin over stability 60
+        // (80) and exactly at the uniqueness threshold, with containment
+        // holding at 60. The player starts corrupted; the first state tick
+        // pays its rot, the charm purifies, and uniqueness fires in the
+        // same tick.
+        let mut carrier = player(100, 100, 0, 60);
+        carrier.state = UniquenessState::Corrupted;
+        carrier.items = vec![item_with(EffectKind::Purify)];
+        let mut battle = Battle::new(carrier, vec![dummy()]);
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        let first = battle.trace.first().expect("one round logged");
+        assert!(matches!(first.state, UniquenessState::Unique { .. }));
+        // Purification never touches the signature: it is still 100.
+        assert_eq!(first.signature, 100);
+        // Unique is permanent, so the save holds for the whole fight.
+        assert!(
+            battle
+                .trace
+                .iter()
+                .all(|round| matches!(round.state, UniquenessState::Unique { .. }))
+        );
+    }
+
+    #[test]
+    fn without_a_charm_the_tick_leaves_corruption_persisting() {
+        // The same corrupted character at the same signature, carrying no
+        // purification item: the tick's rot is paid and the corruption
+        // stays — the charm is what opens the gate.
+        let mut carrier = player(100, 100, 0, 60);
+        carrier.state = UniquenessState::Corrupted;
+        let mut battle = Battle::new(carrier, vec![dummy()]);
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+
+        assert!(
+            battle
+                .trace
+                .iter()
+                .all(|round| round.state == UniquenessState::Corrupted)
         );
     }
 

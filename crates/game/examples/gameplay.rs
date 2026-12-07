@@ -40,10 +40,12 @@ const START_MAGICAL_SHIELD: i32 = 6;
 const START_PHYSICAL_SHIELD: i32 = 6;
 /// The player's base weapon potency before any item shapes it.
 const BASE_POTENCY: i32 = 10;
-/// Base stability, set high enough that the essence accrued across the run keeps
-/// the player focused (the capped +25% energy factor) the whole way, so the
-/// growth on display comes from items and not from energy swings.
-const BASE_STABILITY: i32 = 100;
+/// Base stability, set below 80 so the corruption margin (base + 20) sits
+/// under the uniqueness threshold: the essence accrued across the run
+/// corrupts before it ascends, and the purification charm or stability gear
+/// in the roster is the answer. Side effect accepted: weight capacity is
+/// `10 + base / 10`, so the run tightens.
+const BASE_STABILITY: i32 = 60;
 /// Mirrors the core's private `battle::PLAYER_NAME`, so strikes can be labeled
 /// "You" instead of the raw source string.
 const PLAYER_SOURCE: &str = "player";
@@ -396,15 +398,19 @@ fn stage_at(index: i32) -> Stage {
     }
 }
 
-/// The scripted drop for wave `index`: the five-item roster cycled by index,
+/// The scripted drop for wave `index`: the seven-item roster cycled by index,
 /// so the loadout grows through the first waves and then plateaus against the
-/// weight capacity as repeats start arriving "too heavy, left behind".
+/// weight capacity as repeats start arriving "too heavy, left behind". The
+/// stability item and the charm sit late in the first cycle: corruption
+/// threatens around the time they arrive, so each one visibly answers it.
 fn roster_drop(index: i32) -> Loot {
-    match (index - 1).rem_euclid(5) {
+    match (index - 1).rem_euclid(7) {
         0 => iron_sword(),
         1 => arcane_focus(),
         2 => chaos_orb(),
         3 => wardstone(),
+        4 => lodestone(),
+        5 => era_6_elixir(),
         _ => venom_vial(),
     }
 }
@@ -456,6 +462,29 @@ fn wardstone() -> Loot {
             amount: 3,
             damage_type: DamageType::Physical,
         },
+        0,
+    )
+}
+
+/// The physical drop that anchors the corruption line with explicit
+/// stability — the picked alternative to carrying the charm.
+fn lodestone() -> Loot {
+    drop(
+        "Lodestone",
+        "+10 stability",
+        ItemArchetype::Physical,
+        EffectKind::Stability(10),
+        0,
+    )
+}
+
+/// The magic drop that purifies corruption while equipped — the save moment.
+fn era_6_elixir() -> Loot {
+    drop(
+        "Era 6 Elixir",
+        "purifies corruption",
+        ItemArchetype::Magic,
+        EffectKind::Purify,
         0,
     )
 }

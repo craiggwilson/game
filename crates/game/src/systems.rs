@@ -89,6 +89,12 @@ pub fn uniqueness_system(
 /// loadout's energy pressure. Degradation is permanent: recovery and
 /// purification never restore item condition. Only `Blank` characters can
 /// corrupt or recover, so `Unique` characters are immune by construction.
+///
+/// The purification hook runs last in the tick: an equipped charm cleanses
+/// the corruption at the end of it. Because the chain evaluates uniqueness
+/// before corruption, the save lands on the following tick's uniqueness pass
+/// — one tick behind [`crate::battle::resolve_battle`], which purifies
+/// mid-tick and saves in the same one.
 pub fn corruption_system(
     mut query: Query<(
         &SolarEnergy,
@@ -98,9 +104,9 @@ pub fn corruption_system(
         Option<&mut Equipment>,
     )>,
 ) {
-    for (solar, lunar, stability, mut state, equipment) in &mut query {
-        // Scoped so the read borrow of `equipment` ends before the mutation
-        // below moves it.
+    for (solar, lunar, stability, mut state, mut equipment) in &mut query {
+        // The fold only reads the loadout, so its borrow ends before the
+        // degrade step reborrows the equipment mutably.
         let stats = {
             let items: &[Item] = match &equipment {
                 Some(equipment) => &equipment.items,
@@ -108,7 +114,7 @@ pub fn corruption_system(
             };
             loadout_stats(solar.0, lunar.0, stability.0, items)
         };
-        if let Some(mut equipment) = equipment {
+        if let Some(equipment) = &mut equipment {
             let rate = if matches!(*state, UniquenessState::Corrupted) {
                 stats.degradation_rate()
             } else {
@@ -117,6 +123,11 @@ pub fn corruption_system(
             rules::degrade_items(&mut equipment.items, rate);
         }
         if let Some(next) = rules::corruption_transition(&state, &stats) {
+            *state = next;
+        }
+        if let Some(equipment) = &equipment
+            && let Some(next) = rules::purify_equipped(&state, &equipment.items)
+        {
             *state = next;
         }
     }

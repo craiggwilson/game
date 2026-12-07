@@ -73,3 +73,24 @@ To support multiple presentation layers (Text, TUI, Visual) without performance 
 - **Zero-Cost Abstraction**: Since both layers use the same ECS data structures, there is no "mapping" overhead between logic and presentation.
 - **Flexibility**: We can easily add a `game-tui` crate later that uses the same `game` core but renders with `ratatui`.
 - **Testability**: The core logic can be tested in isolation without needing a graphics context.
+
+## Direction Updates
+
+### 2026-12-07: Corruption is a live threat; RNG enters the design
+
+- **Corruption must be a live threat in real runs** — something the player
+  watches and balances, not a flavor state. Today it is unreachable at the
+  frontends' base stability (Uniqueness fires before the corruption margin);
+  making it live is a future change (lower stability, corruption-draining
+  waves, or both — see `brainstorming/rewards.md` §4/§6).
+- **RNG is coming to combat and rewards.** Planned chance mechanics: dodge,
+  stun, counterattack, crit (chance + damage), and luck (better rewards), plus
+  RNG for reward-offer generation itself. The core's current "no RNG" rule
+  holds for now, but these will need a seeded RNG design that keeps runs
+  reproducible. Rationale (Craig): a game wants genre commonality and variance
+  — purely deterministic procedural play is not fun.
+- **Reward inventory consolidated** in `brainstorming/rewards.md`: what exists
+  (essence, five item effect kinds, affinity, state transitions), what is
+  specced but not rewardable (purification), what is lore-only (Artifact
+  Shards, further affinities), and what is new (crit/dodge/stun/counter/luck
+  items). Open questions for review live in that file §6.

@@ -1,0 +1,5 @@
+schema: spec-driven
+created: 2026-12-07
+# The POC is a presentation harness over the existing rules; it changes no core
+# behavior, so there is no spec delta. See proposal.md "Out of scope".
+skip_specs: true

@@ -83,32 +83,43 @@ choice). This is a working list — mark it up, add to it, strike things out.
   point, permanent item degradation, loss of control. **2026-12-07 direction:
   corruption must be a live threat in real runs — watched and balanced.** Today
   it is unreachable at the frontends' base stability 100 (Uniqueness fires
-  first, and corruption only engages from Blank); making it live is a future
-  change (lever: lower stability, corruption-draining waves, or both).
+  first, and corruption only engages from Blank); being made live now in
+  `corruption-purification` (lower base stability → corruption-first ordering;
+  purification charms + stability gear as the answers).
 - ✅ **Purification rule** — exists, but see §2: nothing grants it yet.
 
 ## 5. Reward *selection* mechanics (the "reward choice" change)
 
-- 🆕 **Choose 1-of-N after victory** — the core loop says "win → *choose* a
-  reward"; today drops are scripted and auto-equipped.
-- 🆕 **Rarity tiers** shaping the offer pool (open question: how many tiers?).
+- 🆕 **Choose 1-of-3 after victory** — confirmed 2026-12-07: the core loop says
+  "win → *choose* a reward"; today drops are scripted and auto-equipped.
+- 🆕 **Rarity tiers** shaping the offer pool — confirmed; milestones present
+  better tiers (tier count still open).
+- 🆕 **Choice every wave** — confirmed 2026-12-07: every wave offers a choice.
+- 🆕 **Innate abilities at milestones** — some milestone waves present innate
+  abilities (granted, not equipped); power comes from items and rewards, not
+  levels (confirmed 2026-12-07: no leveling or XP).
 - 🆕 **RNG for offer generation** — seeded, so runs stay reproducible per seed
   while offers vary (open question: seed per run? per wave?).
 - 🆕 **Luck affects offers** — the luck stat raises offer quality/odds
   (2026-12-07 direction). Open: does luck also touch essence/drop rates?
-- ❓ Open: does every wave offer a choice, or only milestone waves?
 
-## 6. Open questions (for Craig)
+## 6. Open questions — answered 2026-12-07 (kept for the record)
 
-1. **"Level commonality"** — does this mean adding a familiar level/XP system
-   alongside the signature, or is the Uniqueness Path the only progression and
-   "levels" was shorthand for genre familiarity generally?
-2. **Offer shape** — pick 1-of-3? Rarity tiers? Every wave or milestones?
-3. **Artifact Shards** — what does "change your Main Concept" do mechanically?
-4. **Corruption threat** — lower starting stability (a frontend/balance knob),
-   waves that drain stability, or a new mechanic? (This decides how §2's
-   purification/stability rewards get exercised.)
-5. **Repair** — is item repair a reward category, or is permanent rot the point?
-6. **RNG scope order** — combat RNG (crit/dodge/stun/counter) and reward-choice
-   RNG are separate changes; which lands first? (Reward choice is specced to
-   need only offer RNG; combat RNG is a bigger combat-rules change.)
+1. **"Level commonality"** — **No levels or XP.** Power comes from items and
+   rewards; innate abilities can be granted at milestones (after a boss or era
+   end). The Uniqueness Path stays the only progression.
+2. **Offer shape** — **1-of-3, yes. Rarity tiers, yes. Choice every wave;
+   milestones present better tiers; some milestones also present innate
+   abilities.**
+3. **Artifact Shards** — *idk; parked* (mechanics undefined).
+4. **Corruption threat** — *idk on the exact lever*, but **purification and
+   stability rewards must exist so builds that walk the line can be balanced.**
+   Being built now in `corruption-purification`: the chosen lever is lower
+   frontends base stability (margin under the uniqueness threshold →
+   corruption-first ordering), with purification charms and stability gear as
+   the two answers.
+5. **Repair** — **Fine as a reward category, but repairers give up other
+   things** (a trade-off, not a free fix). Parked until after reward choice.
+6. **RNG scope order** — **Combat RNG (crit/dodge/stun/counter/luck) is
+   deferred for now; reward RNG only.** Purification first, reward choice
+   afterwards.

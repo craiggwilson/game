@@ -1,0 +1,8 @@
+schema: spec-driven
+created: 2026-12-08
+# The balance pass tunes constants and example-harness logic: wave scaling
+# stays monotonic and uncapped (wave-progression's own requirements), the
+# auto-picker is presentation code (gameplay-poc precedent), and magnitudes
+# are content. No specced behavior changes, so there is no spec delta.
+# See design.md decision 5.
+skip_specs: true

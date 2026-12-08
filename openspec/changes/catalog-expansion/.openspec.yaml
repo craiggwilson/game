@@ -1,0 +1,8 @@
+schema: spec-driven
+created: 2026-12-08
+# The catalog-expansion batch is content under existing requirements: sets are
+# already "catalog content data" (itemization), a Resistance set bonus takes any
+# damage type, RebuildShield is already specified in item-combat, and carry
+# auras fold the backpack's "explicit effects". It changes no core behavior, so
+# there is no spec delta. See design.md decision 9.
+skip_specs: true

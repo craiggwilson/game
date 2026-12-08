@@ -175,6 +175,44 @@ pub fn apply_choice(run: &mut Run, offer: &RewardChoice) -> String {
     }
 }
 
+/// The one-line reason a manage-phase move was rejected, naming the failed
+/// constraint for the banner: which slot is full at its capacity, the weight
+/// the loadout would exceed, a full pack, or a slotless item's refusal.
+pub fn move_rejection_reason(
+    run: &Run,
+    rejection: itemization::MoveRejection,
+    candidate: &Item,
+) -> String {
+    match rejection {
+        itemization::MoveRejection::NoSuchItem => "nothing at that position".to_owned(),
+        itemization::MoveRejection::PackFull => {
+            let packed = balance::pack_capacity();
+            format!("pack full ({packed}/{packed})")
+        }
+        itemization::MoveRejection::Equip(itemization::EquipRejection::NoSlot) => {
+            "no slot — stays carried".to_owned()
+        }
+        itemization::MoveRejection::Equip(rejection) => {
+            let carried = itemization::total_weight(&run.items);
+            let candidate_weight = balance::archetype_weight(candidate.archetype);
+            let capacity = balance::weight_capacity(run.stats.stability);
+            left_behind_reason(run, rejection, carried + candidate_weight, capacity)
+        }
+    }
+}
+
+/// A one-line display of an item for the manage lists: its slot (or
+/// "carried"), archetype, condition, and the two-handed mark. Items carry
+/// no name of their own, so the display is their identity.
+pub fn item_line(item: &Item) -> String {
+    let slot = item
+        .slot
+        .map_or_else(|| "carried".to_owned(), |slot| slot.to_string());
+    let archetype = format!("{:?}", item.archetype).to_lowercase();
+    let handed = if item.two_handed { " · 2-handed" } else { "" };
+    format!("{slot} · {archetype} · {}%{handed}", item.condition)
+}
+
 /// Carries the post-battle player state back into the run.
 ///
 /// Only solar/lunar essence and lifecycle state carry over; base stability is

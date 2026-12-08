@@ -28,6 +28,11 @@
 //! [`EquipRejection::NoSlot`] keeps slotless items out of the equip fold.
 //! Weight, pressure, and affinity stay equipped-only: carried items
 //! contribute no loadout identity (design decision 3, `backpack`).
+//!
+//! Items move between the two with [`unequip_to_pack`] and
+//! [`equip_from_pack`] (`inventory-swap`): the swap composes the existing
+//! checks — [`equip_rejection`] and [`can_pack`] — with no new rules, and
+//! every fold here simply reads the new arrangement afterwards.
 
 use crate::balance;
 use crate::catalog;
@@ -55,6 +60,22 @@ pub enum EquipRejection {
     /// Equipping the candidate would push the loadout past its weight
     /// capacity.
     Overweight,
+}
+
+/// Why a move between the loadout and the backpack was rejected.
+///
+/// The swap operations compose the existing checks — [`equip_rejection`] and
+/// [`can_pack`] — so the reasons are those checks' own, plus the two
+/// movement-only outcomes (design decision 1, `inventory-swap`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MoveRejection {
+    /// The equip check rejected the move; see the wrapped reason (slot full,
+    /// overweight, or no slot).
+    Equip(EquipRejection),
+    /// The backpack holds its capacity ([`balance::pack_capacity`]).
+    PackFull,
+    /// No item sits at the given position.
+    NoSuchItem,
 }
 
 /// The net stability modifier an equipped loadout contributes.
@@ -161,9 +182,10 @@ pub fn can_equip(items: &[Item], candidate: &Item, base_stability: i32) -> bool 
 /// The number of slot positions `slot` occupies in the loadout: a
 /// two-handed item counts as two.
 ///
-/// Occupancy derives from the equipped items — nothing unequips today, so
-/// the count cannot drift — and frontends show it in slot-full messages
-/// like "hand slots full (2/2)". Carried items (no slot) occupy nothing.
+/// Occupancy derives from the equipped items, so it follows the current
+/// arrangement: an unequipped item frees its positions and a moved item
+/// recomputes the count. Frontends show it in slot-full messages like
+/// "hand slots full (2/2)". Carried items (no slot) occupy nothing.
 #[must_use]
 pub fn slot_positions(items: &[Item], slot: Slot) -> usize {
     items
@@ -178,6 +200,67 @@ pub fn slot_positions(items: &[Item], slot: Slot) -> usize {
 #[must_use]
 pub const fn can_pack(pack: &[Item]) -> bool {
     pack.len() < balance::pack_capacity()
+}
+
+/// Moves the equipped item at `index` into the backpack.
+///
+/// The return path of inventory management (`inventory-swap`): the move
+/// happens when [`can_pack`] allows, and a full pack rejects it with
+/// [`MoveRejection::PackFull`], leaving the item equipped. The item moves
+/// as-is — condition and effects are preserved (design decision 5) — and
+/// the loadout folds simply read the new arrangement afterwards (design
+/// decision 6). No timing restriction: frontends gate when management is
+/// offered (design decision 2).
+///
+/// # Errors
+///
+/// Returns [`MoveRejection::PackFull`] when the pack holds its capacity, or
+/// [`MoveRejection::NoSuchItem`] when no equipped item sits at `index`.
+pub fn unequip_to_pack(
+    equipped: &mut Vec<Item>,
+    pack: &mut Vec<Item>,
+    index: usize,
+) -> Result<Item, MoveRejection> {
+    if !can_pack(pack) {
+        return Err(MoveRejection::PackFull);
+    }
+    if equipped.get(index).is_none() {
+        return Err(MoveRejection::NoSuchItem);
+    }
+    // Bounds checked above, so the removal is infallible.
+    let item = equipped.remove(index);
+    pack.push(item.clone());
+    Ok(item)
+}
+
+/// Moves the item carried at `index` in the backpack into the loadout.
+///
+/// Composes [`equip_rejection`]: the move happens when the check returns
+/// `None`, and otherwise the item stays carried with that reason (slot
+/// full, overweight, or no slot). The item moves as-is — condition and
+/// effects are preserved (design decision 5) — and the loadout folds simply
+/// read the new arrangement afterwards (design decision 6).
+///
+/// # Errors
+///
+/// Returns [`MoveRejection::Equip`] wrapping the failed [`equip_rejection`]
+/// reason, or [`MoveRejection::NoSuchItem`] when no carried item sits at
+/// `index`.
+pub fn equip_from_pack(
+    equipped: &mut Vec<Item>,
+    pack: &mut Vec<Item>,
+    index: usize,
+    base_stability: i32,
+) -> Result<Item, MoveRejection> {
+    let Some(candidate) = pack.get(index) else {
+        return Err(MoveRejection::NoSuchItem);
+    };
+    if let Some(rejection) = equip_rejection(equipped, candidate, base_stability) {
+        return Err(MoveRejection::Equip(rejection));
+    }
+    let item = pack.remove(index);
+    equipped.push(item.clone());
+    Ok(item)
 }
 
 /// The stability aura a carried item pack contributes.
@@ -707,6 +790,161 @@ mod tests {
         assert_eq!(
             effective_stability_with_innates(3, &[], &[], &[drain]),
             balance::MIN_EFFECTIVE_STABILITY
+        );
+    }
+
+    /// A worn item at partial condition carrying one effect, to prove a move
+    /// preserves both (design decision 5, `inventory-swap`).
+    fn weathered() -> Item {
+        Item {
+            condition: 42,
+            effects: vec![ItemEffect {
+                kind: EffectKind::Stability(3),
+                when: None,
+            }],
+            ..item_in(ItemArchetype::Magic, Slot::Ring)
+        }
+    }
+
+    /// A pack filled to its capacity with carried items.
+    fn full_pack() -> Vec<Item> {
+        (0..balance::pack_capacity())
+            .map(|_| Item::new(0, ItemArchetype::Magic, SetId::Singularity, None))
+            .collect()
+    }
+
+    #[test]
+    fn unequipping_moves_an_equipped_item_to_the_pack() {
+        let mut equipped = vec![item_in(ItemArchetype::Magic, Slot::Ring)];
+        let mut pack = Vec::new();
+        let moved = unequip_to_pack(&mut equipped, &mut pack, 0).expect("the pack has room");
+        assert_eq!(moved, item_in(ItemArchetype::Magic, Slot::Ring));
+        assert_eq!(equipped, Vec::new());
+        assert_eq!(pack.len(), 1);
+        // The move freed the ring position: the slot accepts a new item.
+        assert!(can_equip(
+            &equipped,
+            &item_in(ItemArchetype::Magic, Slot::Ring),
+            0
+        ));
+    }
+
+    #[test]
+    fn a_full_pack_rejects_unequipping() {
+        let mut equipped = vec![item_in(ItemArchetype::Magic, Slot::Ring)];
+        let mut pack = full_pack();
+        assert_eq!(
+            unequip_to_pack(&mut equipped, &mut pack, 0),
+            Err(MoveRejection::PackFull)
+        );
+        // The item stays equipped and the pack is untouched.
+        assert_eq!(equipped.len(), 1);
+        assert_eq!(pack.len(), balance::pack_capacity());
+    }
+
+    #[test]
+    fn equipping_from_the_pack_moves_a_carried_item_to_the_loadout() {
+        let mut equipped = Vec::new();
+        let mut pack = vec![item_in(ItemArchetype::Magic, Slot::Ring)];
+        assert!(equip_from_pack(&mut equipped, &mut pack, 0, 0).is_ok());
+        assert_eq!(pack, Vec::new());
+        assert_eq!(equipped.len(), 1);
+        assert_eq!(
+            equipped.first().map(|item| item.slot),
+            Some(Some(Slot::Ring))
+        );
+    }
+
+    #[test]
+    fn a_failed_equip_check_rejects_equipping_from_the_pack() {
+        // Slot full: the loadout's ring holds two, the third is rejected.
+        let mut equipped = vec![
+            item_in(ItemArchetype::Magic, Slot::Ring),
+            item_in(ItemArchetype::Magic, Slot::Ring),
+        ];
+        let mut pack = vec![item_in(ItemArchetype::Magic, Slot::Ring)];
+        assert_eq!(
+            equip_from_pack(&mut equipped, &mut pack, 0, 0),
+            Err(MoveRejection::Equip(EquipRejection::SlotFull(Slot::Ring)))
+        );
+        // Overweight: 9 of 10 carried against an artifact candidate at
+        // stability 0 (capacity is the base 10).
+        let mut heavy = vec![
+            item_in(ItemArchetype::Physical, Slot::Body),
+            item_in(ItemArchetype::Physical, Slot::Hand),
+            item_in(ItemArchetype::Physical, Slot::Necklace),
+        ];
+        let mut pack = vec![item_in(ItemArchetype::Artifact, Slot::Boots)];
+        assert_eq!(
+            equip_from_pack(&mut heavy, &mut pack, 0, 0),
+            Err(MoveRejection::Equip(EquipRejection::Overweight))
+        );
+        // A slotless candidate is rejected as NoSlot, not moved.
+        let mut pack = vec![carried(EffectKind::Stability(6))];
+        assert_eq!(
+            equip_from_pack(&mut Vec::new(), &mut pack, 0, 0),
+            Err(MoveRejection::Equip(EquipRejection::NoSlot))
+        );
+        // Every rejection leaves both sides untouched.
+        assert_eq!(pack.len(), 1);
+    }
+
+    #[test]
+    fn moves_reject_missing_positions() {
+        let mut equipped = vec![item_in(ItemArchetype::Magic, Slot::Ring)];
+        let mut pack = vec![item_in(ItemArchetype::Magic, Slot::Ring)];
+        assert_eq!(
+            unequip_to_pack(&mut equipped, &mut pack, 7),
+            Err(MoveRejection::NoSuchItem)
+        );
+        assert_eq!(
+            equip_from_pack(&mut equipped, &mut pack, 7, 0),
+            Err(MoveRejection::NoSuchItem)
+        );
+        assert_eq!(equipped.len(), 1);
+        assert_eq!(pack.len(), 1);
+    }
+
+    #[test]
+    fn moved_items_keep_condition_and_effects() {
+        // Both directions move the same item: nothing degrades or resets
+        // in transit (design decision 5, `inventory-swap`).
+        let original = weathered();
+        let mut equipped = vec![original.clone()];
+        let mut pack = Vec::new();
+        unequip_to_pack(&mut equipped, &mut pack, 0).expect("the pack has room");
+        assert_eq!(pack.first(), Some(&original));
+        equip_from_pack(&mut equipped, &mut pack, 0, 0).expect("the slot is free");
+        assert_eq!(equipped.first(), Some(&original));
+    }
+
+    #[test]
+    fn unequipping_a_completed_set_last_member_drops_its_bonus() {
+        // The sharp live-recompute case (design decision 6,
+        // `inventory-swap`): two Deep Sea rings complete the set, and
+        // unequipping one drops the set — and its stability bonus — below
+        // its threshold with no bookkeeping anywhere.
+        let mut equipped = vec![deep_sea_member(), deep_sea_member()];
+        let mut pack = Vec::new();
+        assert_eq!(
+            catalog::set_stability_bonus(&equipped),
+            balance::DEEP_SEA_STABILITY
+        );
+        unequip_to_pack(&mut equipped, &mut pack, 1).expect("the pack has room");
+        assert_eq!(catalog::set_bonuses(&equipped), Vec::new());
+        assert_eq!(catalog::set_stability_bonus(&equipped), 0);
+        // The net modifier and the corruption line read the new
+        // arrangement too: one member contributes nothing.
+        assert_eq!(net_stability_modifier(&equipped), 0);
+        assert_eq!(
+            effective_stability(60, &equipped, &pack),
+            60 // the pack aura is the member's own effects, which are zero
+        );
+        // And equipping it back completes the set again.
+        equip_from_pack(&mut equipped, &mut pack, 0, 0).expect("the slot is free");
+        assert_eq!(
+            catalog::set_stability_bonus(&equipped),
+            balance::DEEP_SEA_STABILITY
         );
     }
 }

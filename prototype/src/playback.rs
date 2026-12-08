@@ -17,7 +17,8 @@ use bevy::prelude::*;
 use game::battle::{
     self, Battle, BattleResult, DamageReport, DamageType, ItemTrigger, RoundLog, Strike,
 };
-use game::components::UniquenessState;
+use game::components::{Item, UniquenessState};
+use game::itemization;
 use game::items::EffectKind;
 use game::reward::RewardChoice;
 
@@ -61,6 +62,9 @@ pub enum Phase {
     BattleEnd,
     /// Waiting for the player's 1-of-3 reward pick; the clock is frozen.
     Reward,
+    /// The out-of-combat manage phase: the player swaps items between the
+    /// loadout and the pack; the clock is frozen (`inventory-swap`).
+    Manage,
     /// Showing the end-of-run summary.
     Epilogue,
 }
@@ -74,6 +78,15 @@ pub enum Layer {
     Physical,
     /// Magical shield.
     Magical,
+}
+
+/// Which list the manage phase's selection reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ManageFocus {
+    /// The equipped loadout.
+    Loadout,
+    /// The backpack.
+    Pack,
 }
 
 /// Live display state of one combatant, driven by the revealed strikes.
@@ -168,6 +181,12 @@ pub struct Playback {
     pub header: String,
     /// Battle log lines, oldest first.
     pub log: Vec<String>,
+    /// Which list the manage selection reads.
+    manage_focus: ManageFocus,
+    /// The manage phase's last action or rejection notice.
+    manage_notice: String,
+    /// Index into the focused manage list.
+    manage_selected: usize,
     /// The current 1-of-3 reward offer, while the `Reward` phase waits.
     pub offers: Vec<RewardChoice>,
     /// Bumped whenever the offer cards must be rebuilt or cleared.
@@ -212,6 +231,9 @@ impl Playback {
             foe_views: Vec::new(),
             header,
             log: Vec::new(),
+            manage_focus: ManageFocus::Loadout,
+            manage_notice: String::new(),
+            manage_selected: 0,
             offers: Vec::new(),
             offers_generation: 0,
             paused: false,
@@ -258,9 +280,11 @@ impl Playback {
             Phase::Strike => self.reveal_strike(),
             Phase::RoundEnd => self.close_round(),
             Phase::BattleEnd => self.finish_battle(),
-            // The reward phase waits for the player's pick (the input system
-            // calls [`Playback::pick_reward`]); its clock is frozen.
-            Phase::Reward => {}
+            // The reward and manage phases wait for the player (the input
+            // system calls [`Playback::pick_reward`] /
+            // [`Playback::unequip_selected`] and friends); their clocks are
+            // frozen.
+            Phase::Reward | Phase::Manage => {}
             Phase::Epilogue => self.done = true,
         }
     }
@@ -271,7 +295,7 @@ impl Playback {
     }
 
     /// Applies the offer at `index` when the reward phase is waiting, then
-    /// moves on to the next wave. A no-op at any other time or out of range.
+    /// enters the manage phase. A no-op at any other time or out of range.
     pub fn pick_reward(&mut self, index: usize) {
         if !self.awaiting_reward() {
             return;
@@ -283,7 +307,131 @@ impl Playback {
         self.push_log(line);
         self.offers.clear();
         self.offers_generation += 1;
-        self.advance_stage();
+        self.enter_manage();
+    }
+
+    /// Whether the manage phase is waiting for the player's swaps.
+    pub const fn in_manage(&self) -> bool {
+        matches!(self.phase, Phase::Manage)
+    }
+
+    /// Switches the manage selection between the loadout and the pack.
+    pub fn switch_manage_focus(&mut self) {
+        self.manage_focus = match self.manage_focus {
+            ManageFocus::Loadout => ManageFocus::Pack,
+            ManageFocus::Pack => ManageFocus::Loadout,
+        };
+        self.manage_selected = 0;
+        self.refresh_manage();
+    }
+
+    /// Moves the manage selection by `delta`, clamped to the focused list.
+    pub fn move_manage_selection(&mut self, delta: i32) {
+        let len = self.manage_len();
+        if len == 0 {
+            self.manage_selected = 0;
+            return;
+        }
+        let step = usize::try_from(delta.unsigned_abs()).unwrap_or_default();
+        self.manage_selected = if delta < 0 {
+            self.manage_selected.saturating_sub(step)
+        } else {
+            (self.manage_selected + step).min(len - 1)
+        };
+        self.refresh_manage();
+    }
+
+    /// Unequips the selected loadout item into the pack, or reports why the
+    /// move was rejected (`inventory-swap`).
+    pub fn unequip_selected(&mut self) {
+        if self.manage_focus != ManageFocus::Loadout {
+            return;
+        }
+        let Some(candidate) = self.run.items.get(self.manage_selected).cloned() else {
+            return;
+        };
+        let moved = itemization::unequip_to_pack(
+            &mut self.run.items,
+            &mut self.run.pack,
+            self.manage_selected,
+        );
+        self.manage_notice = match moved {
+            Ok(item) => format!("unequipped {}", run::item_line(&item)),
+            Err(rejection) => run::move_rejection_reason(&self.run, rejection, &candidate),
+        };
+        self.clamp_manage_selection();
+        self.refresh_manage();
+    }
+
+    /// Equips the selected pack item into the loadout, or reports why the
+    /// move was rejected (`inventory-swap`).
+    pub fn equip_selected(&mut self) {
+        if self.manage_focus != ManageFocus::Pack {
+            return;
+        }
+        let Some(candidate) = self.run.pack.get(self.manage_selected).cloned() else {
+            return;
+        };
+        let moved = itemization::equip_from_pack(
+            &mut self.run.items,
+            &mut self.run.pack,
+            self.manage_selected,
+            self.run.stats.stability,
+        );
+        self.manage_notice = match moved {
+            Ok(item) => format!("equipped {}", run::item_line(&item)),
+            Err(rejection) => run::move_rejection_reason(&self.run, rejection, &candidate),
+        };
+        self.clamp_manage_selection();
+        self.refresh_manage();
+    }
+
+    /// Leaves the manage phase for the next wave's header.
+    pub fn finish_manage(&mut self) {
+        if self.in_manage() {
+            self.advance_stage();
+        }
+    }
+
+    /// Enters the manage phase: swapping between the loadout and the pack,
+    /// out of combat (design decision 2, `inventory-swap`). The clock is
+    /// frozen like the reward phase's; `Enter` moves on.
+    fn enter_manage(&mut self) {
+        self.manage_focus = ManageFocus::Loadout;
+        self.manage_selected = 0;
+        self.manage_notice.clear();
+        self.refresh_manage();
+        self.phase = Phase::Manage;
+        // Frozen: the phase ends only on the player's `Enter`, so the clock
+        // never expires.
+        self.clock = f32::INFINITY;
+    }
+
+    /// The focused manage list's length.
+    const fn manage_len(&self) -> usize {
+        match self.manage_focus {
+            ManageFocus::Loadout => self.run.items.len(),
+            ManageFocus::Pack => self.run.pack.len(),
+        }
+    }
+
+    /// Clamps the selection back into the focused list after a move changed
+    /// its length.
+    fn clamp_manage_selection(&mut self) {
+        let len = self.manage_len();
+        if len == 0 {
+            self.manage_selected = 0;
+        } else {
+            self.manage_selected = self.manage_selected.min(len - 1);
+        }
+    }
+
+    /// Rebuilds the manage banner and refreshes the header, so the loadout
+    /// folds (sets, affinity, summary) read the new arrangement live (design
+    /// decision 6, `inventory-swap`).
+    fn refresh_manage(&mut self) {
+        self.banner = manage_banner(self);
+        self.header = stage_header(&self.stage, &self.run);
     }
 
     /// The current round's log, if the trace has one.
@@ -480,6 +628,48 @@ impl Playback {
     pub const fn has_battle(&self) -> bool {
         self.battle.is_some()
     }
+}
+
+/// The manage phase's banner: both lists with the selection marked, the last
+/// action or rejection, and the keybindings.
+fn manage_banner(playback: &Playback) -> String {
+    let mut lines = vec!["=== MANAGE — out of combat ===".to_owned()];
+    lines.push(manage_list(
+        "loadout",
+        &playback.run.items,
+        playback.manage_focus == ManageFocus::Loadout,
+        playback.manage_selected,
+    ));
+    lines.push(manage_list(
+        "pack",
+        &playback.run.pack,
+        playback.manage_focus == ManageFocus::Pack,
+        playback.manage_selected,
+    ));
+    if !playback.manage_notice.is_empty() {
+        lines.push(playback.manage_notice.clone());
+    }
+    lines.push("[tab switch · ↑/↓ select · u unequip · e equip · enter continue]".to_owned());
+    lines.join("\n")
+}
+
+/// One manage list's lines: a header with its count, then each item with the
+/// selection marked when this list is focused.
+fn manage_list(name: &str, items: &[Item], focused: bool, selected: usize) -> String {
+    let mut lines = vec![format!("{name} ({})", items.len())];
+    if items.is_empty() {
+        lines.push("  (empty)".to_owned());
+        return lines.join("\n");
+    }
+    for (index, item) in items.iter().enumerate() {
+        let marker = if focused && index == selected {
+            ">"
+        } else {
+            " "
+        };
+        lines.push(format!("  {marker} [{index}] {}", run::item_line(item)));
+    }
+    lines.join("\n")
 }
 
 /// The encounter header: the wave name, the formation, and the loadout.

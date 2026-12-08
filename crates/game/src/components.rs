@@ -30,7 +30,9 @@ pub enum ItemArchetype {
 /// [`crate::balance::slot_capacity`]). Hand items are interchangeable — a
 /// slot is a type, not a left or right position — and a two-handed hand
 /// item occupies both hand positions. Occupancy derives from the equipped
-/// items: nothing unequips today, so the count cannot drift.
+/// items, so it follows the current arrangement: unequipping frees a
+/// position and equipping takes one (see [`crate::itemization`]'s swap
+/// operations).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Slot {
     /// Head.

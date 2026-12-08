@@ -24,9 +24,11 @@
       never equipped in a slot but carried for their benefit: potions, or
       magical items that imbue a passive aura just by being in the pack.
       Implemented by `backpack`: a count-capped pack (four positions) whose
-      carried items fold their explicit effects as an aura; swapping items
-      between pack and slots and active potion use join the follow-up
-      inventory pass.
+      carried items fold their explicit effects as an aura. Swapping between
+      pack and loadout (`unequip_to_pack` / `equip_from_pack`) is
+      implemented by `inventory-swap`, with the prototype's manage phase
+      offering it out of combat; active potion use remains its own follow-up
+      change.
     - **Set Bonuses**: Synergy between multiple items of the same set.
       Implemented by `item-sets`: items belong to named sets, and equipping a
       set's threshold grants its bonus (Potency / Stability / Resistance
@@ -59,7 +61,7 @@
 - [ ] Simple enemy spawning and wave progression. (EnemyEntry formations exist; the gameplay POC runs scripted stages — no encounter generation yet)
 
 ### Phase 3: Inventory & Itemization
-- [x] Inventory system (slots, weight limits). (weight limits + affinity + body-part slots + backpack shipped)
+- [x] Inventory system (slots, weight limits). (weight limits + affinity + body-part slots + backpack + inventory swap shipped)
 - [x] Item data model (physical/magic, attributes, synergies). (archetype, effects, potency, affinity)
 - [ ] Loot acquisition and reward selection. (gameplay POC has scripted drops; real selection is future work)
 

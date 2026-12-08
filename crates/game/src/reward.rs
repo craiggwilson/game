@@ -8,9 +8,11 @@
 //! and wave always replay the same offers. Wave generation
 //! ([`crate::wave`]) stays RNG-free.
 //!
-//! The pool is the seven roster items mapped to rarity tiers — Common and
+//! The pool is the eight roster items mapped to rarity tiers — Common and
 //! Uncommon at ordinary waves, Rare joining at milestones — plus innate
-//! abilities, permanent grants presented at every other milestone. An
+//! abilities, permanent grants presented at every other milestone. One
+//! roster item is slotless: the Deep Sea Charm carries in the backpack and
+//! folds its effects as an aura (see [`crate::components::Backpack`]). An
 //! innate ability is not an item: it occupies no weight, has no condition,
 //! and never degrades; it folds into the same potency and stability
 //! aggregation points items use (see [`crate::battle`] and
@@ -214,6 +216,7 @@ fn offer_pool(milestone: bool) -> Vec<PoolEntry> {
         entry(wardstone(), balance::OFFER_WEIGHT_UNCOMMON),
         entry(lodestone(), balance::OFFER_WEIGHT_UNCOMMON),
         entry(era_6_elixir(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(deep_sea_charm(), balance::OFFER_WEIGHT_UNCOMMON),
     ];
     if milestone {
         entries.push(entry(chaos_orb(), balance::OFFER_WEIGHT_RARE));
@@ -265,7 +268,7 @@ fn iron_sword() -> RewardChoice {
             ItemArchetype::Physical,
             vec![effect(EffectKind::Potency(150))],
             0,
-            Slot::Hand,
+            Some(Slot::Hand),
         )
         .with_two_handed(),
     )
@@ -285,7 +288,7 @@ fn arcane_focus() -> RewardChoice {
                 potency: 6,
             }))],
             20,
-            Slot::Hand,
+            Some(Slot::Hand),
         ),
     )
 }
@@ -303,7 +306,7 @@ fn venom_vial() -> RewardChoice {
                 rounds: balance::POISON_ROUNDS,
             }))],
             0,
-            Slot::Hand,
+            Some(Slot::Hand),
         ),
     )
 }
@@ -321,7 +324,7 @@ fn wardstone() -> RewardChoice {
                 damage_type: DamageType::Physical,
             })],
             0,
-            Slot::Necklace,
+            Some(Slot::Necklace),
         ),
     )
 }
@@ -337,7 +340,7 @@ fn lodestone() -> RewardChoice {
             ItemArchetype::Physical,
             vec![effect(EffectKind::Stability(10))],
             0,
-            Slot::Body,
+            Some(Slot::Body),
         ),
     )
 }
@@ -353,7 +356,24 @@ fn era_6_elixir() -> RewardChoice {
             ItemArchetype::Magic,
             vec![effect(EffectKind::Purify)],
             0,
-            Slot::Ring,
+            Some(Slot::Ring),
+        ),
+    )
+}
+
+/// The roster's first carry item: slotless, folded as a carry aura. The
+/// stability effect shifts the corruption line while packed, and the pack
+/// contributes no loadout identity (design decision 6, `backpack`).
+fn deep_sea_charm() -> RewardChoice {
+    item_choice(
+        "Deep Sea Charm",
+        "+6 stability",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::Stability(6))],
+            0,
+            None,
         ),
     )
 }
@@ -368,7 +388,7 @@ fn chaos_orb() -> RewardChoice {
             ItemArchetype::Artifact,
             vec![effect(EffectKind::Potency(250))],
             30,
-            Slot::Hand,
+            Some(Slot::Hand),
         ),
     )
 }
@@ -427,12 +447,13 @@ const fn effect(kind: EffectKind) -> ItemEffect {
     ItemEffect { kind, when: None }
 }
 
-/// Builds an item from its archetype, effects, energy modifier, and slot.
+/// Builds an item from its archetype, effects, energy modifier, and slot
+/// (`None` for a slotless carry item).
 const fn forged(
     archetype: ItemArchetype,
     effects: Vec<ItemEffect>,
     energy: i32,
-    slot: Slot,
+    slot: Option<Slot>,
 ) -> Item {
     Item {
         archetype,
@@ -603,21 +624,45 @@ mod tests {
     }
 
     #[test]
+    fn the_pool_holds_a_slotless_carry_item() {
+        // The pack needs a carry item or it never appears in the arc (design
+        // decision 6, `backpack`): across the seed sweep, the Deep Sea Charm
+        // shows up — slotless, at the Uncommon tier — and it is the only
+        // slotless offer.
+        let mut seen = false;
+        for seed in 0..200u64 {
+            for wave in 1..=9 {
+                for offer in offer_rewards(seed, wave) {
+                    let RewardKind::Item(item) = &offer.reward else {
+                        continue;
+                    };
+                    if item.slot.is_none() {
+                        assert_eq!(offer.name, "Deep Sea Charm");
+                        assert_eq!(offer.rarity, Some(Rarity::Uncommon));
+                        seen = true;
+                    }
+                }
+            }
+        }
+        assert!(seen, "no wave ever offered the Deep Sea Charm");
+    }
+
+    #[test]
     fn a_chosen_item_still_faces_the_weight_check() {
         // Picked items go through the same equip check drops always did:
         // the pool's items are ordinary `Item`s, so a loadout that cannot
         // hold them — over capacity — leaves them behind.
         let capacity_stability = 60; // capacity 16
-        let candidate = Item::new(0, ItemArchetype::Physical, Slot::Helmet); // weight 3
+        let candidate = Item::new(0, ItemArchetype::Physical, Some(Slot::Helmet)); // weight 3
         assert!(itemization::can_equip(&[], &candidate, capacity_stability));
         // Five physical items in distinct slots weigh 15; the candidate in
         // the free helmet slot would push the loadout to 18, past capacity.
         let heavy = vec![
-            Item::new(0, ItemArchetype::Physical, Slot::Body),
-            Item::new(0, ItemArchetype::Physical, Slot::Boots),
-            Item::new(0, ItemArchetype::Physical, Slot::Hand),
-            Item::new(0, ItemArchetype::Physical, Slot::Ring),
-            Item::new(0, ItemArchetype::Physical, Slot::Necklace),
+            Item::new(0, ItemArchetype::Physical, Some(Slot::Body)),
+            Item::new(0, ItemArchetype::Physical, Some(Slot::Boots)),
+            Item::new(0, ItemArchetype::Physical, Some(Slot::Hand)),
+            Item::new(0, ItemArchetype::Physical, Some(Slot::Ring)),
+            Item::new(0, ItemArchetype::Physical, Some(Slot::Necklace)),
         ];
         assert_eq!(
             itemization::equip_rejection(&heavy, &candidate, capacity_stability),

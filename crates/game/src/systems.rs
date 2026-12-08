@@ -8,8 +8,8 @@ use bevy::prelude::*;
 use crate::balance;
 use crate::battle::BattleCombatant;
 use crate::components::{
-    Enemy, Equipment, Item, LunarEnergy, Player, SolarEnergy, Stability, TransformationKind,
-    UniquenessState,
+    Backpack, Enemy, Equipment, Item, LunarEnergy, Player, SolarEnergy, Stability,
+    TransformationKind, UniquenessState,
 };
 use crate::itemization;
 use crate::rules::{self, CharacterStats};
@@ -23,6 +23,38 @@ type Formation<'w, 's> = Query<
     's,
     (Entity, &'static mut BattleCombatant, &'static Enemy),
     (With<Enemy>, Without<Player>),
+>;
+
+/// The character tuple the uniqueness system resolves against: energy,
+/// stability, the optional equipment and backpack components, and the
+/// lifecycle state.
+type UniquenessQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static SolarEnergy,
+        &'static LunarEnergy,
+        &'static Stability,
+        Option<&'static Equipment>,
+        Option<&'static Backpack>,
+        &'static mut UniquenessState,
+    ),
+>;
+
+/// The character tuple the corruption system resolves against: energy,
+/// stability, the lifecycle state, and the optional (mutable) equipment and
+/// backpack components.
+type CorruptionQuery<'w, 's> = Query<
+    'w,
+    's,
+    (
+        &'static SolarEnergy,
+        &'static LunarEnergy,
+        &'static Stability,
+        &'static mut UniquenessState,
+        Option<&'static mut Equipment>,
+        Option<&'static Backpack>,
+    ),
 >;
 
 /// Advances every `Transformed` state by one run tick, reverting it to
@@ -39,15 +71,24 @@ pub fn transform_tick_system(mut query: Query<&mut UniquenessState>) {
 }
 
 /// The stats the lifecycle systems resolve against: the character's own
-/// energy and stability, adjusted by the equipped loadout.
+/// energy and stability, adjusted by the equipped loadout and the pack's
+/// stability aura.
 ///
 /// Physical gear raises effective stability; energy pressure rides on the
 /// signature so it counts against stability the same way excess energy does.
-/// With no equipment this is exactly the character's own stats, so an
-/// unequipped character resolves identically to before itemization.
-fn loadout_stats(solar: i32, lunar: i32, base_stability: i32, items: &[Item]) -> CharacterStats {
-    let stability = itemization::effective_stability(base_stability, items);
-    let pressure = itemization::total_pressure(items);
+/// Carried items fold their stability effects into the stability only — no
+/// pressure, no loadout identity (design decision 3, `backpack`). With no
+/// equipment this is exactly the character's own stats, so an unequipped
+/// character resolves identically to before itemization.
+fn loadout_stats(
+    solar: i32,
+    lunar: i32,
+    base_stability: i32,
+    equipped: &[Item],
+    pack: &[Item],
+) -> CharacterStats {
+    let stability = itemization::effective_stability(base_stability, equipped, pack);
+    let pressure = itemization::total_pressure(equipped);
     CharacterStats::new(solar + pressure, lunar, stability)
 }
 
@@ -56,18 +97,11 @@ fn loadout_stats(solar: i32, lunar: i32, base_stability: i32, items: &[Item]) ->
 /// The outcome depends on effective stability at the moment of crossing:
 /// `Unique` or `Transformed`. The transformation kind follows the dominant
 /// energy type.
-pub fn uniqueness_system(
-    mut query: Query<(
-        &SolarEnergy,
-        &LunarEnergy,
-        &Stability,
-        Option<&Equipment>,
-        &mut UniquenessState,
-    )>,
-) {
-    for (solar, lunar, stability, equipment, mut state) in &mut query {
-        let items: &[Item] = equipment.map_or(&[], |equipment| &equipment.items);
-        let stats = loadout_stats(solar.0, lunar.0, stability.0, items);
+pub fn uniqueness_system(mut query: UniquenessQuery) {
+    for (solar, lunar, stability, equipment, backpack, mut state) in &mut query {
+        let equipped: &[Item] = equipment.map_or(&[], |equipment| &equipment.items);
+        let pack: &[Item] = backpack.map_or(&[], |backpack| &backpack.items);
+        let stats = loadout_stats(solar.0, lunar.0, stability.0, equipped, pack);
         let kind = if solar.0 >= lunar.0 {
             TransformationKind::Solar
         } else {
@@ -90,29 +124,22 @@ pub fn uniqueness_system(
 /// purification never restore item condition. Only `Blank` characters can
 /// corrupt or recover, so `Unique` characters are immune by construction.
 ///
-/// The purification hook runs last in the tick: an equipped charm cleanses
-/// the corruption at the end of it. Because the chain evaluates uniqueness
+/// The purification hook runs last in the tick: an equipped or carried charm
+/// cleanses the corruption at the end of it. Because the chain evaluates uniqueness
 /// before corruption, the save lands on the following tick's uniqueness pass
 /// — one tick behind [`crate::battle::resolve_battle`], which purifies
 /// mid-tick and saves in the same one.
-pub fn corruption_system(
-    mut query: Query<(
-        &SolarEnergy,
-        &LunarEnergy,
-        &Stability,
-        &mut UniquenessState,
-        Option<&mut Equipment>,
-    )>,
-) {
-    for (solar, lunar, stability, mut state, mut equipment) in &mut query {
-        // The fold only reads the loadout, so its borrow ends before the
-        // degrade step reborrows the equipment mutably.
+pub fn corruption_system(mut query: CorruptionQuery) {
+    for (solar, lunar, stability, mut state, mut equipment, backpack) in &mut query {
+        let pack: &[Item] = backpack.map_or(&[], |backpack| &backpack.items);
+        // The fold only reads the loadout and the pack, so its borrow ends
+        // before the degrade step reborrows the equipment mutably.
         let stats = {
-            let items: &[Item] = match &equipment {
+            let equipped: &[Item] = match &equipment {
                 Some(equipment) => &equipment.items,
                 None => &[],
             };
-            loadout_stats(solar.0, lunar.0, stability.0, items)
+            loadout_stats(solar.0, lunar.0, stability.0, equipped, pack)
         };
         if let Some(equipment) = &mut equipment {
             let rate = if matches!(*state, UniquenessState::Corrupted) {
@@ -120,13 +147,15 @@ pub fn corruption_system(
             } else {
                 0
             };
+            // Degradation folds through the equipment only: pack items keep
+            // full condition (design decision 4, `backpack`).
             rules::degrade_items(&mut equipment.items, rate);
         }
         if let Some(next) = rules::corruption_transition(&state, &stats) {
             *state = next;
         }
         if let Some(equipment) = &equipment
-            && let Some(next) = rules::purify_equipped(&state, &equipment.items)
+            && let Some(next) = rules::purify_equipped(&state, equipment.items.iter().chain(pack))
         {
             *state = next;
         }
@@ -213,7 +242,8 @@ fn frontmost(order: &[(Entity, usize)], enemies: &Formation) -> Option<Entity> {
 mod tests {
     use super::*;
     use crate::battle::{Attack, BattleCombatant, DamageType, PoisonStatus};
-    use crate::components::{Equipment, Item, ItemArchetype, Player, Slot};
+    use crate::components::{Backpack, Equipment, Item, ItemArchetype, Player, Slot};
+    use crate::items::{EffectKind, ItemEffect};
 
     fn character_app() -> App {
         let mut app = App::new();
@@ -304,7 +334,7 @@ mod tests {
                 Stability(40),
                 UniquenessState::Blank,
                 Equipment {
-                    items: vec![Item::new(10, ItemArchetype::Magic, Slot::Body)],
+                    items: vec![Item::new(10, ItemArchetype::Magic, Some(Slot::Body))],
                 },
             ))
             .id();
@@ -341,7 +371,7 @@ mod tests {
                         condition: 50,
                         effects: Vec::new(),
                         energy_modifier: 10,
-                        slot: Slot::Body,
+                        slot: Some(Slot::Body),
                         two_handed: false,
                     }],
                 },
@@ -361,6 +391,98 @@ mod tests {
             .get::<Equipment>(entity)
             .and_then(|equipment| equipment.items.first().map(|item| item.condition));
         assert_eq!(condition, Some(48));
+    }
+
+    /// A slotless magic charm carrying one stability effect, for the carry
+    /// aura tests.
+    fn carried_charm(stability: i32) -> Item {
+        Item {
+            archetype: ItemArchetype::Magic,
+            condition: 100,
+            effects: vec![ItemEffect {
+                kind: EffectKind::Stability(stability),
+                when: None,
+            }],
+            energy_modifier: 0,
+            slot: None,
+            two_handed: false,
+        }
+    }
+
+    #[test]
+    fn a_carried_stability_aura_shifts_the_corruption_line() {
+        let mut app = character_app();
+        let entity = app
+            .world_mut()
+            .spawn((
+                SolarEnergy(41),
+                LunarEnergy(20),
+                Stability(40),
+                UniquenessState::Blank,
+                Backpack {
+                    items: vec![carried_charm(25)],
+                },
+            ))
+            .id();
+        app.update();
+        // Signature 61 would corrupt at stability 40 (margin 60); the
+        // carried aura lifts effective stability to 65, and the pack
+        // contributes no pressure of its own.
+        assert_eq!(
+            app.world().get::<UniquenessState>(entity),
+            Some(&UniquenessState::Blank)
+        );
+    }
+
+    #[test]
+    fn carried_items_add_no_energy_pressure() {
+        let mut app = character_app();
+        let entity = app
+            .world_mut()
+            .spawn((
+                SolarEnergy(38),
+                LunarEnergy(20),
+                Stability(40),
+                UniquenessState::Blank,
+                Backpack {
+                    items: vec![carried_charm(0)],
+                },
+            ))
+            .id();
+        app.update();
+        // Signature 58 stays within the margin of 60: the magic item's
+        // pressure (4) rides the signature only while equipped, so carrying
+        // it — stability effect and all — leaves the line untouched.
+        assert_eq!(
+            app.world().get::<UniquenessState>(entity),
+            Some(&UniquenessState::Blank)
+        );
+    }
+
+    #[test]
+    fn pack_items_do_not_degrade() {
+        let mut app = character_app();
+        let entity = app
+            .world_mut()
+            .spawn((
+                SolarEnergy(41),
+                LunarEnergy(20),
+                Stability(40),
+                UniquenessState::Corrupted,
+                Backpack {
+                    items: vec![Item::new(0, ItemArchetype::Magic, Some(Slot::Body))],
+                },
+            ))
+            .id();
+        app.update();
+        // Corrupted and 21 points unstable: equipped items would rot at
+        // rate 3, but the pack is safe storage — the carried item keeps
+        // full condition (design decision 4, `backpack`).
+        let condition = app
+            .world()
+            .get::<Backpack>(entity)
+            .and_then(|backpack| backpack.items.first().map(|item| item.condition));
+        assert_eq!(condition, Some(100));
     }
 
     /// Spawns a player and one enemy into a battle app.

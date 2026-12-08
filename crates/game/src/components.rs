@@ -72,6 +72,22 @@ pub struct Equipment {
     pub items: Vec<Item>,
 }
 
+/// The character's backpack: a count-capped carry space alongside
+/// [`Equipment`].
+///
+/// Each carried item is one position against
+/// [`crate::balance::BACKPACK_CAPACITY`]; weight stays the equipment
+/// constraint and does not apply to the pack. Carried items grant their
+/// explicit effects as an aura — folded into the same aggregation points as
+/// equipped items' effects — but contribute no loadout identity (no archetype
+/// stability profile, no pressure, no weight, no affinity membership), and
+/// they do not degrade: the pack is safe storage.
+#[derive(Component, Default)]
+pub struct Backpack {
+    /// Items currently carried in the pack.
+    pub items: Vec<Item>,
+}
+
 /// Health component.
 ///
 /// The whittle-down resource of a round-based battle: shields absorb first,
@@ -105,11 +121,12 @@ pub struct Enemy {
 
 /// An item carried by a character.
 ///
-/// It is worn in one [`Slot`], whose capacity the equip check respects. Four
-/// modifiers exist: an archetype that shapes the item's stability, weight,
-/// and energy-pressure identity (see [`ItemArchetype`]), an energy modifier
-/// that scales essence gains, a condition that corruption permanently
-/// degrades, and the combat effects the item grants while equipped (see
+/// An item is either worn in one [`Slot`], whose capacity the equip check
+/// respects, or carried in the backpack (see [`Backpack`]) with no slot —
+/// `slot: None`. Four modifiers exist: an archetype that shapes the item's
+/// stability, weight, and energy-pressure identity (see [`ItemArchetype`]),
+/// an energy modifier that scales essence gains, a condition that corruption
+/// permanently degrades, and the combat effects the item grants (see
 /// [`crate::items`]). The effective energy modifier is
 /// `energy_modifier * condition / 100`, so degradation also shrinks the
 /// item's contribution to energy growth. Combat effects and the archetype
@@ -122,25 +139,28 @@ pub struct Item {
     /// Current condition; starts at 100 and is permanently reduced while
     /// the carrier is corrupted.
     pub condition: i32,
-    /// Combat effects the item grants while equipped. Empty for an item that
-    /// only scales essence gains.
+    /// Combat effects the item grants while equipped, or as a carry aura
+    /// while packed. Empty for an item that only scales essence gains.
     pub effects: Vec<ItemEffect>,
     /// Percentage modifier applied to energy gains at full condition
     /// (e.g. `20` means +20% essence).
     pub energy_modifier: i32,
-    /// The body-part slot this item is worn in.
-    pub slot: Slot,
+    /// The body-part slot this item is worn in, or `None` for an item
+    /// carried in the backpack instead of equipped.
+    pub slot: Option<Slot>,
     /// Whether the item is two-handed: a two-handed hand item occupies both
     /// hand positions, so it is equippable only while both are free and no
-    /// other hand item fits while it is equipped.
+    /// other hand item fits while it is equipped. Ignored without a hand
+    /// slot.
     pub two_handed: bool,
 }
 
 impl Item {
     /// Creates a new item at full condition carrying no combat effects.
     /// One-handed; see [`Item::with_two_handed`] for the two-handed mark.
+    /// `slot` is `None` for an item meant to be carried in the backpack.
     #[must_use]
-    pub const fn new(energy_modifier: i32, archetype: ItemArchetype, slot: Slot) -> Self {
+    pub const fn new(energy_modifier: i32, archetype: ItemArchetype, slot: Option<Slot>) -> Self {
         Self {
             archetype,
             condition: 100,

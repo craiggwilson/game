@@ -22,8 +22,11 @@
     - **Backpack**: Carries a number of things — an expandable magic backpack
       could carry more (Craig, 2026-12-07). Holds spare equipment, and items
       never equipped in a slot but carried for their benefit: potions, or
-      magical items that imbue a passive aura just by being in the pack. Next
-      change after slots (`backpack`).
+      magical items that imbue a passive aura just by being in the pack.
+      Implemented by `backpack`: a count-capped pack (four positions) whose
+      carried items fold their explicit effects as an aura; swapping items
+      between pack and slots and active potion use join the follow-up
+      inventory pass.
     - **Set Bonuses**: Synergy between multiple items of the same set.
 - **Item Diversity**:
     - **Types**: Physical vs. Magic items.
@@ -52,7 +55,7 @@
 - [ ] Simple enemy spawning and wave progression. (EnemyEntry formations exist; the gameplay POC runs scripted stages — no encounter generation yet)
 
 ### Phase 3: Inventory & Itemization
-- [x] Inventory system (slots, weight limits). (weight limits + affinity + body-part slots shipped; backpack next)
+- [x] Inventory system (slots, weight limits). (weight limits + affinity + body-part slots + backpack shipped)
 - [x] Item data model (physical/magic, attributes, synergies). (archetype, effects, potency, affinity)
 - [ ] Loot acquisition and reward selection. (gameplay POC has scripted drops; real selection is future work)
 

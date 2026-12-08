@@ -407,6 +407,12 @@ pub struct PlayerCombatant {
     /// condition corruption degrades every round, and whose combat effects
     /// (see [`crate::items`]) shape the fight while equipped.
     pub items: Vec<Item>,
+    /// Items carried in the backpack: their explicit effects fold into the
+    /// same aggregation points as the equipped items' (potency, granted
+    /// attacks, resistance, purify), but they contribute no loadout identity
+    /// and never degrade — the pack is safe storage (design decision 4,
+    /// `backpack`).
+    pub pack: Vec<Item>,
     /// Energy and stability driving the energy factor.
     pub stats: CharacterStats,
     /// Lifecycle state; corruption and transformation modify potency.
@@ -439,7 +445,10 @@ impl Battle {
     #[must_use]
     pub fn new(player: PlayerCombatant, entries: Vec<EnemyEntry>) -> Self {
         let mut player = player;
-        items::apply_resistance(&player.items, &mut player.combatant.resistances);
+        items::apply_resistance(
+            player.items.iter().chain(&player.pack),
+            &mut player.combatant.resistances,
+        );
         Self {
             enemies: entries
                 .into_iter()
@@ -543,9 +552,13 @@ pub struct RoundLog {
 /// push the signature across the corruption margin.
 fn tick_state(player: &mut PlayerCombatant) {
     if matches!(player.state, UniquenessState::Corrupted) {
+        // Degradation folds through the equipment only: pack items keep full
+        // condition (design decision 4, `backpack`).
         rules::degrade_items(&mut player.items, player.stats.degradation_rate());
     }
-    if let Some(next) = rules::purify_equipped(&player.state, &player.items) {
+    if let Some(next) =
+        rules::purify_equipped(&player.state, player.items.iter().chain(&player.pack))
+    {
         player.state = next;
     }
     if let Some(next) = rules::tick_transformed(&player.state) {
@@ -599,7 +612,9 @@ fn collect_the_fallen(battle: &mut Battle) {
 /// their own.
 fn effective_loadout(battle: &Battle) -> Vec<Attack> {
     let mut attacks = battle.player.combatant.attacks.clone();
-    attacks.extend(items::granted_attacks(&battle.player.items));
+    attacks.extend(items::granted_attacks(
+        battle.player.items.iter().chain(&battle.player.pack),
+    ));
     attacks
 }
 
@@ -620,7 +635,9 @@ fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
     // The affinity's potency and any innate grants ride the same per-mille
     // path as item effects, added on top of the (capped) item potency so a
     // set bonus or an awakened power is never swallowed by the effect cap.
-    let item_bonus = items::potency_bonus(&battle.player.items)
+    // The affinity reads the equipped loadout only: carried items grant no
+    // loadout identity (design decision 3, `backpack`).
+    let item_bonus = items::potency_bonus(battle.player.items.iter().chain(&battle.player.pack))
         + reward::innate_potency(&battle.player.innates)
         + itemization::affinity_bonus(&battle.player.items)
             .map_or(0, |bonus| bonus.potency_permilles);
@@ -654,7 +671,9 @@ fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
 /// back this round is standing when the volley lands, and a poison applied
 /// this round starts ticking next round. Passive effects need no phase: they
 /// are folded into the loadout, the potency modifier, and the resistance
-/// profile where those are read.
+/// profile where those are read. Triggered effects are equipped-only: a
+/// carried item's aura is its passive effects, and triggering from the pack
+/// joins the active-use inventory pass.
 fn item_effects(battle: &mut Battle, log: &mut RoundLog) {
     let combatant = &battle.player.combatant;
     // Copied out so the effects can be iterated while the player and the
@@ -866,6 +885,7 @@ mod tests {
             ),
             innates: Vec::new(),
             items: Vec::new(),
+            pack: Vec::new(),
             stats: CharacterStats::new(solar, lunar, stability),
             state: UniquenessState::Blank,
         }
@@ -1532,7 +1552,7 @@ mod tests {
             condition: 100,
             effects: vec![ItemEffect { kind, when: None }],
             energy_modifier: 0,
-            slot: Slot::Body,
+            slot: Some(Slot::Body),
             two_handed: false,
         }
     }
@@ -1571,7 +1591,7 @@ mod tests {
                 }),
             }],
             energy_modifier: 0,
-            slot: Slot::Body,
+            slot: Some(Slot::Body),
             two_handed: false,
         }
     }
@@ -1707,8 +1727,8 @@ mod tests {
         // scales a 10-potency strike to 14 (from 13 bare).
         let mut matched = Battle::new(
             carrying(vec![
-                Item::new(0, ItemArchetype::Physical, Slot::Body),
-                Item::new(0, ItemArchetype::Magic, Slot::Body),
+                Item::new(0, ItemArchetype::Physical, Some(Slot::Body)),
+                Item::new(0, ItemArchetype::Magic, Some(Slot::Body)),
             ]),
             vec![dummy()],
         );
@@ -1724,14 +1744,58 @@ mod tests {
         // bare player's 13 — the +1 is entirely the affinity.
         let mut unmatched = Battle::new(
             carrying(vec![
-                Item::new(0, ItemArchetype::Physical, Slot::Body),
-                Item::new(0, ItemArchetype::Physical, Slot::Body),
+                Item::new(0, ItemArchetype::Physical, Some(Slot::Body)),
+                Item::new(0, ItemArchetype::Physical, Some(Slot::Body)),
             ]),
             vec![dummy()],
         );
         assert_eq!(resolve_battle(&mut unmatched), BattleResult::Stalemate);
         assert_eq!(
             player_strikes_of(unmatched.trace.first().expect("one round logged"))
+                .first()
+                .map(|strike| strike.damage.power),
+            Some(13)
+        );
+    }
+
+    #[test]
+    fn a_carried_potency_item_folds_its_effect_as_aura() {
+        // The same +250 per-mille carried in the pack instead of equipped
+        // joins the same additive path: the 10-potency strike lands at 15,
+        // exactly as the equipped item does (design decision 3, `backpack`).
+        let carried = PlayerCombatant {
+            pack: vec![Item {
+                slot: None,
+                ..item_with(EffectKind::Potency(250))
+            }],
+            ..carrying(Vec::new())
+        };
+        let mut battle = Battle::new(carried, vec![dummy()]);
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(
+            player_strikes_of(battle.trace.first().expect("one round logged"))
+                .first()
+                .map(|strike| strike.damage.power),
+            Some(15)
+        );
+    }
+
+    #[test]
+    fn a_carried_pair_matches_no_affinity() {
+        // Carried items contribute no loadout identity: a physical and a
+        // magic item in the pack match no affinity, so the strike lands at
+        // the bare player's 13 — the equipped pair lands at 14.
+        let packed = PlayerCombatant {
+            pack: vec![
+                Item::new(0, ItemArchetype::Physical, None),
+                Item::new(0, ItemArchetype::Magic, None),
+            ],
+            ..carrying(Vec::new())
+        };
+        let mut battle = Battle::new(packed, vec![dummy()]);
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(
+            player_strikes_of(battle.trace.first().expect("one round logged"))
                 .first()
                 .map(|strike| strike.damage.power),
             Some(13)
@@ -1922,7 +1986,7 @@ mod tests {
                         condition: 100,
                         effects: Vec::new(),
                         energy_modifier: 0,
-                        slot: Slot::Body,
+                        slot: Some(Slot::Body),
                         two_handed: false,
                     }],
                     ..player(60, 10, 5, 45)

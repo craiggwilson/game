@@ -7,7 +7,7 @@
 //! deterministically from the wave index — until the player falls; winning one
 //! presents a 1-of-3 reward choice (seeded, milestone waves offer the fuller
 //! pool and, every other one, an innate ability), and the example auto-picks
-//! the first option that fits the loadout — slots and weight alike. The
+//! the first option that fits — equipment first, then the pack. The
 //! epilogue reports how far the run got and which rewards it took. Nothing
 //! here re-implements combat — every number comes from the core crate's rules.
 //!
@@ -54,17 +54,20 @@ const ROUND_PAUSE_MS: u64 = 700;
 /// This frontend's fixed run seed. Offers are a pure function of this seed
 /// and the wave index, so every run replays the same arc. The seed was tuned
 /// for the weight-only arc — corrupted wave 5, elixir wave 6, saved wave 7,
-/// fell wave 13; with body-part slots the seed-0x55 arc now corrupts at wave
-/// 5, answers the Era 6 Elixir at wave 5's reward, saves via Uniqueness
-/// during wave 6, and falls at wave 7. Change it to see a different one (the
-/// tuning lever for the corruption beat timing).
+/// fell wave 13; body-part slots and the Deep Sea Charm each shifted the
+/// offer stream without moving the ending: the seed-0x55 arc answers the
+/// Era 6 Elixir at wave 2's reward, corrupts at wave 5, saves via Uniqueness
+/// during wave 6, and falls at wave 7. (The charm is offered three times but
+/// never picked in seven waves: auto-pick prefers equipment-fit, and the
+/// loadout always has room.) Change it to see a different one (the tuning
+/// lever for the corruption beat timing).
 const RUN_SEED: u64 = 0x55;
 
 /// The player state that carries from battle to battle.
 ///
 /// The body (Health, shields, base attack) is rebuilt fresh for each fight; what
-/// persists is the loadout, the innate grants, the accrued essence, and the
-/// lifecycle state.
+/// persists is the loadout, the pack, the innate grants, the accrued essence,
+/// and the lifecycle state.
 #[derive(Debug)]
 struct Run {
     /// Names of every reward taken (items and innate abilities), in order, for
@@ -75,6 +78,9 @@ struct Run {
     innates: Vec<InnateAbility>,
     /// The equipped loadout.
     items: Vec<Item>,
+    /// The backpack: items carried instead of equipped, folding their explicit
+    /// effects as an aura.
+    pack: Vec<Item>,
     /// Lifecycle state carried between fights.
     state: UniquenessState,
     /// Accrued energy and base stability.
@@ -96,6 +102,7 @@ impl Run {
             acquired: Vec::new(),
             innates: Vec::new(),
             items: Vec::new(),
+            pack: Vec::new(),
             state: UniquenessState::Blank,
             stats: CharacterStats::new(0, 0, BASE_STABILITY),
         }
@@ -171,10 +178,10 @@ fn fight(run: &mut Run, stage: &Stage, fast: bool) -> BattleResult {
 
 /// Builds the player's battle state from the carried-over run.
 ///
-/// The body is fresh (full Health and shields); the loadout, innate grants,
-/// essence, and lifecycle state carry over. Effective stability folds the
-/// loadout's and the innates' modifiers into the stats the combat math reads,
-/// mirroring the ECS systems.
+/// The body is fresh (full Health and shields); the loadout, pack, innate
+/// grants, essence, and lifecycle state carry over. Effective stability folds
+/// the loadout's, the pack's aura, and the innates' modifiers into the stats
+/// the combat math reads, mirroring the ECS systems.
 fn player_combatant(run: &Run) -> PlayerCombatant {
     let combatant = BattleCombatant::new(
         START_HEALTH,
@@ -188,6 +195,7 @@ fn player_combatant(run: &Run) -> PlayerCombatant {
         itemization::effective_stability_with_innates(
             run.stats.stability,
             &run.items,
+            &run.pack,
             &run.innates,
         ),
     );
@@ -195,6 +203,7 @@ fn player_combatant(run: &Run) -> PlayerCombatant {
         combatant,
         innates: run.innates.clone(),
         items: run.items.clone(),
+        pack: run.pack.clone(),
         stats,
         state: run.state.clone(),
     }
@@ -214,7 +223,8 @@ fn carry_back(run: &mut Run, battle: Battle) {
 
 /// Generates the wave's seeded offers, prints them, and auto-picks: the first
 /// option that fits (innates always fit; items face the equip check), else the
-/// first — which the check then reports as left behind.
+/// first that packs, else the first — which the routing then reports as left
+/// behind.
 fn take_reward(run: &mut Run, index: i32) {
     let offers = reward::offer_rewards(RUN_SEED, index);
     println!("  reward choice:");
@@ -240,8 +250,9 @@ fn offer_line(offer: &RewardChoice) -> String {
 }
 
 /// The auto-pick: the first offer that fits the loadout (innate abilities
-/// occupy no slot or weight, so they always fit), else the first offer —
-/// which [`apply_choice`] then reports as left behind.
+/// occupy no slot or weight, so they always fit), else the first that packs
+/// (the pack has room), else the first offer — which [`apply_choice`] then
+/// reports as left behind.
 fn pick_offer<'a>(run: &Run, offers: &'a [RewardChoice]) -> Option<&'a RewardChoice> {
     offers
         .iter()
@@ -251,11 +262,19 @@ fn pick_offer<'a>(run: &Run, offers: &'a [RewardChoice]) -> Option<&'a RewardCho
                 itemization::equip_rejection(&run.items, item, run.stats.stability).is_none()
             }
         })
+        .or_else(|| {
+            // No innate fit exists past the first pass, so only items need
+            // the pack-fit check here.
+            offers.iter().find(|offer| {
+                matches!(&offer.reward, RewardKind::Item(_)) && itemization::can_pack(&run.pack)
+            })
+        })
         .or_else(|| offers.first())
 }
 
 /// The reason an item was left behind, naming the failed constraint: which
-/// slot is full at its capacity, or the weight the loadout would exceed.
+/// slot is full at its capacity, the weight the loadout would exceed, or a
+/// full pack (a slotless item's only home).
 fn left_behind_reason(
     run: &Run,
     rejection: itemization::EquipRejection,
@@ -263,12 +282,16 @@ fn left_behind_reason(
     capacity: i32,
 ) -> String {
     match rejection {
+        itemization::EquipRejection::NoSlot => {
+            let packed = balance::pack_capacity();
+            format!("pack full ({packed}/{packed})")
+        }
         itemization::EquipRejection::SlotFull(slot) => {
             let taken = itemization::slot_positions(&run.items, slot);
-            let capacity = balance::slot_capacity(slot);
-            let plural = if capacity == 1 { "slot" } else { "slots" };
+            let slot_capacity = balance::slot_capacity(slot);
+            let plural = if slot_capacity == 1 { "slot" } else { "slots" };
             format!(
-                "{} {plural} full ({taken}/{capacity})",
+                "{} {plural} full ({taken}/{slot_capacity})",
                 slot.to_string().to_lowercase()
             )
         }
@@ -276,9 +299,9 @@ fn left_behind_reason(
     }
 }
 
-/// Applies the chosen reward: innate abilities awaken permanently; items go
-/// through the core's equip check, which reports the reason when they leave
-/// behind.
+/// Applies the chosen reward: innate abilities awaken permanently; items
+/// route through the core's equip check first, then the pack, and are left
+/// behind only when neither accepts them (design decision 5, `backpack`).
 fn apply_choice(run: &mut Run, offer: &RewardChoice) {
     match &offer.reward {
         RewardKind::Innate(ability) => {
@@ -296,6 +319,20 @@ fn apply_choice(run: &mut Run, offer: &RewardChoice) {
             if let Some(rejection) =
                 itemization::equip_rejection(&run.items, item, run.stats.stability)
             {
+                // The equip check failed: the pack takes the item when it
+                // has room, and only a full pack leaves it behind.
+                if itemization::can_pack(&run.pack) {
+                    run.pack.push(item.clone());
+                    run.acquired.push(offer.name);
+                    println!(
+                        "  acquired {} ({}) — squired in pack ({}/{})",
+                        offer.name,
+                        offer.blurb,
+                        run.pack.len(),
+                        balance::pack_capacity()
+                    );
+                    return;
+                }
                 println!(
                     "  acquired {} ({}) — {}, left behind",
                     offer.name,
@@ -305,11 +342,14 @@ fn apply_choice(run: &mut Run, offer: &RewardChoice) {
                 return;
             }
             let handed = if item.two_handed { " (2-handed)" } else { "" };
+            let worn = item
+                .slot
+                .map_or_else(|| "carried".to_owned(), |slot| slot.to_string());
             println!(
                 "  acquired {} ({}) — equipped in {}{handed} [{}/{} weight]",
                 offer.name,
                 offer.blurb,
-                item.slot,
+                worn,
                 carried + candidate,
                 capacity
             );
@@ -395,10 +435,11 @@ fn strike_preview(run: &Run) -> i32 {
         itemization::effective_stability_with_innates(
             run.stats.stability,
             &run.items,
+            &run.pack,
             &run.innates,
         ),
     );
-    let bonus = potency_bonus(&run.items)
+    let bonus = potency_bonus(run.items.iter().chain(&run.pack))
         + reward::innate_potency(&run.innates)
         + itemization::affinity_bonus(&run.items).map_or(0, |affinity| affinity.potency_permilles);
     effective_power_with_item_bonus(BASE_POTENCY, &stats, &run.state, bonus)
@@ -410,16 +451,17 @@ fn foe_line(foe: &EnemyEntry) -> String {
     format!("{} — {} hp, potency {}", foe.name, foe.health, potency)
 }
 
-/// A one-line summary of the equipped loadout, innate grants, and active
-/// affinity.
+/// A one-line summary of the equipped loadout, the pack, the innate grants,
+/// and the active affinity.
 fn loadout_summary(run: &Run) -> String {
     let affinity = itemization::affinity_bonus(&run.items).map_or_else(
         || "none".to_owned(),
         |bonus| format!("{} (+{}‰)", bonus.name, bonus.potency_permilles),
     );
     format!(
-        "{} item(s) · {} innate(s) · affinity: {}",
+        "{} item(s) · {} packed · {} innate(s) · affinity: {}",
         run.items.len(),
+        run.pack.len(),
         run.innates.len(),
         affinity
     )

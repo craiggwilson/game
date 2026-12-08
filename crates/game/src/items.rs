@@ -1,4 +1,4 @@
-//! Item combat effects: what an equipped item does in a fight.
+//! Item combat effects: what an equipped or carried item does in a fight.
 //!
 //! An [`ItemEffect`] pairs an [`EffectKind`] with an optional [`Condition`].
 //! An effect with no condition fires every round; a condition defers it until
@@ -80,10 +80,10 @@ pub enum EffectKind {
     GrantAttack(Attack),
     /// Raises the player's attack power by `potency` per-mille.
     Potency(i32),
-    /// Marks an equipped purification charm: a corrupted character carrying
-    /// such an item is cleansed during state progression (see
-    /// [`crate::rules::purify_equipped`]). Purification is binary — the
-    /// effect carries no magnitude and no condition.
+    /// Marks a purification charm: a corrupted character carrying such an
+    /// item — equipped or in the backpack — is cleansed during state
+    /// progression (see [`crate::rules::purify_equipped`]). Purification is
+    /// binary — the effect carries no magnitude and no condition.
     Purify,
     /// Restores `amount` points to one of the player's own shields, never
     /// past its maximum.
@@ -141,11 +141,16 @@ impl ItemEffect {
     }
 }
 
-/// The attacks an item loadout adds to the player's loadout, in item order.
+/// The attacks the given items add to the player's loadout, in item order.
+///
+/// Takes any iterator of items so the same fold covers an equipped loadout,
+/// a carried pack, or both chained together: a granted attack folds the same
+/// way whether it rides a slot or a carry aura (design decision 3,
+/// `backpack`).
 #[must_use]
-pub fn granted_attacks(items: &[Item]) -> Vec<Attack> {
+pub fn granted_attacks<'a>(items: impl IntoIterator<Item = &'a Item>) -> Vec<Attack> {
     items
-        .iter()
+        .into_iter()
         .flat_map(|item| &item.effects)
         .filter_map(|effect| match effect.kind {
             EffectKind::GrantAttack(attack) => Some(attack),
@@ -154,12 +159,15 @@ pub fn granted_attacks(items: &[Item]) -> Vec<Attack> {
         .collect()
 }
 
-/// The per-mille potency bonus an item loadout stacks to, capped by
+/// The per-mille potency bonus the given items stack to, capped by
 /// [`balance::MAX_ITEM_POTENCY_PERMILLES`].
+///
+/// Takes any iterator of items, so equipped and carried items stack into the
+/// same capped total when chained (see [`granted_attacks`]).
 #[must_use]
-pub fn potency_bonus(items: &[Item]) -> i32 {
+pub fn potency_bonus<'a>(items: impl IntoIterator<Item = &'a Item>) -> i32 {
     items
-        .iter()
+        .into_iter()
         .flat_map(|item| &item.effects)
         .filter_map(|effect| match effect.kind {
             EffectKind::Potency(potency) => Some(potency),
@@ -169,12 +177,17 @@ pub fn potency_bonus(items: &[Item]) -> i32 {
         .min(balance::MAX_ITEM_POTENCY_PERMILLES)
 }
 
-/// Adds an item loadout's resistance bonuses to a resistance profile.
+/// Adds the given items' resistance bonuses to a resistance profile.
 ///
 /// Stacking across items is additive. Immunity is left alone: it already
-/// removes the whole hit, so a bonus on top of it changes nothing.
-pub fn apply_resistance(items: &[Item], resistances: &mut Resistances) {
-    for effect in items.iter().flat_map(|item| &item.effects) {
+/// removes the whole hit, so a bonus on top of it changes nothing. Takes any
+/// iterator of items, so equipped and carried items fold into the same
+/// profile when chained (see [`granted_attacks`]).
+pub fn apply_resistance<'a>(
+    items: impl IntoIterator<Item = &'a Item>,
+    resistances: &mut Resistances,
+) {
+    for effect in items.into_iter().flat_map(|item| &item.effects) {
         let EffectKind::Resistance {
             amount,
             damage_type,
@@ -214,7 +227,7 @@ mod tests {
             condition: 100,
             effects: vec![ItemEffect { kind, when: None }],
             energy_modifier: 0,
-            slot: Slot::Body,
+            slot: Some(Slot::Body),
             two_handed: false,
         }
     }
@@ -336,7 +349,7 @@ mod tests {
         );
         // An item carrying no combat effects grants nothing.
         assert_eq!(
-            granted_attacks(&[Item::new(0, ItemArchetype::Physical, Slot::Body)]),
+            granted_attacks(&[Item::new(0, ItemArchetype::Physical, Some(Slot::Body))]),
             Vec::new()
         );
     }
@@ -350,7 +363,7 @@ mod tests {
             balance::MAX_ITEM_POTENCY_PERMILLES
         );
         assert_eq!(
-            potency_bonus(&[Item::new(0, ItemArchetype::Physical, Slot::Body)]),
+            potency_bonus(&[Item::new(0, ItemArchetype::Physical, Some(Slot::Body))]),
             0
         );
     }

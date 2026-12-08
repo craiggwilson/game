@@ -148,6 +148,14 @@ pub const PAIRED_SLOT_CAPACITY: usize = 2;
 /// rings.
 pub const SPECIFIC_SLOT_CAPACITY: usize = 1;
 
+/// Positions the backpack holds: every carried item is one position.
+///
+/// The pack carries by count, not weight (design decision 1, `backpack`):
+/// Craig's "carry some number of things" (2026-12-07) — count is the literal
+/// dial, and weight stays the equipment constraint. Two dials on one space
+/// would muddy both; a weight-based pack is a capacity-accessor edit.
+pub const BACKPACK_CAPACITY: usize = 4;
+
 /// Floor on effective stability, so a loadout of stability reducers cannot
 /// drive the corruption comparison below zero.
 pub const MIN_EFFECTIVE_STABILITY: i32 = 0;
@@ -277,6 +285,13 @@ pub const fn slot_capacity(slot: Slot) -> usize {
     }
 }
 
+/// The number of items the backpack carries: one position per item, capped
+/// by [`BACKPACK_CAPACITY`]. Weight does not apply to the pack.
+#[must_use]
+pub const fn pack_capacity() -> usize {
+    BACKPACK_CAPACITY
+}
+
 /// Whether an energy signature has crossed the uniqueness threshold.
 #[must_use]
 pub const fn crosses_uniqueness_threshold(signature: i32) -> bool {
@@ -366,5 +381,13 @@ mod tests {
         assert_eq!(slot_capacity(Slot::Body), SPECIFIC_SLOT_CAPACITY);
         assert_eq!(slot_capacity(Slot::Boots), SPECIFIC_SLOT_CAPACITY);
         assert_eq!(slot_capacity(Slot::Necklace), SPECIFIC_SLOT_CAPACITY);
+    }
+
+    #[test]
+    fn the_pack_carries_by_count() {
+        // The pack is count-capped, not weight-capped: each carried item is
+        // one position against the capacity.
+        assert_eq!(pack_capacity(), BACKPACK_CAPACITY);
+        assert_eq!(BACKPACK_CAPACITY, 4);
     }
 }

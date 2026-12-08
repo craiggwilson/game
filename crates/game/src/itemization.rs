@@ -19,6 +19,13 @@
 //!
 //! [`affinity_bonus`] is the set-bonus hook: an equipped set matching a
 //! defined affinity grants a bonus; an unmatched set grants nothing.
+//!
+//! The backpack folds in alongside the loadout: [`effective_stability`] and
+//! [`effective_stability_with_innates`] take the pack's stability aura
+//! ([`pack_stability`]) as well, [`can_pack`] guards the count capacity, and
+//! [`EquipRejection::NoSlot`] keeps slotless items out of the equip fold.
+//! Weight, pressure, and affinity stay equipped-only: carried items
+//! contribute no loadout identity (design decision 3, `backpack`).
 
 use crate::balance;
 use crate::components::{Item, ItemArchetype, Slot};
@@ -37,6 +44,9 @@ pub struct AffinityBonus {
 /// Why an item cannot be equipped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EquipRejection {
+    /// The candidate carries no slot: slotless items are carried in the
+    /// backpack, not equipped (design decision 7, `backpack`).
+    NoSlot,
     /// The candidate's slot already holds its maximum.
     SlotFull(Slot),
     /// Equipping the candidate would push the loadout past its weight
@@ -55,15 +65,7 @@ pub fn net_stability_modifier(items: &[Item]) -> i32 {
         .iter()
         .map(|item| balance::archetype_stability(item.archetype))
         .sum();
-    let effects: i32 = items
-        .iter()
-        .flat_map(|item| &item.effects)
-        .filter_map(|effect| match effect.kind {
-            EffectKind::Stability(amount) => Some(amount),
-            _ => None,
-        })
-        .sum();
-    profiles + effects
+    profiles + stability_effects(items)
 }
 
 /// The total weight an equipped loadout occupies.
@@ -86,12 +88,14 @@ pub fn total_pressure(items: &[Item]) -> i32 {
 
 /// The stability the corruption and uniqueness checks should use.
 ///
-/// The character's base stability plus the loadout's net modifier, floored
-/// at [`balance::MIN_EFFECTIVE_STABILITY`] so stability reducers cannot
-/// drive the comparison below zero.
+/// The character's base stability, plus the equipped loadout's net modifier
+/// and the pack's stability aura ([`pack_stability`]), floored at
+/// [`balance::MIN_EFFECTIVE_STABILITY`] so stability reducers cannot drive
+/// the comparison below zero.
 #[must_use]
-pub fn effective_stability(base_stability: i32, items: &[Item]) -> i32 {
-    (base_stability + net_stability_modifier(items)).max(balance::MIN_EFFECTIVE_STABILITY)
+pub fn effective_stability(base_stability: i32, equipped: &[Item], pack: &[Item]) -> i32 {
+    (base_stability + net_stability_modifier(equipped) + pack_stability(pack))
+        .max(balance::MIN_EFFECTIVE_STABILITY)
 }
 
 /// The stability the corruption and uniqueness checks should use with innate
@@ -103,31 +107,39 @@ pub fn effective_stability(base_stability: i32, items: &[Item]) -> i32 {
 #[must_use]
 pub fn effective_stability_with_innates(
     base_stability: i32,
-    items: &[Item],
+    equipped: &[Item],
+    pack: &[Item],
     innates: &[InnateAbility],
 ) -> i32 {
-    (base_stability + net_stability_modifier(items) + reward::innate_stability(innates))
-        .max(balance::MIN_EFFECTIVE_STABILITY)
+    (base_stability
+        + net_stability_modifier(equipped)
+        + pack_stability(pack)
+        + reward::innate_stability(innates))
+    .max(balance::MIN_EFFECTIVE_STABILITY)
 }
 
 /// The reason `candidate` cannot join the loadout `items`, or `None` when it
 /// fits — the single source of truth for equip eligibility.
 ///
-/// Two constraints, checked in order: the candidate's slot must still hold a
-/// free position at its [`balance::slot_capacity`] — occupancy counts
-/// positions via [`slot_positions`], so a two-handed candidate needs both
-/// hand positions free — and the total weight must stay within
-/// [`balance::weight_capacity`] for `base_stability`.
+/// Three constraints, checked in order: the candidate must carry a slot
+/// (a slotless candidate is [`EquipRejection::NoSlot`], not a fall-through),
+/// its slot must still hold a free position at its [`balance::slot_capacity`]
+/// — occupancy counts positions via [`slot_positions`], so a two-handed
+/// candidate needs both hand positions free — and the total weight must stay
+/// within [`balance::weight_capacity`] for `base_stability`.
 #[must_use]
 pub fn equip_rejection(
     items: &[Item],
     candidate: &Item,
     base_stability: i32,
 ) -> Option<EquipRejection> {
-    let taken = slot_positions(items, candidate.slot);
+    let Some(slot) = candidate.slot else {
+        return Some(EquipRejection::NoSlot);
+    };
+    let taken = slot_positions(items, slot);
     let needed: usize = if candidate.two_handed { 2 } else { 1 };
-    if taken + needed > balance::slot_capacity(candidate.slot) {
-        return Some(EquipRejection::SlotFull(candidate.slot));
+    if taken + needed > balance::slot_capacity(slot) {
+        return Some(EquipRejection::SlotFull(slot));
     }
     let carried = total_weight(items) + balance::archetype_weight(candidate.archetype);
     (carried > balance::weight_capacity(base_stability)).then_some(EquipRejection::Overweight)
@@ -147,13 +159,44 @@ pub fn can_equip(items: &[Item], candidate: &Item, base_stability: i32) -> bool 
 ///
 /// Occupancy derives from the equipped items — nothing unequips today, so
 /// the count cannot drift — and frontends show it in slot-full messages
-/// like "hand slots full (2/2)".
+/// like "hand slots full (2/2)". Carried items (no slot) occupy nothing.
 #[must_use]
 pub fn slot_positions(items: &[Item], slot: Slot) -> usize {
     items
         .iter()
-        .filter(|item| item.slot == slot)
+        .filter(|item| item.slot == Some(slot))
         .map(|item| if item.two_handed { 2 } else { 1 })
+        .sum()
+}
+
+/// Whether `pack` has room for another item: the pack carries by count,
+/// capped at [`balance::pack_capacity`]. Weight does not apply.
+#[must_use]
+pub const fn can_pack(pack: &[Item]) -> bool {
+    pack.len() < balance::pack_capacity()
+}
+
+/// The stability aura a carried item pack contributes.
+///
+/// Only the items' explicit [`EffectKind::Stability`] effects fold — the
+/// archetype profiles do not (design decision 3, `backpack`: carried items
+/// contribute no loadout identity), so a carried physical item anchors no
+/// stability while a carried charm's effect counts at full strength.
+#[must_use]
+pub fn pack_stability(pack: &[Item]) -> i32 {
+    stability_effects(pack)
+}
+
+/// The total of the items' explicit [`EffectKind::Stability`] effects,
+/// without any archetype profiles.
+fn stability_effects(items: &[Item]) -> i32 {
+    items
+        .iter()
+        .flat_map(|item| &item.effects)
+        .filter_map(|effect| match effect.kind {
+            EffectKind::Stability(amount) => Some(amount),
+            _ => None,
+        })
         .sum()
 }
 
@@ -183,17 +226,17 @@ mod tests {
     use crate::items::ItemEffect;
 
     fn item(archetype: ItemArchetype) -> Item {
-        Item::new(0, archetype, Slot::Body)
+        Item::new(0, archetype, Some(Slot::Body))
     }
 
     /// An item in a specific slot, for the tests that steer occupancy.
     fn item_in(archetype: ItemArchetype, slot: Slot) -> Item {
-        Item::new(0, archetype, slot)
+        Item::new(0, archetype, Some(slot))
     }
 
     /// A two-handed hand item, for the two-handed tests.
     fn two_handed(archetype: ItemArchetype) -> Item {
-        Item::new(0, archetype, Slot::Hand).with_two_handed()
+        Item::new(0, archetype, Some(Slot::Hand)).with_two_handed()
     }
 
     /// A magic item carrying one effect, so the effect's own contribution is
@@ -204,7 +247,7 @@ mod tests {
             condition: 100,
             effects: vec![ItemEffect { kind, when: None }],
             energy_modifier: 0,
-            slot: Slot::Body,
+            slot: Some(Slot::Body),
             two_handed: false,
         }
     }
@@ -214,7 +257,7 @@ mod tests {
         assert_eq!(net_stability_modifier(&[]), 0);
         assert_eq!(total_weight(&[]), 0);
         assert_eq!(total_pressure(&[]), 0);
-        assert_eq!(effective_stability(40, &[]), 40);
+        assert_eq!(effective_stability(40, &[], &[]), 40);
         assert_eq!(affinity_bonus(&[]), None);
     }
 
@@ -486,12 +529,12 @@ mod tests {
     fn stability_reducers_floor_effective_stability() {
         // 3 base against an artifact's -6 would be -3; the floor holds it.
         assert_eq!(
-            effective_stability(3, &[item(ItemArchetype::Artifact)]),
+            effective_stability(3, &[item(ItemArchetype::Artifact)], &[]),
             balance::MIN_EFFECTIVE_STABILITY
         );
         // Positive base stays above the floor and takes the modifier.
         assert_eq!(
-            effective_stability(40, &[item(ItemArchetype::Artifact)]),
+            effective_stability(40, &[item(ItemArchetype::Artifact)], &[]),
             40 + balance::ARTIFACT_STABILITY
         );
     }
@@ -515,6 +558,61 @@ mod tests {
         );
     }
 
+    /// A slotless item: carried in the backpack, equipable nowhere.
+    fn carried(kind: EffectKind) -> Item {
+        Item {
+            slot: None,
+            ..item_with(kind)
+        }
+    }
+
+    #[test]
+    fn a_slotless_candidate_is_rejected_as_no_slot() {
+        // The fold stays total: a slotless candidate is rejected as
+        // not-equipable rather than falling through the slot logic
+        // (design decision 7, `backpack`).
+        let charm = carried(EffectKind::Stability(6));
+        assert_eq!(
+            equip_rejection(&[], &charm, 0),
+            Some(EquipRejection::NoSlot)
+        );
+        // ...so a slotless item never equips, even against an empty loadout.
+        assert!(!can_equip(&[], &charm, 0));
+    }
+
+    #[test]
+    fn the_pack_accepts_items_up_to_its_capacity() {
+        // The pack carries by count: every item is one position, weight
+        // does not apply (design decision 1, `backpack`).
+        let capacity = balance::pack_capacity();
+        assert_eq!(capacity, 4);
+        let roomy: Vec<Item> = (0..capacity - 1)
+            .map(|_| Item::new(0, ItemArchetype::Magic, None))
+            .collect();
+        let full: Vec<Item> = (0..capacity)
+            .map(|_| Item::new(0, ItemArchetype::Magic, None))
+            .collect();
+        assert!(can_pack(&roomy));
+        assert!(!can_pack(&full));
+        // An empty pack has room.
+        assert!(can_pack(&[]));
+    }
+
+    #[test]
+    fn a_carried_stability_item_shifts_effective_stability() {
+        // The charm folds through the same corruption line: base plus the
+        // pack's aura, with the floor holding.
+        let pack = vec![carried(EffectKind::Stability(6))];
+        assert_eq!(pack_stability(&pack), 6);
+        assert_eq!(effective_stability(70, &[], &pack), 76);
+        // The pack aura joins the innate fold the same way.
+        assert_eq!(effective_stability_with_innates(70, &[], &pack, &[]), 76);
+        // Carried items contribute no archetype profile: a carried physical
+        // item anchors no stability while packed.
+        let physical = Item::new(0, ItemArchetype::Physical, None);
+        assert_eq!(pack_stability(&[physical]), 0);
+    }
+
     #[test]
     fn a_stability_effect_adds_to_the_net_modifier() {
         // A magic item carries no archetype stability, so the whole
@@ -523,7 +621,7 @@ mod tests {
         assert_eq!(net_stability_modifier(&items), 10);
         // ...and effective stability picks it up for the corruption and
         // uniqueness comparisons.
-        assert_eq!(effective_stability(70, &items), 80);
+        assert_eq!(effective_stability(70, &items, &[]), 80);
     }
 
     #[test]
@@ -541,7 +639,7 @@ mod tests {
         // A negative effect drags the modifier down the same way.
         let reducers = vec![item_with(EffectKind::Stability(-5))];
         assert_eq!(net_stability_modifier(&reducers), -5);
-        assert_eq!(effective_stability(70, &reducers), 65);
+        assert_eq!(effective_stability(70, &reducers, &[]), 65);
     }
 
     #[test]
@@ -554,15 +652,18 @@ mod tests {
             potency_permilles: 0,
             stability: 8,
         };
-        assert_eq!(effective_stability_with_innates(60, &[], &[innate]), 68);
+        assert_eq!(
+            effective_stability_with_innates(60, &[], &[], &[innate]),
+            68
+        );
         // It stacks with gear and with other grants...
         let items = vec![item(ItemArchetype::Physical)]; // +5 profile
         assert_eq!(
-            effective_stability_with_innates(60, &items, &[innate, innate]),
+            effective_stability_with_innates(60, &items, &[], &[innate, innate]),
             81
         );
         // ...and an empty grant set leaves the plain fold untouched.
-        assert_eq!(effective_stability_with_innates(60, &[], &[]), 60);
+        assert_eq!(effective_stability_with_innates(60, &[], &[], &[]), 60);
         // The floor holds with innate reducers too.
         let drain = InnateAbility {
             blurb: "-9 stability",
@@ -571,7 +672,7 @@ mod tests {
             stability: -9,
         };
         assert_eq!(
-            effective_stability_with_innates(3, &[], &[drain]),
+            effective_stability_with_innates(3, &[], &[], &[drain]),
             balance::MIN_EFFECTIVE_STABILITY
         );
     }

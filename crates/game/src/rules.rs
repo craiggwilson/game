@@ -92,17 +92,23 @@ pub const fn purify(state: &UniquenessState) -> Option<UniquenessState> {
     }
 }
 
-/// Purifies a corrupted character only while an equipped item carries a
-/// purification effect.
+/// Purifies a corrupted character only while an item carries a purification
+/// effect.
 ///
-/// Composes [`purify`] with the loadout check: purification is an equipped
-/// passive with no condition and no use count, so carrying the charm is the
-/// whole cost. Returns `None` for any state other than `Corrupted`, and for
-/// a `Corrupted` character carrying no [`EffectKind::Purify`] item.
+/// Composes [`purify`] with the charm check: purification is a passive with
+/// no condition and no use count, so carrying the charm is the whole cost.
+/// Takes any iterator of items, so equipped and backpack items fold into the
+/// same check when chained — a charm purifies whether it rides a slot or the
+/// pack (design decision 3, `backpack`). Returns `None` for any state other
+/// than `Corrupted`, and for a `Corrupted` character carrying no
+/// [`EffectKind::Purify`] item.
 #[must_use]
-pub fn purify_equipped(state: &UniquenessState, items: &[Item]) -> Option<UniquenessState> {
+pub fn purify_equipped<'a>(
+    state: &UniquenessState,
+    items: impl IntoIterator<Item = &'a Item>,
+) -> Option<UniquenessState> {
     let carrying_charm = items
-        .iter()
+        .into_iter()
         .flat_map(|item| &item.effects)
         .any(|effect| matches!(effect.kind, EffectKind::Purify));
     if carrying_charm { purify(state) } else { None }
@@ -346,8 +352,8 @@ mod tests {
         assert_eq!(purify(&transformed), None);
     }
 
-    /// An item carrying the equipped purification charm effect — a ring,
-    /// the same slot as the roster's Era 6 Elixir.
+    /// An item carrying the purification charm effect — a ring, the same
+    /// slot as the roster's Era 6 Elixir.
     fn charm() -> Item {
         Item {
             archetype: ItemArchetype::Magic,
@@ -357,7 +363,7 @@ mod tests {
                 when: None,
             }],
             energy_modifier: 0,
-            slot: Slot::Ring,
+            slot: Some(Slot::Ring),
             two_handed: false,
         }
     }
@@ -381,10 +387,27 @@ mod tests {
     }
 
     #[test]
+    fn a_carried_charm_purifies_too() {
+        // The same charm with no slot: carried in the pack, it folds into
+        // the same aggregation point as an equipped charm (design decision
+        // 3, `backpack`).
+        let carried = Item {
+            slot: None,
+            ..charm()
+        };
+        let equipped: Vec<Item> = Vec::new();
+        let pack = vec![carried];
+        assert_eq!(
+            purify_equipped(&UniquenessState::Corrupted, equipped.iter().chain(&pack)),
+            Some(UniquenessState::Blank)
+        );
+    }
+
+    #[test]
     fn item_degradation_is_permanent_and_scales_with_instability() {
         let mut items = vec![
-            Item::new(20, ItemArchetype::Physical, Slot::Body),
-            Item::new(0, ItemArchetype::Physical, Slot::Body),
+            Item::new(20, ItemArchetype::Physical, Some(Slot::Body)),
+            Item::new(0, ItemArchetype::Physical, Some(Slot::Body)),
         ];
         let calm = blank_stats(10, 0, 50);
         let hot = blank_stats(80, 0, 50); // 30 points unstable
@@ -423,7 +446,7 @@ mod tests {
         assert_eq!(stats, blank_stats(10, 5, 40));
 
         // +20% item at full condition.
-        let items = vec![Item::new(20, ItemArchetype::Physical, Slot::Body)];
+        let items = vec![Item::new(20, ItemArchetype::Physical, Some(Slot::Body))];
         apply_reward(&mut stats, &reward, &items);
         assert_eq!(stats, blank_stats(22, 11, 40));
 
@@ -434,7 +457,7 @@ mod tests {
             condition: 50,
             effects: Vec::new(),
             energy_modifier: 20,
-            slot: Slot::Body,
+            slot: Some(Slot::Body),
             two_handed: false,
         }];
         let mut fresh = blank_stats(0, 0, 40);

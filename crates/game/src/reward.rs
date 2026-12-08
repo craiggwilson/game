@@ -8,13 +8,13 @@
 //! and wave always replay the same offers. Wave generation
 //! ([`crate::wave`]) stays RNG-free.
 //!
-//! The pool is the eighteen catalog items — the roster's eight reassigned to
-//! the demo sets plus ten new members (design decision 8, `item-sets`) —
-//! mapped to rarity tiers: Common and Uncommon at ordinary waves, Rare
-//! joining at milestones — plus innate abilities, permanent grants presented
-//! at every other milestone. Several catalog items are slotless: they carry
-//! in the backpack and fold their effects as an aura (see
-//! [`crate::components::Backpack`]). An innate ability is not an item: it
+//! The pool is the forty-two catalog items — the demo catalog's eighteen
+//! plus the content phase's first batch of twenty-four (`catalog-expansion`,
+//! design decision 8) — mapped to rarity tiers: Common and Uncommon at
+//! ordinary waves, Rare joining at milestones — plus innate abilities,
+//! permanent grants presented at every other milestone. Several catalog items
+//! are slotless: they carry in the backpack and fold their effects as an aura
+//! (see [`crate::components::Backpack`]). An innate ability is not an item: it
 //! occupies no weight, has no condition, and never degrades; it folds into
 //! the same potency and stability aggregation points items use (see
 //! [`crate::battle`] and [`crate::itemization`]).
@@ -22,7 +22,7 @@
 use crate::balance;
 use crate::battle::{Attack, DamageType, PoisonStatus};
 use crate::components::{Item, ItemArchetype, SetId, Slot};
-use crate::items::{EffectKind, ItemEffect};
+use crate::items::{EffectKind, ItemEffect, ShieldKind};
 
 /// The splitmix64 golden-ratio constant: advances the PRNG state and seeds
 /// the per-wave offer seed.
@@ -208,9 +208,9 @@ fn innate_choice(rng: &mut Rng) -> RewardChoice {
 }
 
 /// The offer pool for a wave: the Common and Uncommon tiers always, with the
-/// Rare tier joining at milestones. Eighteen catalog items in all (design
-/// decision 10, `item-sets`): offers stay purely random, so the pool growth
-/// shifts the draw composition.
+/// Rare tier joining at milestones. Forty-two catalog items in all (design
+/// decision 8, `catalog-expansion`): offers stay purely random, so the pool
+/// growth shifts the draw composition.
 fn offer_pool(milestone: bool) -> Vec<PoolEntry> {
     let mut entries = vec![
         entry(iron_sword(), balance::OFFER_WEIGHT_COMMON),
@@ -222,6 +222,18 @@ fn offer_pool(milestone: bool) -> Vec<PoolEntry> {
         entry(petrified_plate(), balance::OFFER_WEIGHT_COMMON),
         entry(granite_signet(), balance::OFFER_WEIGHT_COMMON),
         entry(plaguecharm(), balance::OFFER_WEIGHT_COMMON),
+        entry(cinderfall_edge(), balance::OFFER_WEIGHT_COMMON),
+        entry(cindertouch_charm(), balance::OFFER_WEIGHT_COMMON),
+        entry(moonveil_plate(), balance::OFFER_WEIGHT_COMMON),
+        entry(veiled_signet(), balance::OFFER_WEIGHT_COMMON),
+        entry(nightsky_helm(), balance::OFFER_WEIGHT_COMMON),
+        entry(moonmist_charm(), balance::OFFER_WEIGHT_COMMON),
+        entry(stillwater_signet(), balance::OFFER_WEIGHT_COMMON),
+        entry(calmstone_boots(), balance::OFFER_WEIGHT_COMMON),
+        entry(still_charm(), balance::OFFER_WEIGHT_COMMON),
+        entry(adderfocus(), balance::OFFER_WEIGHT_COMMON),
+        entry(cinderward_signet(), balance::OFFER_WEIGHT_COMMON),
+        entry(emberward_charm(), balance::OFFER_WEIGHT_COMMON),
         entry(wardstone(), balance::OFFER_WEIGHT_UNCOMMON),
         entry(lodestone(), balance::OFFER_WEIGHT_UNCOMMON),
         entry(tidebound_ring(), balance::OFFER_WEIGHT_UNCOMMON),
@@ -230,9 +242,21 @@ fn offer_pool(milestone: bool) -> Vec<PoolEntry> {
         entry(era_6_elixir(), balance::OFFER_WEIGHT_UNCOMMON),
         entry(deep_sea_charm(), balance::OFFER_WEIGHT_UNCOMMON),
         entry(riftwrath_focus(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(emberlash_focus(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(emberwrath_sigil(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(ashen_signet(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(umbral_wardstone(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(vigil_plate(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(purifying_locket(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(regal_venom(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(venomsoak_band(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(toadstone_sigil(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(emberguard_plate(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(aegis_of_embers(), balance::OFFER_WEIGHT_UNCOMMON),
     ];
     if milestone {
         entries.push(entry(chaos_orb(), balance::OFFER_WEIGHT_RARE));
+        entries.push(entry(riftheart(), balance::OFFER_WEIGHT_RARE));
     }
     entries
 }
@@ -615,6 +639,469 @@ fn plaguecharm() -> RewardChoice {
     )
 }
 
+// The content phase's first batch (`catalog-expansion`, design decision 8):
+// six new sets, twenty-four items. Poison and shield effects are triggered,
+// so those items live in equipped slots; carry items carry passive effects
+// only (design decision 3).
+
+/// The Cinderfall Edge: a one-handed physical grant of a solar strike, the
+/// Cinderfall Pact set's Common hand-slot answer.
+fn cinderfall_edge() -> RewardChoice {
+    item_choice(
+        "Cinderfall Edge",
+        "grants a solar strike",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::GrantAttack(Attack {
+                damage_type: DamageType::Solar,
+                potency: 7,
+            }))],
+            0,
+            Some(Slot::Hand),
+            SetId::CinderfallPact,
+        ),
+    )
+}
+
+/// The Cindertouch Charm: the pure-solar aura — slotless potency for the
+/// pack. A Cinderfall Pact member that never completes its set.
+fn cindertouch_charm() -> RewardChoice {
+    item_choice(
+        "Cindertouch Charm",
+        "+8% attack potency",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::Potency(80))],
+            0,
+            None,
+            SetId::CinderfallPact,
+        ),
+    )
+}
+
+/// The Emberlash Focus: the set's Uncommon solar strike, sharper than the
+/// Cinderfall Edge's. A Cinderfall Pact member.
+fn emberlash_focus() -> RewardChoice {
+    item_choice(
+        "Emberlash Focus",
+        "grants a solar strike",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::GrantAttack(Attack {
+                damage_type: DamageType::Solar,
+                potency: 9,
+            }))],
+            0,
+            Some(Slot::Hand),
+            SetId::CinderfallPact,
+        ),
+    )
+}
+
+/// The Emberwrath Sigil: explicit potency in the body slot, the Cinderfall
+/// Pact set's mitigation-free capstone.
+fn emberwrath_sigil() -> RewardChoice {
+    item_choice(
+        "Emberwrath Sigil",
+        "+12% attack potency",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::Potency(120))],
+            0,
+            Some(Slot::Body),
+            SetId::CinderfallPact,
+        ),
+    )
+}
+
+/// The Ashen Signet: the set's lightest solar strike, in a ring slot. A
+/// Cinderfall Pact member.
+fn ashen_signet() -> RewardChoice {
+    item_choice(
+        "Ashen Signet",
+        "grants a solar strike",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::GrantAttack(Attack {
+                damage_type: DamageType::Solar,
+                potency: 5,
+            }))],
+            0,
+            Some(Slot::Ring),
+            SetId::CinderfallPact,
+        ),
+    )
+}
+
+/// The Moonveil Plate: the cheapest lunar resistance, in the body slot. A
+/// Moonveil Wards member.
+fn moonveil_plate() -> RewardChoice {
+    item_choice(
+        "Moonveil Plate",
+        "+2 lunar resistance",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::Resistance {
+                amount: 2,
+                damage_type: DamageType::Lunar,
+            })],
+            0,
+            Some(Slot::Body),
+            SetId::MoonveilWards,
+        ),
+    )
+}
+
+/// The Veiled Signet: lunar resistance in a ring slot, the Moonveil Wards
+/// set's paired-slot answer.
+fn veiled_signet() -> RewardChoice {
+    item_choice(
+        "Veiled Signet",
+        "+2 lunar resistance",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::Resistance {
+                amount: 2,
+                damage_type: DamageType::Lunar,
+            })],
+            0,
+            Some(Slot::Ring),
+            SetId::MoonveilWards,
+        ),
+    )
+}
+
+/// The Nightsky Helm: the catalog's first helmet item — lunar resistance
+/// under the head. A Moonveil Wards member.
+fn nightsky_helm() -> RewardChoice {
+    item_choice(
+        "Nightsky Helm",
+        "+2 lunar resistance",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::Resistance {
+                amount: 2,
+                damage_type: DamageType::Lunar,
+            })],
+            0,
+            Some(Slot::Helmet),
+            SetId::MoonveilWards,
+        ),
+    )
+}
+
+/// The Umbral Wardstone: the strongest lunar resistance item, in the
+/// necklace slot. A Moonveil Wards member.
+fn umbral_wardstone() -> RewardChoice {
+    item_choice(
+        "Umbral Wardstone",
+        "+3 lunar resistance",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::Resistance {
+                amount: 3,
+                damage_type: DamageType::Lunar,
+            })],
+            0,
+            Some(Slot::Necklace),
+            SetId::MoonveilWards,
+        ),
+    )
+}
+
+/// The Moonmist Charm: the lunar aura — slotless resistance for the pack. A
+/// Moonveil Wards member that never completes its set.
+fn moonmist_charm() -> RewardChoice {
+    item_choice(
+        "Moonmist Charm",
+        "+1 lunar resistance",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::Resistance {
+                amount: 1,
+                damage_type: DamageType::Lunar,
+            })],
+            0,
+            None,
+            SetId::MoonveilWards,
+        ),
+    )
+}
+
+/// The Stillwater Signet: explicit stability in a ring slot, the Stillwater
+/// Vigil set's middle parameter.
+fn stillwater_signet() -> RewardChoice {
+    item_choice(
+        "Stillwater Signet",
+        "+4 stability",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::Stability(4))],
+            0,
+            Some(Slot::Ring),
+            SetId::StillwaterVigil,
+        ),
+    )
+}
+
+/// The Calmstone Boots: the catalog's first boots item — stability under the
+/// feet. A Stillwater Vigil member.
+fn calmstone_boots() -> RewardChoice {
+    item_choice(
+        "Calmstone Boots",
+        "+3 stability",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::Stability(3))],
+            0,
+            Some(Slot::Boots),
+            SetId::StillwaterVigil,
+        ),
+    )
+}
+
+/// The Vigil Plate: the set's strongest explicit stability, in the body
+/// slot. A Stillwater Vigil member.
+fn vigil_plate() -> RewardChoice {
+    item_choice(
+        "Vigil Plate",
+        "+6 stability",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::Stability(6))],
+            0,
+            Some(Slot::Body),
+            SetId::StillwaterVigil,
+        ),
+    )
+}
+
+/// The Purifying Locket: the set's second save — a purify beside the Era 6
+/// Elixir's. A Stillwater Vigil member.
+fn purifying_locket() -> RewardChoice {
+    item_choice(
+        "Purifying Locket",
+        "purifies corruption",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::Purify)],
+            0,
+            Some(Slot::Necklace),
+            SetId::StillwaterVigil,
+        ),
+    )
+}
+
+/// The Still Charm: the sustain aura — slotless stability for the pack. A
+/// Stillwater Vigil member that never completes its set.
+fn still_charm() -> RewardChoice {
+    item_choice(
+        "Still Charm",
+        "+2 stability",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::Stability(2))],
+            0,
+            None,
+            SetId::StillwaterVigil,
+        ),
+    )
+}
+
+/// The Adderfocus: the Venomsoak Regalia set's Common poison, one tick below
+/// the Regal Venom's.
+fn adderfocus() -> RewardChoice {
+    item_choice(
+        "Adderfocus",
+        "poisons the front enemy",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::ApplyPoison(PoisonStatus {
+                damage_per_tick: 2,
+                rounds: 3,
+            }))],
+            0,
+            Some(Slot::Hand),
+            SetId::VenomsoakRegalia,
+        ),
+    )
+}
+
+/// The Regal Venom: the set's capstone poison — the strongest tick, the
+/// longest rounds. A Venomsoak Regalia member.
+fn regal_venom() -> RewardChoice {
+    item_choice(
+        "Regal Venom",
+        "poisons the front enemy",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::ApplyPoison(PoisonStatus {
+                damage_per_tick: 3,
+                rounds: 4,
+            }))],
+            0,
+            Some(Slot::Hand),
+            SetId::VenomsoakRegalia,
+        ),
+    )
+}
+
+/// The Venomsoak Band: the heavy poison in a ring slot. A Venomsoak Regalia
+/// member.
+fn venomsoak_band() -> RewardChoice {
+    item_choice(
+        "Venomsoak Band",
+        "poisons the front enemy",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::ApplyPoison(PoisonStatus {
+                damage_per_tick: 3,
+                rounds: 3,
+            }))],
+            0,
+            Some(Slot::Ring),
+            SetId::VenomsoakRegalia,
+        ),
+    )
+}
+
+/// The Toadstone Sigil: the long-rounds poison, a tick lighter than the
+/// Regal Venom's. A Venomsoak Regalia member.
+fn toadstone_sigil() -> RewardChoice {
+    item_choice(
+        "Toadstone Sigil",
+        "poisons the front enemy",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::ApplyPoison(PoisonStatus {
+                damage_per_tick: 2,
+                rounds: 4,
+            }))],
+            0,
+            Some(Slot::Body),
+            SetId::VenomsoakRegalia,
+        ),
+    )
+}
+
+/// The Cinderward Signet: solar resistance in a ring slot, the Emberguard
+/// Aegis set's paired-slot answer.
+fn cinderward_signet() -> RewardChoice {
+    item_choice(
+        "Cinderward Signet",
+        "+2 solar resistance",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::Resistance {
+                amount: 2,
+                damage_type: DamageType::Solar,
+            })],
+            0,
+            Some(Slot::Ring),
+            SetId::EmberguardAegis,
+        ),
+    )
+}
+
+/// The Emberward Charm: the solar aura — slotless resistance for the pack. An
+/// Emberguard Aegis member that never completes its set.
+fn emberward_charm() -> RewardChoice {
+    item_choice(
+        "Emberward Charm",
+        "+1 solar resistance",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::Resistance {
+                amount: 1,
+                damage_type: DamageType::Solar,
+            })],
+            0,
+            None,
+            SetId::EmberguardAegis,
+        ),
+    )
+}
+
+/// The Emberguard Plate: the set's strongest solar resistance, in the body
+/// slot. An Emberguard Aegis member.
+fn emberguard_plate() -> RewardChoice {
+    item_choice(
+        "Emberguard Plate",
+        "+2 solar resistance",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::Resistance {
+                amount: 2,
+                damage_type: DamageType::Solar,
+            })],
+            0,
+            Some(Slot::Body),
+            SetId::EmberguardAegis,
+        ),
+    )
+}
+
+/// The Aegis of Embers: the catalog's first shield rebuild — the set's
+/// utility piece, equipped-only like all triggered effects. An Emberguard
+/// Aegis member.
+fn aegis_of_embers() -> RewardChoice {
+    item_choice(
+        "Aegis of Embers",
+        "rebuilds the physical shield",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Artifact,
+            vec![effect(EffectKind::RebuildShield {
+                amount: 4,
+                which: ShieldKind::Physical,
+            })],
+            0,
+            Some(Slot::Hand),
+            SetId::EmberguardAegis,
+        ),
+    )
+}
+
+/// The Riftheart: the new Rare-tier single-item powerhouse — the second
+/// super-rare beside the Chaos Orb. Its effects are the set: no set bonus,
+/// the destabilizing energy modifier the price.
+fn riftheart() -> RewardChoice {
+    item_choice(
+        "Riftheart",
+        "+30% attack potency, destabilizing",
+        Rarity::Rare,
+        forged(
+            ItemArchetype::Artifact,
+            vec![effect(EffectKind::Potency(300))],
+            40,
+            Some(Slot::Hand),
+            SetId::Riftheart,
+        ),
+    )
+}
+
 /// The awakened potency: the first catalog innate ability, and the fallback
 /// when the draw cannot resolve (an empty catalog would make that possible
 /// but never does).
@@ -700,8 +1187,10 @@ const fn mix64(mut value: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::battle::{DamageResponse, Resistances};
     use crate::components::{ItemArchetype, SetId};
     use crate::itemization;
+    use crate::items;
 
     /// The tier an offer carries, for the tier assertions below.
     fn tier_of(offer: &RewardChoice) -> Option<Rarity> {
@@ -857,6 +1346,10 @@ mod tests {
             "Deep Sea Charm",
             "Plaguecharm",
             "Stonebound Charm",
+            "Cindertouch Charm",
+            "Moonmist Charm",
+            "Still Charm",
+            "Emberward Charm",
         ];
         let mut seen_deep_sea_charm = false;
         for seed in 0..200u64 {
@@ -883,14 +1376,64 @@ mod tests {
         );
     }
 
+    /// The pool's item with the given name, if any.
+    fn pool_item(name: &str) -> Option<Item> {
+        offer_pool(true)
+            .into_iter()
+            .find(|entry| entry.choice.name == name)
+            .and_then(|entry| match entry.choice.reward {
+                RewardKind::Item(item) => Some(item),
+                RewardKind::Innate(_) => None,
+            })
+    }
+
+    #[test]
+    fn the_new_carry_auras_fold_while_packed() {
+        // Design decision 3, `catalog-expansion`: the new carry items are
+        // slotless auras with passive effects only — a carried triggered
+        // effect would be inert in the pack — and each folds through the
+        // shared folds the equipped items use.
+        let cindertouch = pool_item("Cindertouch Charm").expect("in the pool");
+        let still = pool_item("Still Charm").expect("in the pool");
+        let moonmist = pool_item("Moonmist Charm").expect("in the pool");
+        let emberward = pool_item("Emberward Charm").expect("in the pool");
+        for item in [&cindertouch, &still, &moonmist, &emberward] {
+            assert!(item.slot.is_none(), "carry item is slotless");
+            assert!(
+                item.effects
+                    .iter()
+                    .all(|effect| !effect.kind.is_triggered()),
+                "carry auras carry passive effects only"
+            );
+        }
+        // The potency aura rides the item potency fold...
+        assert_eq!(items::potency_bonus(std::iter::once(&cindertouch)), 80);
+        // ...the stability aura the pack's stability fold...
+        assert_eq!(itemization::pack_stability(std::slice::from_ref(&still)), 2);
+        // ...and the resistance auras the resistance profile, each on its
+        // own damage type.
+        let mut lunar = Resistances::neutral();
+        items::apply_resistance(std::iter::once(&moonmist), &mut lunar);
+        assert_eq!(
+            lunar.response(DamageType::Lunar),
+            DamageResponse::Resistant(1)
+        );
+        let mut solar = Resistances::neutral();
+        items::apply_resistance(std::iter::once(&emberward), &mut solar);
+        assert_eq!(
+            solar.response(DamageType::Solar),
+            DamageResponse::Resistant(1)
+        );
+    }
+
     #[test]
     fn the_pool_holds_the_full_catalog() {
-        // Design decision 8's table, `item-sets`: seventeen items at ordinary
-        // waves, the Rare-tier Chaos Orb joining at milestones. Every
-        // catalog item appears exactly once, each with its set (task 1.4).
-        assert_eq!(offer_pool(false).len(), 17);
+        // Design decision 8, `catalog-expansion`: forty items at ordinary
+        // waves, the two Rare-tier powerhouses joining at milestones. Every
+        // catalog item appears exactly once.
+        assert_eq!(offer_pool(false).len(), 40);
         let full = offer_pool(true);
-        assert_eq!(full.len(), 18);
+        assert_eq!(full.len(), 42);
         let names: Vec<&str> = full.iter().map(|entry| entry.choice.name).collect();
         for name in [
             "Iron Sword",
@@ -911,12 +1454,44 @@ mod tests {
             "Plaguecharm",
             "Chaos Orb",
             "Era 6 Elixir",
+            // The content phase's first batch.
+            "Cinderfall Edge",
+            "Cindertouch Charm",
+            "Emberlash Focus",
+            "Emberwrath Sigil",
+            "Ashen Signet",
+            "Moonveil Plate",
+            "Veiled Signet",
+            "Nightsky Helm",
+            "Umbral Wardstone",
+            "Moonmist Charm",
+            "Vigil Plate",
+            "Purifying Locket",
+            "Stillwater Signet",
+            "Calmstone Boots",
+            "Still Charm",
+            "Regal Venom",
+            "Venomsoak Band",
+            "Toadstone Sigil",
+            "Adderfocus",
+            "Emberguard Plate",
+            "Aegis of Embers",
+            "Cinderward Signet",
+            "Emberward Charm",
+            "Riftheart",
         ] {
             assert!(names.contains(&name), "{name} missing from the pool");
         }
-        // ...and the membership matches the table: five Massive Rift, four
-        // Deep Sea Connection, four Petrificant Guard, three Blightbound,
-        // and the two single-item sets.
+    }
+
+    #[test]
+    fn every_set_is_represented_in_the_pool() {
+        // The pool's set membership matches the tables (tasks 1.2, 2.2):
+        // five Massive Rift, four Deep Sea Connection, four Petrificant
+        // Guard, three Blightbound, the two demo single-item sets, and the
+        // first batch's five each for Cinderfall/Moonveil/Stillwater, four
+        // each for Venomsoak/Emberguard, and one Riftheart.
+        let full = offer_pool(true);
         let members = |set: SetId| {
             full.iter()
                 .filter(|entry| {
@@ -930,6 +1505,12 @@ mod tests {
         assert_eq!(members(SetId::Blightbound), 3);
         assert_eq!(members(SetId::Singularity), 1);
         assert_eq!(members(SetId::Era6Relics), 1);
+        assert_eq!(members(SetId::CinderfallPact), 5);
+        assert_eq!(members(SetId::MoonveilWards), 5);
+        assert_eq!(members(SetId::StillwaterVigil), 5);
+        assert_eq!(members(SetId::VenomsoakRegalia), 4);
+        assert_eq!(members(SetId::EmberguardAegis), 4);
+        assert_eq!(members(SetId::Riftheart), 1);
     }
 
     #[test]

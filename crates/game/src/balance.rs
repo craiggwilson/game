@@ -185,6 +185,30 @@ pub const PETRIFICANT_RESISTANCE: i32 = 4;
 /// per-mille.
 pub const BLIGHTBOUND_POTENCY_PERMILLES: i32 = 150;
 
+// Content phase first batch (`catalog-expansion`). Demo tuning in the
+// established ranges (design decision 6): potency effects 80–130 with set
+// bonuses 150–180, stability 2–6 with bonuses up to 7, resistance items 1–3
+// with set bonuses 3.
+
+/// Potency the Cinderfall Pact set grants at its completion threshold, in
+/// per-mille.
+pub const CINDERFALL_POTENCY_PERMILLES: i32 = 180;
+
+/// Stability the Stillwater Vigil set grants at its completion threshold.
+pub const STILLWATER_STABILITY: i32 = 7;
+
+/// Potency the Venomsoak Regalia set grants at its completion threshold, in
+/// per-mille.
+pub const VENOMSOAK_POTENCY_PERMILLES: i32 = 150;
+
+/// Lunar resistance the Moonveil Wards set grants at its completion
+/// threshold.
+pub const MOONVEIL_RESISTANCE: i32 = 3;
+
+/// Solar resistance the Emberguard Aegis set grants at its completion
+/// threshold.
+pub const EMBERGUARD_RESISTANCE: i32 = 3;
+
 // Reward offer curve. Every number `reward::offer_rewards` derives from the
 // run seed and the wave index lives here, so the offer pacing is a
 // single-block edit.

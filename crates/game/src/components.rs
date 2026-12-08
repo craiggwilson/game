@@ -67,22 +67,34 @@ impl fmt::Display for Slot {
 ///
 /// Every item belongs to exactly one set, and an equipped set reaching its
 /// completion threshold grants the bonus its [`crate::catalog`] definition
-/// carries. The demo catalog's six sets; the content phases add more on
-/// this schema.
+/// carries. The demo catalog's six sets plus the content phase's first batch
+/// (`catalog-expansion`); later batches grow the catalog on this schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SetId {
     /// The Blightbound poison set.
     Blightbound,
+    /// The Cinderfall Pact pure-solar burst offense set.
+    CinderfallPact,
     /// The Deep Sea Connection stability set.
     DeepSea,
+    /// The Emberguard Aegis solar-resistance and shield set.
+    EmberguardAegis,
     /// The Era 6 Relics single-item set: the Elixir's save is its own power.
     Era6Relics,
     /// The Massive Rift solar/lunar offense set.
     MassiveRift,
+    /// The Moonveil Wards lunar-resistance set.
+    MoonveilWards,
     /// The Petrificant Guard resistance set.
     Petrificant,
+    /// The Riftheart single-item set: the Riftheart's power is its own.
+    Riftheart,
     /// The Singularity single-item set: the Chaos Orb's power is its own.
     Singularity,
+    /// The Stillwater Vigil corruption-sustain set.
+    StillwaterVigil,
+    /// The Venomsoak Regalia poison set: the heavier blight lineage.
+    VenomsoakRegalia,
 }
 
 /// Equipment carried by a character entity.

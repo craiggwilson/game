@@ -27,16 +27,22 @@ use crate::battle::{DamageType, Resistances};
 use crate::components::{Item, SetId};
 use crate::items;
 
-/// Every set in the demo catalog, in a stable order. The fold iterates this
+/// Every set in the catalog, in a stable order. The fold iterates this
 /// list; [`definition`] is the compile-time anchor — a new [`SetId`] variant
 /// without a definition here cannot compile.
-const ALL_SETS: [SetId; 6] = [
+const ALL_SETS: [SetId; 12] = [
     SetId::Blightbound,
+    SetId::CinderfallPact,
     SetId::DeepSea,
+    SetId::EmberguardAegis,
     SetId::Era6Relics,
     SetId::MassiveRift,
+    SetId::MoonveilWards,
     SetId::Petrificant,
+    SetId::Riftheart,
     SetId::Singularity,
+    SetId::StillwaterVigil,
+    SetId::VenomsoakRegalia,
 ];
 
 /// What a completed set grants.
@@ -91,46 +97,81 @@ pub struct SetDefinition {
     pub bonus: Option<SetBonus>,
 }
 
-/// The demo catalog's set definitions: four themed sets at threshold 2, and
-/// the two single-item sets that carry no bonus.
+/// The catalog's set definitions: nine themed sets at threshold 2, and the
+/// three single-item sets that carry no bonus.
 #[must_use]
 pub const fn definition(set: SetId) -> SetDefinition {
     match set {
-        SetId::MassiveRift => SetDefinition {
-            name: "Massive Rift",
-            threshold: 2,
-            bonus: Some(SetBonus::Potency(balance::MASSIVE_RIFT_POTENCY_PERMILLES)),
-        },
-        SetId::DeepSea => SetDefinition {
-            name: "Deep Sea Connection",
-            threshold: 2,
-            bonus: Some(SetBonus::Stability(balance::DEEP_SEA_STABILITY)),
-        },
-        SetId::Petrificant => SetDefinition {
-            name: "Petrificant Guard",
-            threshold: 2,
-            bonus: Some(SetBonus::Resistance {
+        SetId::MassiveRift => completed_at_two(
+            "Massive Rift",
+            SetBonus::Potency(balance::MASSIVE_RIFT_POTENCY_PERMILLES),
+        ),
+        SetId::DeepSea => completed_at_two(
+            "Deep Sea Connection",
+            SetBonus::Stability(balance::DEEP_SEA_STABILITY),
+        ),
+        SetId::Petrificant => completed_at_two(
+            "Petrificant Guard",
+            SetBonus::Resistance {
                 amount: balance::PETRIFICANT_RESISTANCE,
                 damage_type: DamageType::Physical,
-            }),
-        },
-        SetId::Blightbound => SetDefinition {
-            name: "Blightbound",
-            threshold: 2,
-            bonus: Some(SetBonus::Potency(balance::BLIGHTBOUND_POTENCY_PERMILLES)),
-        },
+            },
+        ),
+        SetId::Blightbound => completed_at_two(
+            "Blightbound",
+            SetBonus::Potency(balance::BLIGHTBOUND_POTENCY_PERMILLES),
+        ),
+        SetId::CinderfallPact => completed_at_two(
+            "Cinderfall Pact",
+            SetBonus::Potency(balance::CINDERFALL_POTENCY_PERMILLES),
+        ),
+        SetId::MoonveilWards => completed_at_two(
+            "Moonveil Wards",
+            SetBonus::Resistance {
+                amount: balance::MOONVEIL_RESISTANCE,
+                damage_type: DamageType::Lunar,
+            },
+        ),
+        SetId::StillwaterVigil => completed_at_two(
+            "Stillwater Vigil",
+            SetBonus::Stability(balance::STILLWATER_STABILITY),
+        ),
+        SetId::VenomsoakRegalia => completed_at_two(
+            "Venomsoak Regalia",
+            SetBonus::Potency(balance::VENOMSOAK_POTENCY_PERMILLES),
+        ),
+        SetId::EmberguardAegis => completed_at_two(
+            "Emberguard Aegis",
+            SetBonus::Resistance {
+                amount: balance::EMBERGUARD_RESISTANCE,
+                damage_type: DamageType::Solar,
+            },
+        ),
         // Single-item sets: the item's own power is the set, so nothing
         // fires — not even with two members equipped.
-        SetId::Singularity => SetDefinition {
-            name: "Singularity",
-            threshold: 0,
-            bonus: None,
-        },
-        SetId::Era6Relics => SetDefinition {
-            name: "Era 6 Relics",
-            threshold: 0,
-            bonus: None,
-        },
+        SetId::Singularity => single_item("Singularity"),
+        SetId::Era6Relics => single_item("Era 6 Relics"),
+        SetId::Riftheart => single_item("Riftheart"),
+    }
+}
+
+/// A threshold-2 set definition: the nine multi-item sets share the shape —
+/// two equipped members complete the set and grant the bonus.
+const fn completed_at_two(name: &'static str, bonus: SetBonus) -> SetDefinition {
+    SetDefinition {
+        name,
+        threshold: 2,
+        bonus: Some(bonus),
+    }
+}
+
+/// A single-item set definition: threshold 0 and no bonus — the member
+/// item's own effects are the set's power (design decision 5).
+const fn single_item(name: &'static str) -> SetDefinition {
+    SetDefinition {
+        name,
+        threshold: 0,
+        bonus: None,
     }
 }
 
@@ -342,13 +383,95 @@ mod tests {
 
     #[test]
     fn every_set_has_a_definition() {
-        // The fold's list covers the whole catalog: six sets, each resolving
-        // to a definition. (A new SetId variant without a definition arm in
-        // `definition` cannot compile.)
-        assert_eq!(ALL_SETS.len(), 6);
+        // The fold's list covers the whole catalog: twelve sets, each
+        // resolving to a definition. (A new SetId variant without a
+        // definition arm in `definition` cannot compile.)
+        assert_eq!(ALL_SETS.len(), 12);
         for set in ALL_SETS {
             let definition = definition(set);
             assert_ne!(definition.name, "");
         }
+    }
+
+    #[test]
+    fn the_potency_sets_complete_at_their_threshold() {
+        // One member is below the threshold of 2...
+        assert_eq!(
+            set_potency_bonus(&[member(SetId::CinderfallPact, Some(Slot::Hand))]),
+            0
+        );
+        // ...two complete Cinderfall Pact, granting its own potency.
+        let cinderfall = [
+            member(SetId::CinderfallPact, Some(Slot::Hand)),
+            member(SetId::CinderfallPact, Some(Slot::Ring)),
+        ];
+        assert_eq!(
+            set_potency_bonus(&cinderfall),
+            balance::CINDERFALL_POTENCY_PERMILLES
+        );
+        // Venomsoak Regalia completes the same way, with its own bonus.
+        let venomsoak = [
+            member(SetId::VenomsoakRegalia, Some(Slot::Hand)),
+            member(SetId::VenomsoakRegalia, Some(Slot::Ring)),
+        ];
+        assert_eq!(
+            set_potency_bonus(&venomsoak),
+            balance::VENOMSOAK_POTENCY_PERMILLES
+        );
+    }
+
+    #[test]
+    fn the_resistance_sets_fold_their_damage_type() {
+        // Moonveil Wards folds lunar resistance onto the profile...
+        let moonveil = [
+            member(SetId::MoonveilWards, Some(Slot::Body)),
+            member(SetId::MoonveilWards, Some(Slot::Helmet)),
+        ];
+        let mut resistances = Resistances::neutral();
+        apply_set_resistance(&moonveil, &mut resistances);
+        assert_eq!(
+            resistances.response(DamageType::Lunar),
+            DamageResponse::Resistant(balance::MOONVEIL_RESISTANCE)
+        );
+        // ...and Emberguard Aegis solar, on the same path.
+        let emberguard = [
+            member(SetId::EmberguardAegis, Some(Slot::Body)),
+            member(SetId::EmberguardAegis, Some(Slot::Ring)),
+        ];
+        let mut resistances = Resistances::neutral();
+        apply_set_resistance(&emberguard, &mut resistances);
+        assert_eq!(
+            resistances.response(DamageType::Solar),
+            DamageResponse::Resistant(balance::EMBERGUARD_RESISTANCE)
+        );
+    }
+
+    #[test]
+    fn stillwater_completes_at_its_threshold() {
+        assert_eq!(
+            set_stability_bonus(&[member(SetId::StillwaterVigil, Some(Slot::Body))]),
+            0
+        );
+        let stillwater = [
+            member(SetId::StillwaterVigil, Some(Slot::Body)),
+            member(SetId::StillwaterVigil, Some(Slot::Boots)),
+        ];
+        assert_eq!(
+            set_stability_bonus(&stillwater),
+            balance::STILLWATER_STABILITY
+        );
+    }
+
+    #[test]
+    fn riftheart_never_fires() {
+        // The new single-item set carries no bonus: even two members
+        // complete nothing — the item's own power is the set.
+        assert_eq!(
+            set_bonuses(&[
+                member(SetId::Riftheart, Some(Slot::Hand)),
+                member(SetId::Riftheart, Some(Slot::Ring)),
+            ]),
+            Vec::new()
+        );
     }
 }

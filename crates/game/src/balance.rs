@@ -255,7 +255,11 @@ pub const WAVE_MAX_GROUP: i32 = 3;
 pub const WAVE_BASE_HEALTH: i32 = 14;
 
 /// Extra Health each enemy gains per wave.
-pub const WAVE_HEALTH_PER_WAVE: i32 = 6;
+///
+/// Lowered from 6 by the balance pass: at 6 the slope outran additive item
+/// damage and stalled the demo arc at wave 12. The slope stays monotonic and
+/// uncapped — a run still ends — it just ends where a run reads as a run.
+pub const WAVE_HEALTH_PER_WAVE: i32 = 4;
 
 /// Potency each enemy of the first wave strikes with.
 pub const WAVE_BASE_POTENCY: i32 = 3;

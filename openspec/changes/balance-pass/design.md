@@ -37,6 +37,22 @@ Judgment calls made while working unsupervised, with how to reverse each.
    as a run, short enough to loop in seconds with `--fast`. The 33-wave
    snowball is *not* the target (it was an accident of one set); 11 is too
    short to show a build. Reversal: any trajectory Craig names.
+
+   **Revision (2026-12-08, accepted by Craig): the band proved
+   unreachable, and the target is the reachable arc** — seed 0x55 `--fast`
+   clears ~11 waves, defeat wave 12, ≥1 set completed equipped, corruption
+   and Uniqueness beats. Evidence: the build-aware picker never exercises a
+   reorder on this seed (every pick is a draw-order tie or the only fit);
+   `WAVE_HEALTH_PER_WAVE` probes 6→4→2→1 gained only 11→11→13→15 waves
+   (the wall is potency-vs-fixed-HP, not enemy Health); the ×2 corruption
+   clamp halves DPS exactly at the wave-12 three-enemy wall (lost by ~6
+   enemy HP at slope 4); seed 0x56 runs 9 waves, so it is structural, not
+   seed luck; and the one resistance that works — physical (Petrificant) —
+   cannot be assembled from a 42-item random pool (body/necklace fill with
+   other sets first, rings hit weight capacity). The remaining decision-3
+   knobs act on non-binding quantities, so no further constants moved. The
+   picker is kept: it is correct harness behavior that matters once offers
+   become set-completable (future content / enemy variety).
 2. **The auto-picker becomes build-aware — in the example, not the core.**
    Scoring among offers that fit: completes a set (the offer's set already has
    one equipped member, and the threshold is two) > extends a started set >

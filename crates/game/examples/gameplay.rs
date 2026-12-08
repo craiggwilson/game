@@ -7,7 +7,7 @@
 //! deterministically from the wave index — until the player falls; winning one
 //! presents a 1-of-3 reward choice (seeded, milestone waves offer the fuller
 //! pool and, every other one, an innate ability), and the example auto-picks
-//! the first option that fits — equipment first, then the pack. The
+//! the best build among the options that fit — equipment first, then the pack. The
 //! epilogue reports how far the run got and which rewards it took. Nothing
 //! here re-implements combat — every number comes from the core crate's rules.
 //!
@@ -222,10 +222,10 @@ fn carry_back(run: &mut Run, battle: Battle) {
     run.items = battle.player.items;
 }
 
-/// Generates the wave's seeded offers, prints them, and auto-picks: the first
-/// option that fits (innates always fit; items face the equip check), else the
-/// first that packs, else the first — which the routing then reports as left
-/// behind.
+/// Generates the wave's seeded offers, prints them, and auto-picks: among the
+/// options that fit (innates always fit; items face the equip check), the best
+/// build — completing a set, then starting one, then anything — else the first
+/// that packs, else the first — which the routing then reports as left behind.
 fn take_reward(run: &mut Run, index: i32) {
     let offers = reward::offer_rewards(RUN_SEED, index);
     println!("  reward choice:");
@@ -250,27 +250,67 @@ fn offer_line(offer: &RewardChoice) -> String {
     format!("[{tier}] {} — {}", offer.name, offer.blurb)
 }
 
-/// The auto-pick: the first offer that fits the loadout (innate abilities
-/// occupy no slot or weight, so they always fit), else the first that packs
+/// The auto-pick: among the offers that fit the loadout (innate abilities
+/// occupy no slot or weight, so they always fit), take the best build — one
+/// that completes a set beats one that starts a set, which beats anything
+/// that fits, ties keeping draw order. With no fit, the first that packs
 /// (the pack has room), else the first offer — which [`apply_choice`] then
 /// reports as left behind.
 fn pick_offer<'a>(run: &Run, offers: &'a [RewardChoice]) -> Option<&'a RewardChoice> {
-    offers
-        .iter()
-        .find(|offer| match &offer.reward {
+    let mut best: Option<(&'a RewardChoice, i32)> = None;
+    for offer in offers {
+        let fits = match &offer.reward {
             RewardKind::Innate(_) => true,
             RewardKind::Item(item) => {
                 itemization::equip_rejection(&run.items, item, run.stats.stability).is_none()
             }
-        })
-        .or_else(|| {
-            // No innate fit exists past the first pass, so only items need
-            // the pack-fit check here.
-            offers.iter().find(|offer| {
-                matches!(&offer.reward, RewardKind::Item(_)) && itemization::can_pack(&run.pack)
-            })
+        };
+        if !fits {
+            continue;
+        }
+        let score = offer_build_score(run, offer);
+        if best.is_none_or(|(_, best_score)| score > best_score) {
+            best = Some((offer, score));
+        }
+    }
+    if let Some((chosen, _)) = best {
+        return Some(chosen);
+    }
+    // No fit exists past the first pass, so only items need the pack-fit
+    // check here.
+    offers
+        .iter()
+        .find(|offer| {
+            matches!(&offer.reward, RewardKind::Item(_)) && itemization::can_pack(&run.pack)
         })
         .or_else(|| offers.first())
+}
+
+/// The build-aware score of an offer: 2 for equipping an item that completes
+/// a set, 1 for equipping one that starts a set, and 0 otherwise. Only
+/// equipped members count toward completion — carried members never complete
+/// a set — and single-item sets (threshold below 2) never score: their power
+/// is the item itself.
+fn offer_build_score(run: &Run, offer: &RewardChoice) -> i32 {
+    let RewardKind::Item(item) = &offer.reward else {
+        return 0;
+    };
+    let threshold = catalog::definition(item.set).threshold;
+    if threshold < 2 {
+        return 0;
+    }
+    let equipped = run
+        .items
+        .iter()
+        .filter(|worn| worn.set == item.set && worn.slot.is_some())
+        .count();
+    if equipped == threshold - 1 {
+        return 2;
+    }
+    if equipped == 0 {
+        return 1;
+    }
+    0
 }
 
 /// The reason an item was left behind, naming the failed constraint: which
@@ -522,5 +562,102 @@ fn stage_at(index: i32) -> Stage {
     Stage {
         foes: wave::generate_wave(index).enemies,
         name: format!("Wave {index}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use game::components::{ItemArchetype, SetId, Slot};
+
+    /// An item offer wearing `slot` in the given set.
+    fn offer(name: &'static str, set: SetId, slot: Slot) -> RewardChoice {
+        RewardChoice {
+            blurb: "test item",
+            name,
+            rarity: Some(Rarity::Common),
+            reward: RewardKind::Item(Item::new(0, ItemArchetype::Magic, set, Some(slot))),
+        }
+    }
+
+    /// A slotless item offer: only the pack takes it.
+    fn carry_offer(name: &'static str, set: SetId) -> RewardChoice {
+        RewardChoice {
+            blurb: "test carry",
+            name,
+            rarity: Some(Rarity::Common),
+            reward: RewardKind::Item(Item::new(0, ItemArchetype::Magic, set, None)),
+        }
+    }
+
+    /// A loadout item in the given set, occupying `slot`.
+    fn worn(set: SetId, slot: Slot) -> Item {
+        Item::new(0, ItemArchetype::Magic, set, Some(slot))
+    }
+
+    #[test]
+    fn completing_a_set_beats_starting_one() {
+        // One Massive Rift member is equipped: the offered member that
+        // completes it (2 points) beats a fitting item that starts a
+        // different set (1 point) and an innate, which always fits but
+        // scores nothing.
+        let mut run = Run::new();
+        run.items.push(worn(SetId::MassiveRift, Slot::Hand));
+        let innate = RewardChoice {
+            blurb: "test innate",
+            name: "Test Innate",
+            rarity: None,
+            reward: RewardKind::Innate(InnateAbility {
+                blurb: "test innate",
+                name: "Test Innate",
+                potency_permilles: 0,
+                stability: 0,
+            }),
+        };
+        let offers = [
+            offer("starter", SetId::DeepSea, Slot::Ring),
+            innate,
+            offer("completer", SetId::MassiveRift, Slot::Ring),
+        ];
+        let chosen = pick_offer(&run, &offers);
+        assert_eq!(chosen.map(|offer| offer.name), Some("completer"));
+    }
+
+    #[test]
+    fn ties_keep_draw_order() {
+        // Both offers start a set: equal scores keep the earlier draw.
+        let run = Run::new();
+        let offers = [
+            offer("first", SetId::DeepSea, Slot::Ring),
+            offer("second", SetId::Blightbound, Slot::Body),
+        ];
+        let chosen = pick_offer(&run, &offers);
+        assert_eq!(chosen.map(|offer| offer.name), Some("first"));
+    }
+
+    #[test]
+    fn single_item_sets_never_score() {
+        // The Era 6 Relics set is single-item: its offer never scores as a
+        // completion or a start, so the Massive Rift starter wins.
+        let run = Run::new();
+        let offers = [
+            offer("elixir", SetId::Era6Relics, Slot::Ring),
+            offer("starter", SetId::MassiveRift, Slot::Ring),
+        ];
+        let chosen = pick_offer(&run, &offers);
+        assert_eq!(chosen.map(|offer| offer.name), Some("starter"));
+    }
+
+    #[test]
+    fn the_pack_fallback_is_unchanged() {
+        // Nothing fits the loadout (slotless offers): the pack takes the
+        // first one, exactly as before the build-aware ordering.
+        let run = Run::new();
+        let offers = [
+            carry_offer("first charm", SetId::DeepSea),
+            carry_offer("second charm", SetId::Petrificant),
+        ];
+        let chosen = pick_offer(&run, &offers);
+        assert_eq!(chosen.map(|offer| offer.name), Some("first charm"));
     }
 }

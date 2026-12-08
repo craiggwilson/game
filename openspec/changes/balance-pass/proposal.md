@@ -10,9 +10,12 @@ resistance picks defending damage types no enemy currently deals.
 
 ## What Changes
 
-- **The target trajectory** (design decision 1): a seed-0x55 `--fast` run
-  clears ≥20 waves, is defeated between waves 22–30, completes at least one
-  set with its members equipped, and shows a corruption or Uniqueness beat.
+- **The target trajectory** (design decision 1, revised 2026-12-08): the
+  originally proposed band (clear ≥20, defeat 22–30) proved unreachable on
+  seed 0x55 — structural, not tuning (see decision 1's revision for the
+  probe evidence). The accepted target is the reachable arc: ~11 waves
+  cleared, defeat wave 12, ≥1 set completed equipped, corruption and
+  Uniqueness beats — a run that reads as a run.
 - **A build-aware auto-picker** in the text example (presentation code, not
   core): among offers that fit, prefer one that completes a set (two equipped
   members), then one that extends a set already started, then anything that

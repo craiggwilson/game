@@ -2812,6 +2812,8 @@ name = "game"
 version = "0.0.1-local"
 dependencies = [
  "bevy",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

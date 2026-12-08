@@ -1,4 +1,5 @@
-//! A text-based proof of concept for the core gameplay loop.
+//! A text-based proof of concept for the core gameplay loop and the sanctum
+//! meta loop (`meta-progression`).
 //!
 //! This is a presentation spike on top of the `game` core: it plays a run of
 //! generated waves, resolving each fight through the real round-based combat
@@ -11,8 +12,17 @@
 //! epilogue reports how far the run got and which rewards it took. Nothing
 //! here re-implements combat — every number comes from the core crate's rules.
 //!
+//! The run lives inside the sanctum loop (design decision 11): run → defeat →
+//! summary (waves reached, Artifact Shards earned) → spend menu (buy relics
+//! and perks, choose a perk, start the next run) → repeat until quit. The save
+//! slot persists to `savegame.json` — loaded at start, saved after each spend
+//! and each run end. The core stays serde-free; this example owns the file's
+//! format (design decision 8). A fresh save's first run replays the committed
+//! arc: no unlocks, no perks, the base offer pool.
+//!
 //! Run it with `cargo run -p game --example gameplay`, or pass `--fast` to skip
-//! the pacing sleeps and watch the whole run resolve instantly.
+//! the pacing sleeps and watch the whole run resolve instantly. The spend menu
+//! reads stdin; EOF (a closed pipe) quits, so `--fast` runs are scriptable.
 
 use std::thread;
 use std::time::Duration;
@@ -27,9 +37,11 @@ use game::combat::effective_power_with_item_bonus;
 use game::components::{Item, UniquenessState};
 use game::itemization;
 use game::items::{EffectKind, potency_bonus};
+use game::meta::{self, PerkId, RelicId, SaveSlot};
 use game::reward::{self, InnateAbility, Rarity, RewardChoice, RewardKind};
 use game::rules::CharacterStats;
 use game::wave;
+use serde::{Deserialize, Serialize};
 
 /// The player's starting Health, rebuilt fresh for every battle.
 const START_HEALTH: i32 = 40;
@@ -86,6 +98,11 @@ struct Run {
     state: UniquenessState,
     /// Accrued energy and base stability.
     stats: CharacterStats,
+    /// The save slot's unlocked relics this run offers from: discovered
+    /// relics join the milestone pool at Rare weight (design decision 10,
+    /// `meta-progression`). Empty on a fresh save — the first run replays
+    /// the committed arc.
+    unlocked_relics: Vec<RelicId>,
 }
 
 /// One encounter: a generated wave's formation.
@@ -106,22 +123,53 @@ impl Run {
             pack: Vec::new(),
             state: UniquenessState::Blank,
             stats: CharacterStats::new(0, 0, BASE_STABILITY),
+            unlocked_relics: Vec::new(),
         }
     }
 }
 
 fn main() {
     let fast = std::env::args().any(|arg| arg == "--fast");
-    run(fast);
+    sanctum(fast);
 }
 
-/// The whole run: a banner, waves generated until a non-victory, and the
-/// epilogue.
-fn run(fast: bool) {
+/// The sanctum loop (design decision 11): run → defeat → summary (waves
+/// reached, shards earned) → spend menu → repeat until quit. Death resets
+/// the character; the save slot survives (design decision 1).
+fn sanctum(fast: bool) {
     banner();
+    let mut slot = load_slot();
+    let mut chosen: Option<PerkId> = None;
+    loop {
+        let mut run = begin_run(&slot, chosen);
+        let cleared = play_run(&mut run, fast);
+        // The run's score is the waves it reached — the wave it fell on
+        // counts, so the typical arc (falls at 12) earns the bootstrap.
+        let earned = meta::shards_earned(cleared + 1);
+        slot.shards += earned;
+        save_slot(&slot);
+        epilogue(&run, cleared, earned, slot.shards);
+        if spend_menu(&mut slot, &mut chosen) == MenuExit::Quit {
+            break;
+        }
+    }
+}
+
+/// Begins a run from the save slot: the unlocked relics set the offer pool
+/// (design decision 10), and the chosen perk rides the run's innate list
+/// from wave one (design decision 9).
+fn begin_run(slot: &SaveSlot, chosen: Option<PerkId>) -> Run {
     let mut run = Run::new();
-    let cleared = play_run(&mut run, fast);
-    epilogue(&run, cleared);
+    run.unlocked_relics.clone_from(&slot.unlocked_relics);
+    if let Some(perk) = chosen {
+        let definition = meta::perk_definition(perk);
+        run.innates.push(definition.innate);
+        println!(
+            "\nperk carried into the run: {} ({})",
+            definition.innate.name, definition.innate.blurb
+        );
+    }
+    run
 }
 
 /// Plays wave after wave until a non-victory (defeat or stalemate) ends the
@@ -142,6 +190,11 @@ fn play_run(run: &mut Run, fast: bool) -> i32 {
 /// whether the player won it.
 fn play_stage(run: &mut Run, stage: &Stage, index: i32, fast: bool) -> bool {
     print_stage_header(stage, run);
+    if meta::is_shard_drop(index) {
+        println!(
+            "  ◆ an artifact shard glimmers at this depth — discovery credited at the run's end"
+        );
+    }
     let result = fight(run, stage, fast);
     print_result(result);
     if result != BattleResult::Victory {
@@ -227,7 +280,7 @@ fn carry_back(run: &mut Run, battle: Battle) {
 /// build — completing a set, then starting one, then anything — else the first
 /// that packs, else the first — which the routing then reports as left behind.
 fn take_reward(run: &mut Run, index: i32) {
-    let offers = reward::offer_rewards(RUN_SEED, index);
+    let offers = reward::offer_rewards(RUN_SEED, index, &run.unlocked_relics);
     println!("  reward choice:");
     for offer in &offers {
         println!("    {}", offer_line(offer));
@@ -526,11 +579,280 @@ fn banner() {
     println!("        A TEXT POC OF THE GAMEPLAY LOOP");
     println!("==================================================");
     println!("Fight, win, choose 1-of-3 rewards, grow stronger. (--fast skips pacing.)");
+    println!("The sanctum loop: run, fall, spend Artifact Shards, run again.");
 }
 
-/// Prints the end-of-run summary, with the waves cleared as the score and the
-/// rewards taken as the ledger.
-fn epilogue(run: &Run, cleared: i32) {
+// The save slot's persistence (design decision 8): one slot, one file. The
+// core's `SaveSlot` is serde-free; this example owns the file's format, with
+// the unlock identities as their display names.
+
+/// The save file's path: one slot, one file.
+const SAVE_PATH: &str = "savegame.json";
+
+/// The save file's shape: the slot as plain JSON.
+#[derive(Deserialize, Serialize)]
+struct SaveFile {
+    shards: i32,
+    unlocked_perks: Vec<String>,
+    unlocked_relics: Vec<String>,
+}
+
+/// Loads the save slot: the file when it parses, a fresh Blank otherwise —
+/// a first run has nothing to unlock with.
+fn load_slot() -> SaveSlot {
+    let text = std::fs::read_to_string(SAVE_PATH);
+    text.ok()
+        .and_then(|raw| serde_json::from_str::<SaveFile>(&raw).ok())
+        .map_or_else(load_fresh, load_saved)
+}
+
+/// The loaded slot, reported.
+fn load_saved(file: SaveFile) -> SaveSlot {
+    let slot = from_file(file);
+    println!(
+        "save loaded: {} shard(s) · {} relic(s) · {} perk(s) unlocked",
+        slot.shards,
+        slot.unlocked_relics.len(),
+        slot.unlocked_perks.len()
+    );
+    slot
+}
+
+/// The fresh Blank: no save file, or one that will not parse.
+fn load_fresh() -> SaveSlot {
+    println!("no save found — a fresh Blank, nothing unlocked");
+    SaveSlot::new()
+}
+
+/// Saves the slot after each spend and each run end; a failed write is
+/// reported, never fatal.
+fn save_slot(slot: &SaveSlot) {
+    let result = serde_json::to_string_pretty(&to_file(slot))
+        .map_err(std::io::Error::other)
+        .and_then(|json| std::fs::write(SAVE_PATH, json));
+    if let Err(error) = result {
+        println!("  ! could not save {SAVE_PATH}: {error}");
+    }
+}
+
+/// The slot as the file's shape.
+fn to_file(slot: &SaveSlot) -> SaveFile {
+    SaveFile {
+        shards: slot.shards,
+        unlocked_perks: slot
+            .unlocked_perks
+            .iter()
+            .map(|perk| perk_name(*perk).to_owned())
+            .collect(),
+        unlocked_relics: slot
+            .unlocked_relics
+            .iter()
+            .map(|relic| relic_name(*relic).to_owned())
+            .collect(),
+    }
+}
+
+/// The file as the slot; unknown names are ignored, so a format drift falls
+/// back to the known unlocks rather than failing the load.
+fn from_file(file: SaveFile) -> SaveSlot {
+    SaveSlot {
+        shards: file.shards,
+        unlocked_perks: file
+            .unlocked_perks
+            .into_iter()
+            .filter_map(|name| parse_perk(&name))
+            .collect(),
+        unlocked_relics: file
+            .unlocked_relics
+            .into_iter()
+            .filter_map(|name| parse_relic(&name))
+            .collect(),
+    }
+}
+
+/// A relic's display name: the definition's name is the save's identity.
+fn relic_name(relic: RelicId) -> &'static str {
+    meta::relic_definition(relic).name
+}
+
+/// The relic a saved name refers to, if the catalog knows it.
+fn parse_relic(name: &str) -> Option<RelicId> {
+    meta::ALL_RELICS
+        .into_iter()
+        .find(|relic| relic_name(*relic) == name)
+}
+
+/// A perk's display name: its innate's name is the save's identity.
+const fn perk_name(perk: PerkId) -> &'static str {
+    meta::perk_definition(perk).innate.name
+}
+
+/// The perk a saved name refers to, if the catalog knows it.
+fn parse_perk(name: &str) -> Option<PerkId> {
+    meta::ALL_PERKS
+        .into_iter()
+        .find(|perk| perk_name(*perk) == name)
+}
+
+// The spend menu (design decision 11): the shard balance, the unlock
+// catalog, the perk choice, and the run/quit exits.
+
+/// The spend menu's exit: start the next run, or quit the sanctum.
+#[derive(Debug, PartialEq, Eq)]
+enum MenuExit {
+    NextRun,
+    Quit,
+}
+
+/// The spend menu: numbers buy (1–6 relics, 7–9 perks); an owned perk's
+/// number instead chooses it for the next run. `s` starts the next run, `q`
+/// quits; EOF on input quits, so `--fast` runs are scriptable.
+fn spend_menu(slot: &mut SaveSlot, chosen: &mut Option<PerkId>) -> MenuExit {
+    loop {
+        print_spend_menu(slot, *chosen);
+        let Some(line) = prompt_line() else {
+            return MenuExit::Quit;
+        };
+        match line.trim() {
+            "" => {}
+            "q" => return MenuExit::Quit,
+            "s" => return MenuExit::NextRun,
+            input => apply_purchase(slot, chosen, input),
+        }
+    }
+}
+
+/// Prints the spend menu: the balance, the relic and perk catalogs with
+/// their costs and states, and the exits.
+fn print_spend_menu(slot: &SaveSlot, chosen: Option<PerkId>) {
+    println!("\n=== THE SANCTUM ===");
+    println!("Artifact Shards: {}", slot.shards);
+    println!("\nRelics — discovered era weapons; unlocked ones join the milestone offers:");
+    for (index, relic) in meta::ALL_RELICS.into_iter().enumerate() {
+        let definition = meta::relic_definition(relic);
+        let state = if slot.unlocked_relics.contains(&relic) {
+            "unlocked".to_owned()
+        } else {
+            format!("{} shards", definition.cost)
+        };
+        println!(
+            "  [{}] {} — {} ({state})",
+            index + 1,
+            definition.name,
+            definition.blurb
+        );
+    }
+    println!("\nPerks — a chosen perk rides the next run's innates from wave one:");
+    for (index, perk) in meta::ALL_PERKS.into_iter().enumerate() {
+        let definition = meta::perk_definition(perk);
+        let owned = slot.unlocked_perks.contains(&perk);
+        let state = if owned {
+            "owned".to_owned()
+        } else {
+            format!("{} shards", definition.cost)
+        };
+        let chosen_mark = if chosen == Some(perk) {
+            " · chosen"
+        } else {
+            ""
+        };
+        println!(
+            "  [{}] {} — {} ({state}){chosen_mark}",
+            index + meta::ALL_RELICS.len() + 1,
+            definition.innate.name,
+            definition.innate.blurb
+        );
+    }
+    println!("\n[s] start the next run · [q] quit · a number buys (an owned perk is chosen)");
+}
+
+/// Reads one menu line; `None` on EOF or a read failure — the menu quits.
+fn prompt_line() -> Option<String> {
+    let mut line = String::new();
+    match std::io::stdin().read_line(&mut line) {
+        Ok(0) | Err(_) => None,
+        Ok(_) => Some(line),
+    }
+}
+
+/// Acts on a menu number: 1–6 buy a relic, 7–9 buy a perk; an owned perk's
+/// number instead chooses it for the next run.
+fn apply_purchase(slot: &mut SaveSlot, chosen: &mut Option<PerkId>, input: &str) {
+    let Some(number) = input.parse::<usize>().ok() else {
+        println!("  ? not a command");
+        return;
+    };
+    let Some(index) = number.checked_sub(1) else {
+        println!("  ? not a command");
+        return;
+    };
+    if let Some(relic) = meta::ALL_RELICS.get(index) {
+        buy_relic(slot, *relic);
+        return;
+    }
+    let Some(perk) = meta::ALL_PERKS.get(index - meta::ALL_RELICS.len()) else {
+        println!("  ? not a command");
+        return;
+    };
+    if slot.unlocked_perks.contains(perk) {
+        *chosen = Some(*perk);
+        println!(
+            "  chosen perk: {} — carried into the next run",
+            meta::perk_definition(*perk).innate.name
+        );
+        return;
+    }
+    buy_perk(slot, *perk);
+}
+
+/// Buys a relic: the spend debits the balance, records the unlock, and
+/// saves; a refusal names the failed rule.
+fn buy_relic(slot: &mut SaveSlot, relic: RelicId) {
+    let definition = meta::relic_definition(relic);
+    if slot.unlocked_relics.contains(&relic) {
+        println!("  {} is already unlocked", definition.name);
+        return;
+    }
+    match meta::try_buy_relic(slot, relic) {
+        Some(next) => {
+            *slot = next;
+            save_slot(slot);
+            println!(
+                "  unlocked {} — it now joins the milestone offers",
+                definition.name
+            );
+        }
+        None => println!(
+            "  cannot unlock {} — {} shards needed",
+            definition.name, definition.cost
+        ),
+    }
+}
+
+/// Buys a perk: the spend debits the balance, records the unlock, and saves;
+/// a refusal names the failed rule.
+fn buy_perk(slot: &mut SaveSlot, perk: PerkId) {
+    let definition = meta::perk_definition(perk);
+    match meta::try_buy_perk(slot, perk) {
+        Some(next) => {
+            *slot = next;
+            save_slot(slot);
+            println!(
+                "  unlocked {} ({}) — choose it with its number to carry it",
+                definition.innate.name, definition.innate.blurb
+            );
+        }
+        None => println!(
+            "  cannot unlock {} — {} shards needed",
+            definition.innate.name, definition.cost
+        ),
+    }
+}
+
+/// Prints the end-of-run summary (design decision 11): the waves cleared as
+/// the score, the rewards taken as the ledger, and the Artifact Shards the
+/// run's depth earned — credited to the save.
+fn epilogue(run: &Run, cleared: i32, earned: i32, balance: i32) {
     println!("\n=== RUN COMPLETE ===");
     println!("Waves cleared: {cleared} — the run ends here.");
     println!("Rewards taken:");
@@ -543,6 +865,7 @@ fn epilogue(run: &Run, cleared: i32) {
         run.stats.lunar,
         run.stats.signature()
     );
+    println!("Artifact Shards earned: {earned} — balance {balance}, saved.");
 }
 
 /// Sleeps for `millis` unless running in fast mode.

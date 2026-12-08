@@ -67,8 +67,9 @@ impl fmt::Display for Slot {
 ///
 /// Every item belongs to exactly one set, and an equipped set reaching its
 /// completion threshold grants the bonus its [`crate::catalog`] definition
-/// carries. The demo catalog's six sets plus the content phase's first batch
-/// (`catalog-expansion`); later batches grow the catalog on this schema.
+/// carries. The demo catalog's six sets, the content phase's first batch
+/// (`catalog-expansion`), and the meta layer's six era relics
+/// (`meta-progression`); later batches grow the catalog on this schema.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SetId {
     /// The Blightbound poison set.
@@ -79,8 +80,25 @@ pub enum SetId {
     DeepSea,
     /// The Emberguard Aegis solar-resistance and shield set.
     EmberguardAegis,
+    /// The Era 1 Keystone single-item relic set: the keystone's power is
+    /// its own.
+    Era1Keystone,
+    /// The Era 4 Fang single-item relic set: the fang's power is its own.
+    Era4Fang,
     /// The Era 6 Relics single-item set: the Elixir's save is its own power.
     Era6Relics,
+    /// The Era 6 Remedy single-item relic set: the remedy's save is its own
+    /// power.
+    Era6Remedy,
+    /// The Era 7 Sunfire single-item relic set: the sunfire's power is its
+    /// own.
+    Era7Sunfire,
+    /// The Era 8 Tideheart single-item relic set: the tideheart's power is
+    /// its own.
+    Era8Tideheart,
+    /// The Era 9 Moonglass single-item relic set: the moonglass's power is
+    /// its own.
+    Era9Moonglass,
     /// The Massive Rift solar/lunar offense set.
     MassiveRift,
     /// The Moonveil Wards lunar-resistance set.

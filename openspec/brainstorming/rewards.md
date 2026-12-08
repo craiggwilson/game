@@ -61,8 +61,10 @@ choice). This is a working list — mark it up, add to it, strike things out.
 - 🆕 **Luck item** — improves reward offers/quality (§4); needs luck + RNG.
 - 💡 **Condition repair / maintenance** — corruption rots items permanently and
   nothing can repair them; a repair reward is an obvious category (open question).
-- 💡 **Artifact Shards** — lore: "rare, dangerous fragments that change your
-  Main Concept". Mechanics undefined (open question).
+- ✅ **Artifact Shards** — lore: "rare, dangerous fragments that change your
+  Main Concept". Mechanics defined by `meta-progression` (2026-12-08): drops by
+  run depth (first at wave 8, then every 4), spent between runs on era relics
+  and starting perks.
 
 ## 3. Set bonuses / affinities (automatic, from the loadout)
 
@@ -111,7 +113,10 @@ choice). This is a working list — mark it up, add to it, strike things out.
 2. **Offer shape** — **1-of-3, yes. Rarity tiers, yes. Choice every wave;
    milestones present better tiers; some milestones also present innate
    abilities.**
-3. **Artifact Shards** — *idk; parked* (mechanics undefined).
+3. **Artifact Shards** — ✅ mechanics defined by `meta-progression`
+    (2026-12-08, was *parked*): shards drop by how deep a run reaches (first at
+    wave 8, then every 4) and spend between runs on permanent unlocks (era
+    relics join the milestone offers; starting perks ride the innate machinery).
 4. **Corruption threat** — *idk on the exact lever*, but **purification and
    stability rewards must exist so builds that walk the line can be balanced.**
    Being built now in `corruption-purification`: the chosen lever is lower

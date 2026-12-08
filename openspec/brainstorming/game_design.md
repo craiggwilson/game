@@ -116,3 +116,18 @@ To support multiple presentation layers (Text, TUI, Visual) without performance 
   specced but not rewardable (purification), what is lore-only (Artifact
   Shards, further affinities), and what is new (crit/dodge/stun/counter/luck
   items). Open questions for review live in that file §6.
+
+### 2026-12-08: Meta-progression — the sanctum loop
+
+- **The between-run meta layer exists** (`meta-progression`, core `game::meta`):
+  deep runs discover **Artifact Shards** — one per drop wave, first at wave 8
+  then every 4, a pure function of the waves reached — and shards spend between
+  runs on two unlock lanes: **era relics** (six, each a single-item set that
+  joins the milestone offer pool at Rare weight once discovered) and **starting
+  perks** (three, riding the existing innate machinery from wave one).
+- **Death resets the character; the save slot survives** — shard balance plus
+  the permanent unlocks. The text example owns the save file (`savegame.json`);
+  the core stays serde-free plain data. The committed fresh-save arc is
+  unchanged: an empty unlock set replays the same offers.
+- **Characters are deferred**: the sanctum is where they will live later; this
+  change lays the shard economy and the two unlock lanes they will spend from.

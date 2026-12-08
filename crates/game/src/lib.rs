@@ -11,6 +11,7 @@ pub mod combat;
 pub mod components;
 pub mod itemization;
 pub mod items;
+pub mod meta;
 pub mod plugins;
 pub mod reward;
 pub mod rules;

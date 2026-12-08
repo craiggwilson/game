@@ -30,12 +30,18 @@ use crate::items;
 /// Every set in the catalog, in a stable order. The fold iterates this
 /// list; [`definition`] is the compile-time anchor — a new [`SetId`] variant
 /// without a definition here cannot compile.
-const ALL_SETS: [SetId; 12] = [
+const ALL_SETS: [SetId; 18] = [
     SetId::Blightbound,
     SetId::CinderfallPact,
     SetId::DeepSea,
     SetId::EmberguardAegis,
+    SetId::Era1Keystone,
+    SetId::Era4Fang,
     SetId::Era6Relics,
+    SetId::Era6Remedy,
+    SetId::Era7Sunfire,
+    SetId::Era8Tideheart,
+    SetId::Era9Moonglass,
     SetId::MassiveRift,
     SetId::MoonveilWards,
     SetId::Petrificant,
@@ -98,7 +104,8 @@ pub struct SetDefinition {
 }
 
 /// The catalog's set definitions: nine themed sets at threshold 2, and the
-/// three single-item sets that carry no bonus.
+/// single-item sets that carry no bonus — the three powerhouses plus the
+/// six era relics (`meta-progression`).
 #[must_use]
 pub const fn definition(set: SetId) -> SetDefinition {
     match set {
@@ -148,10 +155,18 @@ pub const fn definition(set: SetId) -> SetDefinition {
             },
         ),
         // Single-item sets: the item's own power is the set, so nothing
-        // fires — not even with two members equipped.
+        // fires — not even with two members equipped. The six era relics
+        // (`meta-progression`) follow the Singularity/Riftheart pattern:
+        // each relic's effects are its set.
         SetId::Singularity => single_item("Singularity"),
         SetId::Era6Relics => single_item("Era 6 Relics"),
         SetId::Riftheart => single_item("Riftheart"),
+        SetId::Era1Keystone => single_item("Era 1 Keystone"),
+        SetId::Era4Fang => single_item("Era 4 Fang"),
+        SetId::Era6Remedy => single_item("Era 6 Remedy"),
+        SetId::Era7Sunfire => single_item("Era 7 Sunfire"),
+        SetId::Era8Tideheart => single_item("Era 8 Tideheart"),
+        SetId::Era9Moonglass => single_item("Era 9 Moonglass"),
     }
 }
 
@@ -383,10 +398,10 @@ mod tests {
 
     #[test]
     fn every_set_has_a_definition() {
-        // The fold's list covers the whole catalog: twelve sets, each
+        // The fold's list covers the whole catalog: eighteen sets, each
         // resolving to a definition. (A new SetId variant without a
         // definition arm in `definition` cannot compile.)
-        assert_eq!(ALL_SETS.len(), 12);
+        assert_eq!(ALL_SETS.len(), 18);
         for set in ALL_SETS {
             let definition = definition(set);
             assert_ne!(definition.name, "");

@@ -239,6 +239,16 @@ pub const INNATE_POTENCY_PERMILLES: i32 = 100;
 /// Stability an innate ability may grant.
 pub const INNATE_STABILITY: i32 = 8;
 
+// The meta layer (`meta-progression`). Deep runs discover Artifact Shards:
+// the first drop sits where a typical arc ends, so one run bootstraps the
+// meta, and the interval keeps later shards earned, not granted.
+
+/// The wave an Artifact Shard first drops at.
+pub const SHARD_FIRST_DROP: i32 = 8;
+
+/// Waves between Artifact Shard drops after the first (8, 12, 16, ...).
+pub const SHARD_EVERY: i32 = 4;
+
 // Wave generation curve. Every number `wave::generate_wave` derives from the
 // wave index lives here, so the difficulty curve is a single-block edit.
 

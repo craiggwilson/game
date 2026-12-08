@@ -4,15 +4,17 @@
 //! A victory presents [`balance::REWARD_OFFER_COUNT`] distinct options —
 //! pick 1-of-3 every wave. The offers come from the tiny seeded PRNG below,
 //! the core's first randomness, confined to reward offers: [`offer_rewards`]
-//! is a pure function of the run seed and the wave index, so the same seed
-//! and wave always replay the same offers. Wave generation
-//! ([`crate::wave`]) stays RNG-free.
+//! is a pure function of the run seed, the wave index, and the unlocked
+//! relic set ([`crate::meta`], `meta-progression`), so the same triple always
+//! replay the same offers. Wave generation ([`crate::wave`]) stays RNG-free.
 //!
 //! The pool is the forty-two catalog items — the demo catalog's eighteen
 //! plus the content phase's first batch of twenty-four (`catalog-expansion`,
 //! design decision 8) — mapped to rarity tiers: Common and Uncommon at
 //! ordinary waves, Rare joining at milestones — plus innate abilities,
-//! permanent grants presented at every other milestone. Several catalog items
+//! permanent grants presented at every other milestone. Discovered era
+//! relics (`meta-progression`) join the milestone pool at Rare weight once
+//! unlocked; locked relics are never offered. Several catalog items
 //! are slotless: they carry in the backpack and fold their effects as an aura
 //! (see [`crate::components::Backpack`]). An innate ability is not an item: it
 //! occupies no weight, has no condition, and never degrades; it folds into
@@ -23,6 +25,7 @@ use crate::balance;
 use crate::battle::{Attack, DamageType, PoisonStatus};
 use crate::components::{Item, ItemArchetype, SetId, Slot};
 use crate::items::{EffectKind, ItemEffect, ShieldKind};
+use crate::meta::{self, RelicId};
 
 /// The splitmix64 golden-ratio constant: advances the PRNG state and seeds
 /// the per-wave offer seed.
@@ -151,20 +154,27 @@ pub const fn is_milestone(wave_index: i32) -> bool {
 
 /// Generates the reward choices presented after a victory at `wave_index`.
 ///
-/// Pure and deterministic: the same run seed and wave always produce the
-/// same options, and every offer holds exactly [`balance::REWARD_OFFER_COUNT`]
-/// distinct options. Ordinary waves draw from the Common and Uncommon tiers;
-/// milestone waves draw the fuller pool including Rare; every other milestone
-/// (waves 10, 20, ...) also presents an innate ability. Offers may repeat
-/// items the player already carries — distinctness is only within an offer.
+/// Pure and deterministic: the same run seed, wave, and unlocked-relic set
+/// always produce the same options (design decision 10, `meta-progression`),
+/// and every offer holds exactly [`balance::REWARD_OFFER_COUNT`] distinct
+/// options. Ordinary waves draw from the Common and Uncommon tiers; milestone
+/// waves draw the fuller pool including Rare; every other milestone (waves
+/// 10, 20, ...) also presents an innate ability. Unlocked relics join the
+/// milestone pool at Rare weight; locked relics are never offered; the base
+/// pool is unaffected by unlocks. Offers may repeat items the player already
+/// carries — distinctness is only within an offer.
 #[must_use]
-pub fn offer_rewards(run_seed: u64, wave_index: i32) -> Vec<RewardChoice> {
+pub fn offer_rewards(
+    run_seed: u64,
+    wave_index: i32,
+    unlocked_relics: &[RelicId],
+) -> Vec<RewardChoice> {
     let mut rng = Rng::new(offer_seed(run_seed, wave_index));
     let mut choices = Vec::new();
     if offers_innate(wave_index) {
         choices.push(innate_choice(&mut rng));
     }
-    let pool = offer_pool(is_milestone(wave_index));
+    let pool = offer_pool(is_milestone(wave_index), unlocked_relics);
     for choice in draw_items(&mut rng, &pool, balance::REWARD_OFFER_COUNT - choices.len()) {
         choices.push(choice);
     }
@@ -210,8 +220,11 @@ fn innate_choice(rng: &mut Rng) -> RewardChoice {
 /// The offer pool for a wave: the Common and Uncommon tiers always, with the
 /// Rare tier joining at milestones. Forty-two catalog items in all (design
 /// decision 8, `catalog-expansion`): offers stay purely random, so the pool
-/// growth shifts the draw composition.
-fn offer_pool(milestone: bool) -> Vec<PoolEntry> {
+/// growth shifts the draw composition. Unlocked era relics join the
+/// milestone pool at Rare weight (design decision 10, `meta-progression`),
+/// iterated in canonical order so the draw is a pure function of the
+/// unlocked set, not its order.
+fn offer_pool(milestone: bool, unlocked_relics: &[RelicId]) -> Vec<PoolEntry> {
     let mut entries = vec![
         entry(iron_sword(), balance::OFFER_WEIGHT_COMMON),
         entry(arcane_focus(), balance::OFFER_WEIGHT_COMMON),
@@ -257,6 +270,11 @@ fn offer_pool(milestone: bool) -> Vec<PoolEntry> {
     if milestone {
         entries.push(entry(chaos_orb(), balance::OFFER_WEIGHT_RARE));
         entries.push(entry(riftheart(), balance::OFFER_WEIGHT_RARE));
+        for relic in meta::ALL_RELICS {
+            if unlocked_relics.contains(&relic) {
+                entries.push(entry(relic_choice(relic), balance::OFFER_WEIGHT_RARE));
+            }
+        }
     }
     entries
 }
@@ -1102,10 +1120,22 @@ fn riftheart() -> RewardChoice {
     )
 }
 
+/// An unlocked era relic as a milestone offer: discovered at Rare tier, its
+/// definition lives in [`crate::meta`] (name, blurb, item, shard cost).
+fn relic_choice(relic: RelicId) -> RewardChoice {
+    let definition = meta::relic_definition(relic);
+    item_choice(
+        definition.name,
+        definition.blurb,
+        Rarity::Rare,
+        definition.item,
+    )
+}
+
 /// The awakened potency: the first catalog innate ability, and the fallback
 /// when the draw cannot resolve (an empty catalog would make that possible
 /// but never does).
-const DAWNMARK: InnateAbility = InnateAbility {
+pub(crate) const DAWNMARK: InnateAbility = InnateAbility {
     blurb: "+10% attack potency",
     name: "Dawnmark",
     potency_permilles: balance::INNATE_POTENCY_PERMILLES,
@@ -1113,7 +1143,7 @@ const DAWNMARK: InnateAbility = InnateAbility {
 };
 
 /// The awakened anchor: innate stability against the corruption line.
-const STILLHEART: InnateAbility = InnateAbility {
+pub(crate) const STILLHEART: InnateAbility = InnateAbility {
     blurb: "+8 stability",
     name: "Stillheart",
     potency_permilles: 0,
@@ -1121,7 +1151,7 @@ const STILLHEART: InnateAbility = InnateAbility {
 };
 
 /// The awakened balance: half of each grant, the hybrid of the other two.
-const EMBERSTONE: InnateAbility = InnateAbility {
+pub(crate) const EMBERSTONE: InnateAbility = InnateAbility {
     blurb: "+5% attack potency, +4 stability",
     name: "Emberstone",
     potency_permilles: balance::INNATE_POTENCY_PERMILLES / 2,
@@ -1152,13 +1182,14 @@ const fn entry(choice: RewardChoice, weight: i32) -> PoolEntry {
 }
 
 /// Builds an item effect with no trigger gate (fires every round).
-const fn effect(kind: EffectKind) -> ItemEffect {
+pub(crate) const fn effect(kind: EffectKind) -> ItemEffect {
     ItemEffect { kind, when: None }
 }
 
 /// Builds an item from its archetype, effects, energy modifier, slot
-/// (`None` for a slotless carry item), and set membership.
-const fn forged(
+/// (`None` for a slotless carry item), and set membership. Crate-visible:
+/// [`crate::meta`] forges the era relics on this same pattern.
+pub(crate) const fn forged(
     archetype: ItemArchetype,
     effects: Vec<ItemEffect>,
     energy: i32,
@@ -1228,8 +1259,8 @@ mod tests {
 
     #[test]
     fn the_same_seed_and_wave_always_yield_the_same_offers() {
-        let first = offer_rewards(0x2026_1207, 4);
-        let second = offer_rewards(0x2026_1207, 4);
+        let first = offer_rewards(0x2026_1207, 4, &[]);
+        let second = offer_rewards(0x2026_1207, 4, &[]);
         assert_eq!(names(&first), names(&second));
         assert_eq!(first, second);
     }
@@ -1237,13 +1268,13 @@ mod tests {
     #[test]
     fn offers_vary_across_waves_and_seeds() {
         // The same seed at different waves draws different offers.
-        let wave_two = offer_rewards(0x2026_1207, 2);
-        let wave_five = offer_rewards(0x2026_1207, 5);
+        let wave_two = offer_rewards(0x2026_1207, 2, &[]);
+        let wave_five = offer_rewards(0x2026_1207, 5, &[]);
         assert_ne!(names(&wave_two), names(&wave_five));
         // Different seeds at the same wave draw different offers (the odds
         // of a collision across a 100-seed sweep are negligible).
-        let differing =
-            (0..100u64).any(|seed| offer_rewards(seed, 3) != offer_rewards(0x2026_1207, 3));
+        let differing = (0..100u64)
+            .any(|seed| offer_rewards(seed, 3, &[]) != offer_rewards(0x2026_1207, 3, &[]));
         assert!(differing);
     }
 
@@ -1251,7 +1282,7 @@ mod tests {
     fn an_offer_holds_exactly_three_distinct_options() {
         for seed in 0..40u64 {
             for wave in 1..=12 {
-                let offers = offer_rewards(seed, wave);
+                let offers = offer_rewards(seed, wave, &[]);
                 assert_eq!(offers.len(), 3);
                 let distinct = names(&offers);
                 let mut unique = distinct.clone();
@@ -1266,7 +1297,7 @@ mod tests {
     fn ordinary_waves_never_offer_the_rare_tier() {
         for seed in 0..40u64 {
             for wave in [1, 2, 3, 4, 6, 7, 8, 9, 11] {
-                let offers = offer_rewards(seed, wave);
+                let offers = offer_rewards(seed, wave, &[]);
                 assert!(
                     offers
                         .iter()
@@ -1283,7 +1314,7 @@ mod tests {
         // milestones across the seed sweep.
         let mut rare_seen = false;
         for seed in 0..200u64 {
-            let offers = offer_rewards(seed, 5);
+            let offers = offer_rewards(seed, 5, &[]);
             if offers
                 .iter()
                 .any(|offer| tier_of(offer) == Some(Rarity::Rare))
@@ -1301,14 +1332,14 @@ mod tests {
         // and the ordinary waves never do.
         for seed in 0..40u64 {
             for wave in [10, 20] {
-                let offers = offer_rewards(seed, wave);
+                let offers = offer_rewards(seed, wave, &[]);
                 assert!(
                     offers.iter().any(is_innate),
                     "wave {wave} seed {seed} offered no innate ability"
                 );
             }
             for wave in [5, 1, 2, 3, 4] {
-                let offers = offer_rewards(seed, wave);
+                let offers = offer_rewards(seed, wave, &[]);
                 assert!(
                     offers.iter().all(|offer| !is_innate(offer)),
                     "wave {wave} seed {seed} offered an innate outside its cadence"
@@ -1354,7 +1385,7 @@ mod tests {
         let mut seen_deep_sea_charm = false;
         for seed in 0..200u64 {
             for wave in 1..=9 {
-                for offer in offer_rewards(seed, wave) {
+                for offer in offer_rewards(seed, wave, &[]) {
                     let RewardKind::Item(item) = &offer.reward else {
                         continue;
                     };
@@ -1378,7 +1409,7 @@ mod tests {
 
     /// The pool's item with the given name, if any.
     fn pool_item(name: &str) -> Option<Item> {
-        offer_pool(true)
+        offer_pool(true, &[])
             .into_iter()
             .find(|entry| entry.choice.name == name)
             .and_then(|entry| match entry.choice.reward {
@@ -1431,8 +1462,8 @@ mod tests {
         // Design decision 8, `catalog-expansion`: forty items at ordinary
         // waves, the two Rare-tier powerhouses joining at milestones. Every
         // catalog item appears exactly once.
-        assert_eq!(offer_pool(false).len(), 40);
-        let full = offer_pool(true);
+        assert_eq!(offer_pool(false, &[]).len(), 40);
+        let full = offer_pool(true, &[]);
         assert_eq!(full.len(), 42);
         let names: Vec<&str> = full.iter().map(|entry| entry.choice.name).collect();
         for name in [
@@ -1491,7 +1522,7 @@ mod tests {
         // Guard, three Blightbound, the two demo single-item sets, and the
         // first batch's five each for Cinderfall/Moonveil/Stillwater, four
         // each for Venomsoak/Emberguard, and one Riftheart.
-        let full = offer_pool(true);
+        let full = offer_pool(true, &[]);
         let members = |set: SetId| {
             full.iter()
                 .filter(|entry| {
@@ -1571,5 +1602,101 @@ mod tests {
             &candidate,
             capacity_stability
         ));
+    }
+
+    /// The display names of every relic, in canonical order.
+    fn relic_names() -> Vec<&'static str> {
+        meta::ALL_RELICS
+            .iter()
+            .map(|relic| meta::relic_definition(*relic).name)
+            .collect()
+    }
+
+    #[test]
+    fn locked_relics_are_never_offered() {
+        // With an empty unlock set — a fresh save's first run — no wave ever
+        // presents a relic, at any tier (design decision 10).
+        let relics = relic_names();
+        for seed in 0..100u64 {
+            for wave in 1..=20 {
+                for offer in offer_rewards(seed, wave, &[]) {
+                    assert!(
+                        !relics.contains(&offer.name),
+                        "wave {wave} seed {seed} offered locked relic {}",
+                        offer.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unlocked_relics_join_milestone_offers_at_the_rare_tier() {
+        // Across the seed sweep at milestone waves, every unlocked relic
+        // shows up — presented at Rare, the tier the discoveries ride.
+        let all = &meta::ALL_RELICS;
+        let mut seen: Vec<&'static str> = Vec::new();
+        for seed in 0..300u64 {
+            for wave in [5, 10, 15, 20] {
+                for offer in offer_rewards(seed, wave, all) {
+                    if relic_names().contains(&offer.name) {
+                        assert_eq!(
+                            offer.rarity,
+                            Some(Rarity::Rare),
+                            "{} offered outside Rare",
+                            offer.name
+                        );
+                        seen.push(offer.name);
+                    }
+                }
+            }
+        }
+        for name in relic_names() {
+            assert!(seen.contains(&name), "{name} never offered once unlocked");
+        }
+    }
+
+    #[test]
+    fn unlocked_relics_never_appear_outside_milestones() {
+        // Relics join the *milestone* pool: ordinary waves never present
+        // them, even fully unlocked.
+        let all = &meta::ALL_RELICS;
+        let relics = relic_names();
+        for seed in 0..100u64 {
+            for wave in [1, 2, 3, 4, 6, 7, 8, 9, 11] {
+                for offer in offer_rewards(seed, wave, all) {
+                    assert!(
+                        !relics.contains(&offer.name),
+                        "wave {wave} seed {seed} offered relic {} outside a milestone",
+                        offer.name
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_same_seed_wave_and_unlocks_always_yield_the_same_offers() {
+        // The determinism guarantee survives unlocks: the same triple
+        // replays the same offers (design decision 10), and a different
+        // unlock set can change them.
+        let all = &meta::ALL_RELICS;
+        for wave in [5, 10] {
+            let first = offer_rewards(0x2026_1207, wave, all);
+            let second = offer_rewards(0x2026_1207, wave, all);
+            assert_eq!(first, second);
+        }
+        let differing =
+            (0..100u64).any(|seed| offer_rewards(seed, 5, &[]) != offer_rewards(seed, 5, all));
+        assert!(differing, "unlocks never changed the pool");
+    }
+
+    #[test]
+    fn an_empty_unlock_set_leaves_the_base_pool_untouched() {
+        // The committed arc's invariant: with no unlocks, the pool is
+        // exactly the base forty-two at milestones, forty ordinary.
+        assert_eq!(offer_pool(false, &[]).len(), 40);
+        assert_eq!(offer_pool(true, &[]).len(), 42);
+        assert_eq!(offer_pool(true, &meta::ALL_RELICS).len(), 48);
     }
 }

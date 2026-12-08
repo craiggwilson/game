@@ -258,9 +258,11 @@ pub fn loadout_summary(run: &Run) -> String {
 }
 
 /// The reward choices presented after a victory at `wave_index`: the seeded
-/// 1-of-3 offer from the core.
+/// 1-of-3 offer from the core. The prototype ships with an empty unlock set
+/// this change — meta-progression integration (save slot, spend) is a later
+/// change (design decision 11, `meta-progression`).
 pub fn offers_for(wave_index: i32) -> Vec<RewardChoice> {
-    reward::offer_rewards(RUN_SEED, wave_index)
+    reward::offer_rewards(RUN_SEED, wave_index, &[])
 }
 
 /// Builds the player's battle state from the carried-over run.

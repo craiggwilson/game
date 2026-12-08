@@ -13,8 +13,15 @@
 ## Inventory & Itemization
 - **Loot Acquisition**: Central to the game loop.
 - **Inventory Management**:
-    - **Equippable Slots**: Specific number of items that can be equipped (Armor, Weapons, Jewelry, etc.).
+    - **Equippable Slots**: Body-part slots — helmet, body, boots, right
+      hand, left hand, 2 rings, 1 necklace (Craig, 2026-12-07). Each slot
+      holds one item except rings (two). Implemented by `equippable-slots`.
     - **Weight Limits**: Physical constraints on how much loot a player can carry.
+    - **Backpack**: Carries a number of things — an expandable magic backpack
+      could carry more (Craig, 2026-12-07). Holds spare equipment, and items
+      never equipped in a slot but carried for their benefit: potions, or
+      magical items that imbue a passive aura just by being in the pack. Next
+      change after slots (`backpack`).
     - **Set Bonuses**: Synergy between multiple items of the same set.
 - **Item Diversity**:
     - **Types**: Physical vs. Magic items.
@@ -43,7 +50,7 @@
 - [ ] Simple enemy spawning and wave progression. (EnemyEntry formations exist; the gameplay POC runs scripted stages — no encounter generation yet)
 
 ### Phase 3: Inventory & Itemization
-- [ ] Inventory system (slots, weight limits). (weight limits + affinity shipped; equippable slots not implemented)
+- [ ] Inventory system (slots, weight limits). (weight limits + affinity shipped; body-part slots in `equippable-slots`, backpack next)
 - [x] Item data model (physical/magic, attributes, synergies). (archetype, effects, potency, affinity)
 - [ ] Loot acquisition and reward selection. (gameplay POC has scripted drops; real selection is future work)
 

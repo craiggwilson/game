@@ -123,3 +123,16 @@ choice). This is a working list — mark it up, add to it, strike things out.
 6. **RNG scope order** — **Combat RNG (crit/dodge/stun/counter/luck) is
    deferred for now; reward RNG only.** Purification first, reward choice
    afterwards.
+## 7. Item-scale direction — answered 2026-12-07 (kept for the record)
+
+Craig's request: scale the catalog from 7 items to hundreds-to-thousands,
+organized into sets — every item belongs to a set, some sets are single-item
+super-rare powerhouses, items are each somewhat unique (overlap acceptable),
+sets target varying playstyles/builds with unique bonuses.
+
+1. **Definition format** — **Rust definitions**: sets, affixes, and items as
+   typed Rust consts expanded by code (balance.rs style). No data-file
+   loader; the core stays pure. Content edits recompile.
+2. **Offer bias** — **Purely random**: offers stay a pure function of the run
+   seed and wave, so the reward-choice determinism guarantee is untouched.
+   Set-targeted offers can join later once sets exist.

@@ -21,8 +21,8 @@ or an innate ability.
 
 #### Scenario: A chosen item is equipped or left behind by capacity
 - **WHEN** the chosen reward is an item
-- **THEN** it is applied through the weight-capacity check, and an
-  over-capacity pick is left behind
+- **THEN** it is applied through the equip check (weight capacity and
+  body-slot limits), and a pick that fails the check is left behind
 
 ### Requirement: Reward offers are generated deterministically from a seed
 The system SHALL generate reward offers from the run seed and the wave index

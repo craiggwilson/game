@@ -1,22 +1,31 @@
 ## Why
 
 The roadmap's inventory system — "slots, weight limits" — shipped its weight
-half only. Craig defined the slot model on 2026-12-07: **body-part slots —
-helmet, body, boots, right hand, left hand, two rings, one necklace** — plus
-a **backpack** for carried items (a follow-up change, his vision recorded in
-`brainstorming/game_design.md`). This replaces the per-archetype limits
-(physical 3 / magic 3 / artifact 1) an earlier grounding of this change had
-proposed before Craig's list arrived. Slots are what turn a loadout from "ten
-light items" into a build, and the item-set architecture sits on top of this
-model: slot is the item's second identity axis beside archetype.
+half only. Craig defined the slot model on 2026-12-07 — helmet, body, boots, right hand,
+left hand, two rings, one necklace — and revised it the same day: **hand items
+are interchangeable, left or right doesn't matter; everything else is
+slot-specific**. So right/left hands merge into one `Hand` slot type holding
+two items, the same pattern as rings: six slot types, eight equipped
+positions, plus a **backpack** for carried items (a follow-up change, his
+vision recorded in `brainstorming/game_design.md`). This replaces the
+per-archetype limits (physical 3 / magic 3 / artifact 1) an earlier grounding
+of this change had proposed before Craig's list arrived. Slots are what turn
+a loadout from "ten light items" into a build, and the item-set architecture
+sits on top of this model: slot is the item's second identity axis beside
+archetype.
 
 ## What Changes
 
-- **A `Slot` enum in the core**: Helmet, Body, Boots, RightHand, LeftHand,
-  Ring, Necklace. Every item carries exactly one slot (carried, slotless
-  items arrive with the backpack change).
-- **Per-slot capacities as balance constants**: Ring holds two items, every
-  other slot holds one — nine equipped slots in total.
+- **A `Slot` enum in the core**: Helmet, Body, Boots, Hand, Ring, Necklace —
+  six slot types, eight positions. Hand items are interchangeable: Hand and
+  Ring hold two items each, every other slot holds one. Every item carries
+  exactly one slot (carried, slotless items arrive with the backpack
+  change).
+- **Per-slot capacities as balance constants**: Hand 2, Ring 2, every other
+  slot 1.
+- **Two-handed items**: an item can be marked two-handed; a two-handed hand
+  item occupies both hand slots, so it's an either/or choice — one big
+  two-handed item, or two one-handed items (Craig, 2026-12-07).
 - **`equip_rejection` becomes the single source of truth** for equip
   eligibility — `SlotFull(slot)` vs `Overweight`; `can_equip` wraps it. The
   weight-capacity rule is unchanged and still applies alongside slots.

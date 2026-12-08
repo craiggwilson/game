@@ -13,9 +13,11 @@
 ## Inventory & Itemization
 - **Loot Acquisition**: Central to the game loop.
 - **Inventory Management**:
-    - **Equippable Slots**: Body-part slots — helmet, body, boots, right
-      hand, left hand, 2 rings, 1 necklace (Craig, 2026-12-07). Each slot
-      holds one item except rings (two). Implemented by `equippable-slots`.
+    - **Equippable Slots**: Body-part slots — helmet, body, boots, hand
+      (interchangeable — "left or right doesn't matter", holds two), ring ×2,
+      necklace (Craig, 2026-12-07, revised the same day). Two-handed items
+      occupy both hand slots — one big weapon or two one-handed, the user's
+      choice. Implemented by `equippable-slots`.
     - **Weight Limits**: Physical constraints on how much loot a player can carry.
     - **Backpack**: Carries a number of things — an expandable magic backpack
       could carry more (Craig, 2026-12-07). Holds spare equipment, and items
@@ -50,7 +52,7 @@
 - [ ] Simple enemy spawning and wave progression. (EnemyEntry formations exist; the gameplay POC runs scripted stages — no encounter generation yet)
 
 ### Phase 3: Inventory & Itemization
-- [ ] Inventory system (slots, weight limits). (weight limits + affinity shipped; body-part slots in `equippable-slots`, backpack next)
+- [x] Inventory system (slots, weight limits). (weight limits + affinity + body-part slots shipped; backpack next)
 - [x] Item data model (physical/magic, attributes, synergies). (archetype, effects, potency, affinity)
 - [ ] Loot acquisition and reward selection. (gameplay POC has scripted drops; real selection is future work)
 

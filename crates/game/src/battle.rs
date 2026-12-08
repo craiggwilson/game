@@ -840,7 +840,7 @@ fn lose_health(target: &mut BattleCombatant, amount: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::ItemArchetype;
+    use crate::components::{ItemArchetype, Slot};
 
     fn poison() -> PoisonStatus {
         PoisonStatus {
@@ -1532,6 +1532,8 @@ mod tests {
             condition: 100,
             effects: vec![ItemEffect { kind, when: None }],
             energy_modifier: 0,
+            slot: Slot::Body,
+            two_handed: false,
         }
     }
 
@@ -1569,6 +1571,8 @@ mod tests {
                 }),
             }],
             energy_modifier: 0,
+            slot: Slot::Body,
+            two_handed: false,
         }
     }
 
@@ -1703,8 +1707,8 @@ mod tests {
         // scales a 10-potency strike to 14 (from 13 bare).
         let mut matched = Battle::new(
             carrying(vec![
-                Item::new(0, ItemArchetype::Physical),
-                Item::new(0, ItemArchetype::Magic),
+                Item::new(0, ItemArchetype::Physical, Slot::Body),
+                Item::new(0, ItemArchetype::Magic, Slot::Body),
             ]),
             vec![dummy()],
         );
@@ -1720,8 +1724,8 @@ mod tests {
         // bare player's 13 — the +1 is entirely the affinity.
         let mut unmatched = Battle::new(
             carrying(vec![
-                Item::new(0, ItemArchetype::Physical),
-                Item::new(0, ItemArchetype::Physical),
+                Item::new(0, ItemArchetype::Physical, Slot::Body),
+                Item::new(0, ItemArchetype::Physical, Slot::Body),
             ]),
             vec![dummy()],
         );
@@ -1918,6 +1922,8 @@ mod tests {
                         condition: 100,
                         effects: Vec::new(),
                         energy_modifier: 0,
+                        slot: Slot::Body,
+                        two_handed: false,
                     }],
                     ..player(60, 10, 5, 45)
                 },

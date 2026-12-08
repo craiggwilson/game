@@ -3,11 +3,12 @@
 Equip eligibility is one pure fold today: `can_equip(items, candidate,
 base_stability)` sums the candidate's archetype weight against
 `balance::weight_capacity`. The roadmap's "inventory system (slots, weight
-limits)" shipped weight only. Craig defined the slot model on 2026-12-07:
-**helmet, body, boots, right hand, left hand, two rings, one necklace** —
-nine equipped slots — plus a backpack for carried items that ships as its own
-change. An earlier grounding of this change proposed per-archetype limits
-(3/3/1); Craig's list supersedes it.
+limits)" shipped weight only. Craig defined the slot model on 2026-12-07 and
+revised it the same day: **helmet, body, boots, hand (interchangeable —
+"left or right doesn't matter"), ring ×2, necklace** — eight equipped
+positions across six slot types — plus a backpack for carried items that
+ships as its own change. An earlier grounding of this change proposed
+per-archetype limits (3/3/1); Craig's list supersedes it.
 
 Archetype and slot are orthogonal axes: the archetype (physical/magic/
 artifact) is the item's stat identity, the slot is where it is worn. That
@@ -25,21 +26,26 @@ weighs 3, magic 1, artifact 2.
 
 Judgment calls made while working unsupervised, with how to reverse each.
 
-1. **Body-part slots replace per-archetype caps.** `Slot { Helmet, Body,
-   Boots, RightHand, LeftHand, Ring, Necklace }`; capacities from balance
-   constants (Ring 2, others 1). Why: Craig's explicit design; archetypes
-   remain the stat axis, so nothing is lost. Reversal: the enum and the
-   capacity constants are the whole surface — a different slot list is a
-   content edit plus whatever items move.
+1. **Body-part slots replace per-archetype caps; hand items are
+   interchangeable.** `Slot { Helmet, Body, Boots, Hand, Ring, Necklace }` —
+   six slot types, eight positions. Capacities from balance constants: Hand
+   2, Ring 2, every other slot 1. Craig's same-day revision: **"Hand items
+   should be interchangeable... Left or right, doesn't matter. Items are just
+   hand items. Everything else is specific."** So right/left hands merge into
+   one `Hand` type holding two — the same pattern as rings, and no
+   left/right bookkeeping anywhere. Why: Craig's explicit design; archetypes
+   remain the stat axis, so nothing is lost. Reversal: split Hand back into
+   left/right if a future mechanic ever cares which hand holds an item
+   (nothing today does).
 2. **Provisional roster mappings.** The seven POC items get slots so the
    model is exercisable today:
 
    | Item | Slot | Why |
    |---|---|---|
-   | Iron Sword | RightHand | a blade |
-   | Chaos Orb | RightHand | an orb weapon — competes with the sword, which is the point of slots |
-   | Arcane Focus | LeftHand | an off-hand focus |
-   | Venom Vial | LeftHand | a held vial |
+   | Iron Sword | Hand (two-handed) | the classic big sword — occupies both hand positions, so picking it trades the second hand slot (and with it Balanced Alignment) for its +15% potency |
+   | Chaos Orb | Hand | an orb weapon — one hand; competes with the sword's hand positions, which is the point of slots |
+   | Arcane Focus | Hand | a hand focus |
+   | Venom Vial | Hand | a held vial |
    | Wardstone | Necklace | a ward amulet |
    | Lodestone | Body | a lodestone-coreed harness |
    | Era 6 Elixir | Ring | the "ring of purification" trope; Ring's capacity 2 keeps the corruption arc's save item equippable |
@@ -70,6 +76,18 @@ Judgment calls made while working unsupervised, with how to reverse each.
    backpack items — and Craig's ordering was slots first, then momentum.
    Splitting keeps this change shippable and verifiable on its own.
    Reversal: fold it in if Craig wants both at once.
+7. **Two-handed items consume both hand positions.** Craig asked for
+   two-handed support the same day — "just another choice for a user to
+   make": `Item` gains `two_handed: bool`; a two-handed hand item occupies
+   both hand slots, so it is equippable only while both hand positions are
+   free, and no other hand item fits while it is equipped. Hand occupancy
+   counts positions — a two-handed item counts 2 toward hand capacity. Why
+   this shape: nothing unequips today, so a two-handed item cannot displace
+   a filled hand slot — "both free or nothing" is the honest minimum, and it
+   makes the hand choice real: one big two-handed item, or two one-handed
+   items. Roster: the Iron Sword is two-handed (provisional, like the rest
+   of decision 2's table). Reversal: displacement semantics (stash the
+   displaced item) arrive naturally with the backpack change.
 
 ## Risks
 

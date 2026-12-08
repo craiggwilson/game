@@ -14,13 +14,14 @@
 //! - [`total_pressure`] adds to the character's instability the same way
 //!   excess energy does.
 //! - [`total_weight`] is checked against [`balance::weight_capacity`] by
-//!   [`can_equip`], the weight half of the weight/pressure trade-off.
+//!   [`equip_rejection`], alongside each slot's [`balance::slot_capacity`]
+//!   cap; [`can_equip`] wraps that fold.
 //!
 //! [`affinity_bonus`] is the set-bonus hook: an equipped set matching a
 //! defined affinity grants a bonus; an unmatched set grants nothing.
 
 use crate::balance;
-use crate::components::{Item, ItemArchetype};
+use crate::components::{Item, ItemArchetype, Slot};
 use crate::items::EffectKind;
 use crate::reward::{self, InnateAbility};
 
@@ -31,6 +32,16 @@ pub struct AffinityBonus {
     pub name: &'static str,
     /// Attack potency the affinity grants, in per-mille.
     pub potency_permilles: i32,
+}
+
+/// Why an item cannot be equipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EquipRejection {
+    /// The candidate's slot already holds its maximum.
+    SlotFull(Slot),
+    /// Equipping the candidate would push the loadout past its weight
+    /// capacity.
+    Overweight,
 }
 
 /// The net stability modifier an equipped loadout contributes.
@@ -99,12 +110,51 @@ pub fn effective_stability_with_innates(
         .max(balance::MIN_EFFECTIVE_STABILITY)
 }
 
-/// Whether `candidate` fits the loadout `items` without exceeding the weight
-/// capacity for `base_stability`.
+/// The reason `candidate` cannot join the loadout `items`, or `None` when it
+/// fits — the single source of truth for equip eligibility.
+///
+/// Two constraints, checked in order: the candidate's slot must still hold a
+/// free position at its [`balance::slot_capacity`] — occupancy counts
+/// positions via [`slot_positions`], so a two-handed candidate needs both
+/// hand positions free — and the total weight must stay within
+/// [`balance::weight_capacity`] for `base_stability`.
+#[must_use]
+pub fn equip_rejection(
+    items: &[Item],
+    candidate: &Item,
+    base_stability: i32,
+) -> Option<EquipRejection> {
+    let taken = slot_positions(items, candidate.slot);
+    let needed: usize = if candidate.two_handed { 2 } else { 1 };
+    if taken + needed > balance::slot_capacity(candidate.slot) {
+        return Some(EquipRejection::SlotFull(candidate.slot));
+    }
+    let carried = total_weight(items) + balance::archetype_weight(candidate.archetype);
+    (carried > balance::weight_capacity(base_stability)).then_some(EquipRejection::Overweight)
+}
+
+/// Whether `candidate` fits the loadout `items`: its slot has a free
+/// position and the total weight stays within the capacity for
+/// `base_stability`. Wraps [`equip_rejection`], which reports which
+/// constraint failed.
 #[must_use]
 pub fn can_equip(items: &[Item], candidate: &Item, base_stability: i32) -> bool {
-    total_weight(items) + balance::archetype_weight(candidate.archetype)
-        <= balance::weight_capacity(base_stability)
+    equip_rejection(items, candidate, base_stability).is_none()
+}
+
+/// The number of slot positions `slot` occupies in the loadout: a
+/// two-handed item counts as two.
+///
+/// Occupancy derives from the equipped items — nothing unequips today, so
+/// the count cannot drift — and frontends show it in slot-full messages
+/// like "hand slots full (2/2)".
+#[must_use]
+pub fn slot_positions(items: &[Item], slot: Slot) -> usize {
+    items
+        .iter()
+        .filter(|item| item.slot == slot)
+        .map(|item| if item.two_handed { 2 } else { 1 })
+        .sum()
 }
 
 /// The bonus the equipped set's matching affinity grants, or `None` when no
@@ -133,7 +183,17 @@ mod tests {
     use crate::items::ItemEffect;
 
     fn item(archetype: ItemArchetype) -> Item {
-        Item::new(0, archetype)
+        Item::new(0, archetype, Slot::Body)
+    }
+
+    /// An item in a specific slot, for the tests that steer occupancy.
+    fn item_in(archetype: ItemArchetype, slot: Slot) -> Item {
+        Item::new(0, archetype, slot)
+    }
+
+    /// A two-handed hand item, for the two-handed tests.
+    fn two_handed(archetype: ItemArchetype) -> Item {
+        Item::new(0, archetype, Slot::Hand).with_two_handed()
     }
 
     /// A magic item carrying one effect, so the effect's own contribution is
@@ -144,6 +204,8 @@ mod tests {
             condition: 100,
             effects: vec![ItemEffect { kind, when: None }],
             energy_modifier: 0,
+            slot: Slot::Body,
+            two_handed: false,
         }
     }
 
@@ -221,14 +283,203 @@ mod tests {
 
     #[test]
     fn an_overweight_candidate_is_rejected() {
-        // Base stability 0: capacity is the base 10.
+        // Base stability 0: capacity is the base 10. Each item holds its own
+        // slot, so the rejection is weight alone.
         let heavy = vec![
-            item(ItemArchetype::Physical),
-            item(ItemArchetype::Physical),
-            item(ItemArchetype::Physical),
+            item_in(ItemArchetype::Physical, Slot::Body),
+            item_in(ItemArchetype::Physical, Slot::Hand),
+            item_in(ItemArchetype::Physical, Slot::Necklace),
         ]; // 9 weight.
-        assert!(can_equip(&heavy, &item(ItemArchetype::Magic), 0)); // 9 + 1 = 10.
-        assert!(!can_equip(&heavy, &item(ItemArchetype::Artifact), 0)); // 9 + 2 = 11.
+        assert!(can_equip(
+            &heavy,
+            &item_in(ItemArchetype::Magic, Slot::Helmet),
+            0
+        )); // 9 + 1 = 10.
+        assert!(!can_equip(
+            &heavy,
+            &item_in(ItemArchetype::Artifact, Slot::Boots),
+            0
+        )); // 9 + 2 = 11.
+    }
+
+    #[test]
+    fn a_full_slot_rejects_with_weight_room() {
+        // Weight 2 of 10 against the candidate: the slot alone rejects.
+        let equipped = vec![item_in(ItemArchetype::Magic, Slot::Body)];
+        let candidate = item_in(ItemArchetype::Magic, Slot::Body);
+        assert_eq!(
+            equip_rejection(&equipped, &candidate, 0),
+            Some(EquipRejection::SlotFull(Slot::Body))
+        );
+        assert!(!can_equip(&equipped, &candidate, 0));
+        // A different slot is unaffected by the full one.
+        assert!(can_equip(
+            &equipped,
+            &item_in(ItemArchetype::Magic, Slot::Helmet),
+            0
+        ));
+    }
+
+    #[test]
+    fn hand_slots_hold_two_items_and_reject_the_third() {
+        let candidate = item_in(ItemArchetype::Magic, Slot::Hand);
+        // One hand item equipped: the second fits (interchangeable — any two
+        // hand items share the two positions).
+        let one = vec![item_in(ItemArchetype::Physical, Slot::Hand)];
+        assert_eq!(equip_rejection(&one, &candidate, 0), None);
+        // Two equipped: the third is rejected with weight room (2 + 1 of 10).
+        let two = vec![
+            item_in(ItemArchetype::Physical, Slot::Hand),
+            item_in(ItemArchetype::Magic, Slot::Hand),
+        ];
+        assert_eq!(
+            equip_rejection(&two, &candidate, 0),
+            Some(EquipRejection::SlotFull(Slot::Hand))
+        );
+        assert!(!can_equip(&two, &candidate, 0));
+    }
+
+    #[test]
+    fn ring_slots_hold_two_items_and_reject_the_third() {
+        let candidate = item_in(ItemArchetype::Magic, Slot::Ring);
+        let one = vec![item_in(ItemArchetype::Magic, Slot::Ring)];
+        assert_eq!(equip_rejection(&one, &candidate, 0), None);
+        let two = vec![
+            item_in(ItemArchetype::Magic, Slot::Ring),
+            item_in(ItemArchetype::Magic, Slot::Ring),
+        ];
+        assert_eq!(
+            equip_rejection(&two, &candidate, 0),
+            Some(EquipRejection::SlotFull(Slot::Ring))
+        );
+        assert!(!can_equip(&two, &candidate, 0));
+    }
+
+    #[test]
+    fn a_two_handed_item_blocks_the_other_hand() {
+        // The two-handed item occupies both hand positions, so a one-handed
+        // candidate finds nothing free — with weight room (3 + 1 of 10).
+        let equipped = vec![two_handed(ItemArchetype::Physical)];
+        let candidate = item_in(ItemArchetype::Magic, Slot::Hand);
+        assert_eq!(
+            equip_rejection(&equipped, &candidate, 0),
+            Some(EquipRejection::SlotFull(Slot::Hand))
+        );
+        assert!(!can_equip(&equipped, &candidate, 0));
+        // Other slot types are unaffected by the full hands.
+        assert!(can_equip(
+            &equipped,
+            &item_in(ItemArchetype::Magic, Slot::Ring),
+            0
+        ));
+    }
+
+    #[test]
+    fn a_two_handed_item_is_rejected_against_a_filled_hand() {
+        // One hand position taken: the two-handed candidate needs both free.
+        let equipped = vec![item_in(ItemArchetype::Magic, Slot::Hand)];
+        let candidate = two_handed(ItemArchetype::Physical);
+        assert_eq!(
+            equip_rejection(&equipped, &candidate, 0),
+            Some(EquipRejection::SlotFull(Slot::Hand))
+        );
+        assert!(!can_equip(&equipped, &candidate, 0));
+    }
+
+    #[test]
+    fn two_handed_and_dual_wield_are_alternatives() {
+        let sword = two_handed(ItemArchetype::Physical);
+        let first = item_in(ItemArchetype::Physical, Slot::Hand);
+        let second = item_in(ItemArchetype::Magic, Slot::Hand);
+        let three = item_in(ItemArchetype::Magic, Slot::Hand);
+        // Both hand positions free: either one two-handed item...
+        assert_eq!(equip_rejection(&[], &sword, 0), None);
+        // ...or two one-handed items, and no third.
+        assert_eq!(equip_rejection(&[], &first, 0), None);
+        assert_eq!(
+            equip_rejection(&[item_in(ItemArchetype::Physical, Slot::Hand)], &second, 0),
+            None
+        );
+        assert_eq!(
+            equip_rejection(
+                &[
+                    item_in(ItemArchetype::Physical, Slot::Hand),
+                    item_in(ItemArchetype::Magic, Slot::Hand),
+                ],
+                &three,
+                0
+            ),
+            Some(EquipRejection::SlotFull(Slot::Hand))
+        );
+        // ...but not a mix: a two-handed item leaves the other hand no room
+        // for a one-handed one.
+        assert_eq!(
+            equip_rejection(&[two_handed(ItemArchetype::Physical)], &first, 0),
+            Some(EquipRejection::SlotFull(Slot::Hand))
+        );
+    }
+
+    #[test]
+    fn slot_limits_are_independent_per_slot_type() {
+        // Hands and rings both full (4 weight of 10)...
+        let equipped = vec![
+            item_in(ItemArchetype::Magic, Slot::Hand),
+            item_in(ItemArchetype::Magic, Slot::Hand),
+            item_in(ItemArchetype::Magic, Slot::Ring),
+            item_in(ItemArchetype::Magic, Slot::Ring),
+        ];
+        assert_eq!(
+            equip_rejection(&equipped, &item_in(ItemArchetype::Magic, Slot::Hand), 0),
+            Some(EquipRejection::SlotFull(Slot::Hand))
+        );
+        assert_eq!(
+            equip_rejection(&equipped, &item_in(ItemArchetype::Magic, Slot::Ring), 0),
+            Some(EquipRejection::SlotFull(Slot::Ring))
+        );
+        // ...but other slot types remain equippable.
+        assert_eq!(
+            equip_rejection(&equipped, &item_in(ItemArchetype::Magic, Slot::Necklace), 0),
+            None
+        );
+        assert_eq!(
+            equip_rejection(&equipped, &item_in(ItemArchetype::Physical, Slot::Body), 0),
+            None
+        );
+    }
+
+    #[test]
+    fn can_equip_agrees_with_equip_rejection() {
+        let loads = [
+            vec![],
+            vec![item(ItemArchetype::Physical)],
+            vec![two_handed(ItemArchetype::Physical)],
+            vec![
+                item_in(ItemArchetype::Magic, Slot::Hand),
+                item_in(ItemArchetype::Magic, Slot::Hand),
+            ],
+            vec![
+                item_in(ItemArchetype::Physical, Slot::Ring),
+                item_in(ItemArchetype::Physical, Slot::Ring),
+            ],
+        ];
+        let candidates = [
+            item_in(ItemArchetype::Physical, Slot::Body),
+            item_in(ItemArchetype::Magic, Slot::Hand),
+            two_handed(ItemArchetype::Artifact),
+            item_in(ItemArchetype::Magic, Slot::Ring),
+            item_in(ItemArchetype::Artifact, Slot::Necklace),
+            item_in(ItemArchetype::Magic, Slot::Helmet),
+        ];
+        for load in &loads {
+            for candidate in &candidates {
+                for stability in [0, 60] {
+                    assert_eq!(
+                        can_equip(load, candidate, stability),
+                        equip_rejection(load, candidate, stability).is_none(),
+                    );
+                }
+            }
+        }
     }
 
     #[test]

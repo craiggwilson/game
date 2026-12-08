@@ -18,7 +18,7 @@
 
 use crate::balance;
 use crate::battle::{Attack, DamageType, PoisonStatus};
-use crate::components::{Item, ItemArchetype};
+use crate::components::{Item, ItemArchetype, Slot};
 use crate::items::{EffectKind, ItemEffect};
 
 /// The splitmix64 golden-ratio constant: advances the PRNG state and seeds
@@ -80,7 +80,7 @@ pub struct RewardChoice {
 /// What picking a [`RewardChoice`] grants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RewardKind {
-    /// An item, applied through the weight-capacity check like any drop.
+    /// An item, applied through the equip check like any drop.
     Item(Item),
     /// An innate ability, granted permanently.
     Innate(InnateAbility),
@@ -254,7 +254,8 @@ fn draw_items(rng: &mut Rng, pool: &[PoolEntry], count: usize) -> Vec<RewardChoi
     choices
 }
 
-/// The potency item that opened the scripted growth curve.
+/// The potency item that opened the scripted growth curve. Two-handed: the
+/// classic big sword, occupying both hand positions.
 fn iron_sword() -> RewardChoice {
     item_choice(
         "Iron Sword",
@@ -264,7 +265,9 @@ fn iron_sword() -> RewardChoice {
             ItemArchetype::Physical,
             vec![effect(EffectKind::Potency(150))],
             0,
-        ),
+            Slot::Hand,
+        )
+        .with_two_handed(),
     )
 }
 
@@ -282,6 +285,7 @@ fn arcane_focus() -> RewardChoice {
                 potency: 6,
             }))],
             20,
+            Slot::Hand,
         ),
     )
 }
@@ -299,6 +303,7 @@ fn venom_vial() -> RewardChoice {
                 rounds: balance::POISON_ROUNDS,
             }))],
             0,
+            Slot::Hand,
         ),
     )
 }
@@ -316,6 +321,7 @@ fn wardstone() -> RewardChoice {
                 damage_type: DamageType::Physical,
             })],
             0,
+            Slot::Necklace,
         ),
     )
 }
@@ -331,17 +337,24 @@ fn lodestone() -> RewardChoice {
             ItemArchetype::Physical,
             vec![effect(EffectKind::Stability(10))],
             0,
+            Slot::Body,
         ),
     )
 }
 
 /// The magic item that purifies corruption while equipped — the save moment.
+/// A ring: the "ring of purification" trope.
 fn era_6_elixir() -> RewardChoice {
     item_choice(
         "Era 6 Elixir",
         "purifies corruption",
         Rarity::Uncommon,
-        forged(ItemArchetype::Magic, vec![effect(EffectKind::Purify)], 0),
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::Purify)],
+            0,
+            Slot::Ring,
+        ),
     )
 }
 
@@ -355,6 +368,7 @@ fn chaos_orb() -> RewardChoice {
             ItemArchetype::Artifact,
             vec![effect(EffectKind::Potency(250))],
             30,
+            Slot::Hand,
         ),
     )
 }
@@ -413,13 +427,20 @@ const fn effect(kind: EffectKind) -> ItemEffect {
     ItemEffect { kind, when: None }
 }
 
-/// Builds an item from its archetype, effects, and energy modifier.
-const fn forged(archetype: ItemArchetype, effects: Vec<ItemEffect>, energy: i32) -> Item {
+/// Builds an item from its archetype, effects, energy modifier, and slot.
+const fn forged(
+    archetype: ItemArchetype,
+    effects: Vec<ItemEffect>,
+    energy: i32,
+    slot: Slot,
+) -> Item {
     Item {
         archetype,
         condition: 100,
         effects,
         energy_modifier: energy,
+        slot,
+        two_handed: false,
     }
 }
 
@@ -583,17 +604,25 @@ mod tests {
 
     #[test]
     fn a_chosen_item_still_faces_the_weight_check() {
-        // Picked items go through the same capacity check drops always did:
-        // the pool's items are ordinary `Item`s, so a near-full loadout
-        // rejects them and the run leaves them behind.
+        // Picked items go through the same equip check drops always did:
+        // the pool's items are ordinary `Item`s, so a loadout that cannot
+        // hold them — over capacity — leaves them behind.
         let capacity_stability = 60; // capacity 16
-        let candidate = Item::new(0, ItemArchetype::Physical); // weight 3
+        let candidate = Item::new(0, ItemArchetype::Physical, Slot::Helmet); // weight 3
         assert!(itemization::can_equip(&[], &candidate, capacity_stability));
-        let mut heavy = Vec::new();
-        while itemization::total_weight(&heavy) + 3 <= balance::weight_capacity(capacity_stability)
-        {
-            heavy.push(Item::new(0, ItemArchetype::Physical));
-        }
+        // Five physical items in distinct slots weigh 15; the candidate in
+        // the free helmet slot would push the loadout to 18, past capacity.
+        let heavy = vec![
+            Item::new(0, ItemArchetype::Physical, Slot::Body),
+            Item::new(0, ItemArchetype::Physical, Slot::Boots),
+            Item::new(0, ItemArchetype::Physical, Slot::Hand),
+            Item::new(0, ItemArchetype::Physical, Slot::Ring),
+            Item::new(0, ItemArchetype::Physical, Slot::Necklace),
+        ];
+        assert_eq!(
+            itemization::equip_rejection(&heavy, &candidate, capacity_stability),
+            Some(itemization::EquipRejection::Overweight)
+        );
         assert!(!itemization::can_equip(
             &heavy,
             &candidate,

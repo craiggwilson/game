@@ -213,7 +213,7 @@ fn frontmost(order: &[(Entity, usize)], enemies: &Formation) -> Option<Entity> {
 mod tests {
     use super::*;
     use crate::battle::{Attack, BattleCombatant, DamageType, PoisonStatus};
-    use crate::components::{Equipment, Item, ItemArchetype, Player};
+    use crate::components::{Equipment, Item, ItemArchetype, Player, Slot};
 
     fn character_app() -> App {
         let mut app = App::new();
@@ -304,7 +304,7 @@ mod tests {
                 Stability(40),
                 UniquenessState::Blank,
                 Equipment {
-                    items: vec![Item::new(10, ItemArchetype::Magic)],
+                    items: vec![Item::new(10, ItemArchetype::Magic, Slot::Body)],
                 },
             ))
             .id();
@@ -341,6 +341,8 @@ mod tests {
                         condition: 50,
                         effects: Vec::new(),
                         energy_modifier: 10,
+                        slot: Slot::Body,
+                        two_handed: false,
                     }],
                 },
             ))

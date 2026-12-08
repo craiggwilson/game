@@ -7,9 +7,9 @@
 //! deterministically from the wave index — until the player falls; winning one
 //! presents a 1-of-3 reward choice (seeded, milestone waves offer the fuller
 //! pool and, every other one, an innate ability), and the example auto-picks
-//! the first option that fits the weight capacity. The epilogue reports how far
-//! the run got and which rewards it took. Nothing here re-implements combat —
-//! every number comes from the core crate's rules.
+//! the first option that fits the loadout — slots and weight alike. The
+//! epilogue reports how far the run got and which rewards it took. Nothing
+//! here re-implements combat — every number comes from the core crate's rules.
 //!
 //! Run it with `cargo run -p game --example gameplay`, or pass `--fast` to skip
 //! the pacing sleeps and watch the whole run resolve instantly.
@@ -51,11 +51,13 @@ const PLAYER_SOURCE: &str = "player";
 const STRIKE_PAUSE_MS: u64 = 300;
 /// Pacing: pause after a full round resolves, in milliseconds.
 const ROUND_PAUSE_MS: u64 = 700;
-/// This frontend's fixed run seed, tuned so the corruption arc survives:
-/// corrupted at wave 5, the Era 6 Elixir answered at wave 6, Uniqueness saved
-/// the run at wave 7, and it fell at wave 13. Offers are a pure function of
-/// this seed and the wave index, so every run replays the same arc; change it
-/// to see a different one (the tuning lever for the corruption beat timing).
+/// This frontend's fixed run seed. Offers are a pure function of this seed
+/// and the wave index, so every run replays the same arc. The seed was tuned
+/// for the weight-only arc — corrupted wave 5, elixir wave 6, saved wave 7,
+/// fell wave 13; with body-part slots the seed-0x55 arc now corrupts at wave
+/// 5, answers the Era 6 Elixir at wave 5's reward, saves via Uniqueness
+/// during wave 6, and falls at wave 7. Change it to see a different one (the
+/// tuning lever for the corruption beat timing).
 const RUN_SEED: u64 = 0x55;
 
 /// The player state that carries from battle to battle.
@@ -211,8 +213,8 @@ fn carry_back(run: &mut Run, battle: Battle) {
 }
 
 /// Generates the wave's seeded offers, prints them, and auto-picks: the first
-/// option that fits (innates always fit; items face the weight capacity), else
-/// the first — which the weight check then reports as left behind.
+/// option that fits (innates always fit; items face the equip check), else the
+/// first — which the check then reports as left behind.
 fn take_reward(run: &mut Run, index: i32) {
     let offers = reward::offer_rewards(RUN_SEED, index);
     println!("  reward choice:");
@@ -237,25 +239,46 @@ fn offer_line(offer: &RewardChoice) -> String {
     format!("[{tier}] {} — {}", offer.name, offer.blurb)
 }
 
-/// The auto-pick: the first offer that fits the weight capacity (innate
-/// abilities occupy no weight, so they always fit), else the first offer —
-/// which [`apply_choice`] then reports as too heavy.
+/// The auto-pick: the first offer that fits the loadout (innate abilities
+/// occupy no slot or weight, so they always fit), else the first offer —
+/// which [`apply_choice`] then reports as left behind.
 fn pick_offer<'a>(run: &Run, offers: &'a [RewardChoice]) -> Option<&'a RewardChoice> {
-    let carried = itemization::total_weight(&run.items);
-    let capacity = balance::weight_capacity(run.stats.stability);
     offers
         .iter()
         .find(|offer| match &offer.reward {
             RewardKind::Innate(_) => true,
             RewardKind::Item(item) => {
-                carried + balance::archetype_weight(item.archetype) <= capacity
+                itemization::equip_rejection(&run.items, item, run.stats.stability).is_none()
             }
         })
         .or_else(|| offers.first())
 }
 
+/// The reason an item was left behind, naming the failed constraint: which
+/// slot is full at its capacity, or the weight the loadout would exceed.
+fn left_behind_reason(
+    run: &Run,
+    rejection: itemization::EquipRejection,
+    weight: i32,
+    capacity: i32,
+) -> String {
+    match rejection {
+        itemization::EquipRejection::SlotFull(slot) => {
+            let taken = itemization::slot_positions(&run.items, slot);
+            let capacity = balance::slot_capacity(slot);
+            let plural = if capacity == 1 { "slot" } else { "slots" };
+            format!(
+                "{} {plural} full ({taken}/{capacity})",
+                slot.to_string().to_lowercase()
+            )
+        }
+        itemization::EquipRejection::Overweight => format!("too heavy ({weight}/{capacity})"),
+    }
+}
+
 /// Applies the chosen reward: innate abilities awaken permanently; items go
-/// through the same weight-capacity check a drop always did.
+/// through the core's equip check, which reports the reason when they leave
+/// behind.
 fn apply_choice(run: &mut Run, offer: &RewardChoice) {
     match &offer.reward {
         RewardKind::Innate(ability) => {
@@ -270,20 +293,23 @@ fn apply_choice(run: &mut Run, offer: &RewardChoice) {
             let carried = itemization::total_weight(&run.items);
             let candidate = balance::archetype_weight(item.archetype);
             let capacity = balance::weight_capacity(run.stats.stability);
-            if carried + candidate > capacity {
+            if let Some(rejection) =
+                itemization::equip_rejection(&run.items, item, run.stats.stability)
+            {
                 println!(
-                    "  acquired {} ({}) — too heavy ({}/{}), left behind",
+                    "  acquired {} ({}) — {}, left behind",
                     offer.name,
                     offer.blurb,
-                    carried + candidate,
-                    capacity
+                    left_behind_reason(run, rejection, carried + candidate, capacity)
                 );
                 return;
             }
+            let handed = if item.two_handed { " (2-handed)" } else { "" };
             println!(
-                "  acquired {} ({}) — equipped [{}/{} weight]",
+                "  acquired {} ({}) — equipped in {}{handed} [{}/{} weight]",
                 offer.name,
                 offer.blurb,
+                item.slot,
                 carried + candidate,
                 capacity
             );

@@ -193,7 +193,7 @@ const fn scaled_gain(base: i32, modifier: i32) -> i32 {
 mod tests {
     use super::*;
     use crate::balance;
-    use crate::components::ItemArchetype;
+    use crate::components::{ItemArchetype, Slot};
     use crate::items::ItemEffect;
 
     fn blank_stats(solar: i32, lunar: i32, stability: i32) -> CharacterStats {
@@ -346,7 +346,8 @@ mod tests {
         assert_eq!(purify(&transformed), None);
     }
 
-    /// An item carrying the equipped purification charm effect.
+    /// An item carrying the equipped purification charm effect — a ring,
+    /// the same slot as the roster's Era 6 Elixir.
     fn charm() -> Item {
         Item {
             archetype: ItemArchetype::Magic,
@@ -356,6 +357,8 @@ mod tests {
                 when: None,
             }],
             energy_modifier: 0,
+            slot: Slot::Ring,
+            two_handed: false,
         }
     }
 
@@ -380,8 +383,8 @@ mod tests {
     #[test]
     fn item_degradation_is_permanent_and_scales_with_instability() {
         let mut items = vec![
-            Item::new(20, ItemArchetype::Physical),
-            Item::new(0, ItemArchetype::Physical),
+            Item::new(20, ItemArchetype::Physical, Slot::Body),
+            Item::new(0, ItemArchetype::Physical, Slot::Body),
         ];
         let calm = blank_stats(10, 0, 50);
         let hot = blank_stats(80, 0, 50); // 30 points unstable
@@ -420,7 +423,7 @@ mod tests {
         assert_eq!(stats, blank_stats(10, 5, 40));
 
         // +20% item at full condition.
-        let items = vec![Item::new(20, ItemArchetype::Physical)];
+        let items = vec![Item::new(20, ItemArchetype::Physical, Slot::Body)];
         apply_reward(&mut stats, &reward, &items);
         assert_eq!(stats, blank_stats(22, 11, 40));
 
@@ -431,6 +434,8 @@ mod tests {
             condition: 50,
             effects: Vec::new(),
             energy_modifier: 20,
+            slot: Slot::Body,
+            two_handed: false,
         }];
         let mut fresh = blank_stats(0, 0, 40);
         apply_reward(&mut fresh, &reward, &degraded);

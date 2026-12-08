@@ -1,5 +1,7 @@
 //! ECS components for the game.
 
+use std::fmt;
+
 use bevy::ecs::component::Component;
 
 use crate::items::ItemEffect;
@@ -19,6 +21,44 @@ pub enum ItemArchetype {
     /// High-impact gear that swings stability and pressure hard, for better
     /// or worse.
     Artifact,
+}
+
+/// The body-part slot an item is worn in.
+///
+/// Six slot types, eight equipped positions: hand and ring slots hold two
+/// positions each, every other slot holds one (see
+/// [`crate::balance::slot_capacity`]). Hand items are interchangeable — a
+/// slot is a type, not a left or right position — and a two-handed hand
+/// item occupies both hand positions. Occupancy derives from the equipped
+/// items: nothing unequips today, so the count cannot drift.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Slot {
+    /// Head.
+    Helmet,
+    /// Torso.
+    Body,
+    /// Feet.
+    Boots,
+    /// A held item — hands pair, so two fit.
+    Hand,
+    /// A ring — rings pair, so two fit.
+    Ring,
+    /// An amulet.
+    Necklace,
+}
+
+impl fmt::Display for Slot {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let name = match self {
+            Self::Body => "Body",
+            Self::Boots => "Boots",
+            Self::Hand => "Hand",
+            Self::Helmet => "Helmet",
+            Self::Necklace => "Necklace",
+            Self::Ring => "Ring",
+        };
+        f.write_str(name)
+    }
 }
 
 /// Equipment carried by a character entity.
@@ -65,9 +105,10 @@ pub struct Enemy {
 
 /// An item carried by a character.
 ///
-/// Four modifiers exist: an archetype that shapes the item's stability,
-/// weight, and energy-pressure identity (see [`ItemArchetype`]), an energy
-/// modifier that scales essence gains, a condition that corruption permanently
+/// It is worn in one [`Slot`], whose capacity the equip check respects. Four
+/// modifiers exist: an archetype that shapes the item's stability, weight,
+/// and energy-pressure identity (see [`ItemArchetype`]), an energy modifier
+/// that scales essence gains, a condition that corruption permanently
 /// degrades, and the combat effects the item grants while equipped (see
 /// [`crate::items`]). The effective energy modifier is
 /// `energy_modifier * condition / 100`, so degradation also shrinks the
@@ -87,18 +128,35 @@ pub struct Item {
     /// Percentage modifier applied to energy gains at full condition
     /// (e.g. `20` means +20% essence).
     pub energy_modifier: i32,
+    /// The body-part slot this item is worn in.
+    pub slot: Slot,
+    /// Whether the item is two-handed: a two-handed hand item occupies both
+    /// hand positions, so it is equippable only while both are free and no
+    /// other hand item fits while it is equipped.
+    pub two_handed: bool,
 }
 
 impl Item {
     /// Creates a new item at full condition carrying no combat effects.
+    /// One-handed; see [`Item::with_two_handed`] for the two-handed mark.
     #[must_use]
-    pub const fn new(energy_modifier: i32, archetype: ItemArchetype) -> Self {
+    pub const fn new(energy_modifier: i32, archetype: ItemArchetype, slot: Slot) -> Self {
         Self {
             archetype,
             condition: 100,
             effects: Vec::new(),
             energy_modifier,
+            slot,
+            two_handed: false,
         }
+    }
+
+    /// Marks the item two-handed, so it occupies both hand positions when
+    /// equipped: either one big two-handed item, or two one-handed ones.
+    #[must_use]
+    pub const fn with_two_handed(mut self) -> Self {
+        self.two_handed = true;
+        self
     }
 
     /// The energy modifier after condition scaling.

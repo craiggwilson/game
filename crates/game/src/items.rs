@@ -199,7 +199,7 @@ pub fn apply_resistance(items: &[Item], resistances: &mut Resistances) {
 mod tests {
     use super::*;
     use crate::battle::Shield;
-    use crate::components::ItemArchetype;
+    use crate::components::{ItemArchetype, Slot};
 
     fn combatant(physical: i32, magical: i32) -> BattleCombatant {
         let mut combatant = BattleCombatant::new(20, magical, physical, 0);
@@ -214,6 +214,8 @@ mod tests {
             condition: 100,
             effects: vec![ItemEffect { kind, when: None }],
             energy_modifier: 0,
+            slot: Slot::Body,
+            two_handed: false,
         }
     }
 
@@ -334,7 +336,7 @@ mod tests {
         );
         // An item carrying no combat effects grants nothing.
         assert_eq!(
-            granted_attacks(&[Item::new(0, ItemArchetype::Physical)]),
+            granted_attacks(&[Item::new(0, ItemArchetype::Physical, Slot::Body)]),
             Vec::new()
         );
     }
@@ -347,7 +349,10 @@ mod tests {
             potency_bonus(&potency_items(balance::MAX_ITEM_POTENCY_PERMILLES, 2)),
             balance::MAX_ITEM_POTENCY_PERMILLES
         );
-        assert_eq!(potency_bonus(&[Item::new(0, ItemArchetype::Physical)]), 0);
+        assert_eq!(
+            potency_bonus(&[Item::new(0, ItemArchetype::Physical, Slot::Body)]),
+            0
+        );
     }
 
     #[test]

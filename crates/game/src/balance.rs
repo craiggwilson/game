@@ -10,7 +10,7 @@
 //! the whole combat loop stays in exact integer math.
 
 use crate::combat::Reward;
-use crate::components::ItemArchetype;
+use crate::components::{ItemArchetype, Slot};
 
 /// Health every battle combatant starts with when its stat block sets none.
 pub const BATTLE_START_HEALTH: i32 = 30;
@@ -136,6 +136,18 @@ pub const BASE_WEIGHT_CAPACITY: i32 = 10;
 /// At 10, every 10 points of stability grant one more weight of capacity.
 pub const CAPACITY_PER_STABILITY: i32 = 10;
 
+/// Positions a paired equipment slot holds: hands and rings each hold two.
+///
+/// Craig's slot list (2026-12-07, revised the same day): hand items are
+/// interchangeable ("left or right doesn't matter"), so hands and rings
+/// pair — two positions each, a two-handed item taking both — while every
+/// other slot is specific.
+pub const PAIRED_SLOT_CAPACITY: usize = 2;
+
+/// Positions a specific equipment slot holds: every slot except hands and
+/// rings.
+pub const SPECIFIC_SLOT_CAPACITY: usize = 1;
+
 /// Floor on effective stability, so a loadout of stability reducers cannot
 /// drive the corruption comparison below zero.
 pub const MIN_EFFECTIVE_STABILITY: i32 = 0;
@@ -255,6 +267,16 @@ pub const fn weight_capacity(base_stability: i32) -> i32 {
     BASE_WEIGHT_CAPACITY + base_stability / CAPACITY_PER_STABILITY
 }
 
+/// The number of slot positions `slot` holds: paired slots (hand, ring) hold
+/// two, every other slot holds one.
+#[must_use]
+pub const fn slot_capacity(slot: Slot) -> usize {
+    match slot {
+        Slot::Hand | Slot::Ring => PAIRED_SLOT_CAPACITY,
+        Slot::Helmet | Slot::Body | Slot::Boots | Slot::Necklace => SPECIFIC_SLOT_CAPACITY,
+    }
+}
+
 /// Whether an energy signature has crossed the uniqueness threshold.
 #[must_use]
 pub const fn crosses_uniqueness_threshold(signature: i32) -> bool {
@@ -333,5 +355,16 @@ mod tests {
             degradation_rate(70, 40),
             CORRUPTION_DEGRADATION_BASE + 30 / CORRUPTION_DEGRADATION_PER_UNSTABLE
         );
+    }
+
+    #[test]
+    fn paired_slots_hold_two_and_specific_slots_hold_one() {
+        // Craig's slot list: hands and rings pair, everything else is specific.
+        assert_eq!(slot_capacity(Slot::Hand), PAIRED_SLOT_CAPACITY);
+        assert_eq!(slot_capacity(Slot::Ring), PAIRED_SLOT_CAPACITY);
+        assert_eq!(slot_capacity(Slot::Helmet), SPECIFIC_SLOT_CAPACITY);
+        assert_eq!(slot_capacity(Slot::Body), SPECIFIC_SLOT_CAPACITY);
+        assert_eq!(slot_capacity(Slot::Boots), SPECIFIC_SLOT_CAPACITY);
+        assert_eq!(slot_capacity(Slot::Necklace), SPECIFIC_SLOT_CAPACITY);
     }
 }

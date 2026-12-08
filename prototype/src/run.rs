@@ -82,11 +82,33 @@ impl Run {
     }
 }
 
+/// The reason an item was left behind, naming the failed constraint: which
+/// slot is full at its capacity, or the weight the loadout would exceed.
+fn left_behind_reason(
+    run: &Run,
+    rejection: itemization::EquipRejection,
+    weight: i32,
+    capacity: i32,
+) -> String {
+    match rejection {
+        itemization::EquipRejection::SlotFull(slot) => {
+            let taken = itemization::slot_positions(&run.items, slot);
+            let capacity = balance::slot_capacity(slot);
+            let plural = if capacity == 1 { "slot" } else { "slots" };
+            format!(
+                "{} {plural} full ({taken}/{capacity})",
+                slot.to_string().to_lowercase()
+            )
+        }
+        itemization::EquipRejection::Overweight => format!("too heavy ({weight}/{capacity})"),
+    }
+}
+
 /// Applies the chosen reward to the run and returns the log line describing
 /// what happened.
 ///
-/// Innate abilities awaken permanently; items face the same weight-capacity
-/// check a drop always did, so an overloaded run leaves them behind.
+/// Innate abilities awaken permanently; items go through the core's equip
+/// check, which reports the reason when they leave behind.
 pub fn apply_choice(run: &mut Run, offer: &RewardChoice) -> String {
     match &offer.reward {
         RewardKind::Innate(ability) => {
@@ -101,21 +123,24 @@ pub fn apply_choice(run: &mut Run, offer: &RewardChoice) -> String {
             let carried = itemization::total_weight(&run.items);
             let candidate = balance::archetype_weight(item.archetype);
             let capacity = balance::weight_capacity(run.stats.stability);
-            if carried + candidate > capacity {
+            if let Some(rejection) =
+                itemization::equip_rejection(&run.items, item, run.stats.stability)
+            {
                 return format!(
-                    "acquired {} ({}) — too heavy ({}/{}), left behind",
+                    "acquired {} ({}) — {}, left behind",
                     offer.name,
                     offer.blurb,
-                    carried + candidate,
-                    capacity
+                    left_behind_reason(run, rejection, carried + candidate, capacity)
                 );
             }
             run.items.push(item.clone());
             run.acquired.push(offer.name);
+            let handed = if item.two_handed { " (2-handed)" } else { "" };
             format!(
-                "acquired {} ({}) — equipped [{}/{} weight]",
+                "acquired {} ({}) — equipped in {}{handed} [{}/{} weight]",
                 offer.name,
                 offer.blurb,
+                item.slot,
                 carried + candidate,
                 capacity
             )

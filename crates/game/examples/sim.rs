@@ -12,7 +12,7 @@ use game::battle::{
     PoisonStatus, RoundLog,
 };
 use game::combat::{self, CombatOutcome, Combatant, Encounter, Reward, Side};
-use game::components::{Item, ItemArchetype, Slot, TransformationKind, UniquenessState};
+use game::components::{Item, ItemArchetype, SetId, Slot, TransformationKind, UniquenessState};
 use game::items::{Condition, EffectKind, ItemEffect, ShieldKind};
 use game::rules::{self, CharacterStats};
 
@@ -157,13 +157,15 @@ const EQUIPPED_REBUILD: i32 = 4;
 const EQUIPPED_REBUILD_THRESHOLD: i32 = 4;
 
 /// An item carrying `effects`, at full condition and no energy modifier, so
-/// the demo varies combat effects and nothing else.
+/// the demo varies combat effects and nothing else. Singularity never
+/// completes, so the demo stays out of set-bonus math.
 const fn charm(effects: Vec<ItemEffect>) -> Item {
     Item {
         archetype: ItemArchetype::Physical,
         condition: 100,
         effects,
         energy_modifier: 0,
+        set: SetId::Singularity,
         slot: Some(Slot::Body),
         two_handed: false,
     }
@@ -260,7 +262,12 @@ fn mixed_player() -> PlayerCombatant {
     PlayerCombatant {
         combatant,
         innates: Vec::new(),
-        items: vec![Item::new(20, ItemArchetype::Physical, Some(Slot::Body))],
+        items: vec![Item::new(
+            20,
+            ItemArchetype::Physical,
+            SetId::Singularity,
+            Some(Slot::Body),
+        )],
         pack: Vec::new(),
         // Stability 40 puts the corruption margin at signature 60, which the
         // Wisp's hoard crosses on its own.
@@ -309,7 +316,12 @@ fn stable_build() {
     println!("-- Stable build (stability 80, +20% energy item) --");
     let mut stats = CharacterStats::new(10, 5, 80);
     let mut uniqueness = UniquenessState::Blank;
-    let mut items = vec![Item::new(20, ItemArchetype::Physical, Some(Slot::Body))];
+    let mut items = vec![Item::new(
+        20,
+        ItemArchetype::Physical,
+        SetId::Singularity,
+        Some(Slot::Body),
+    )];
     let enemies = [(6, 4), (8, 5), (10, 6), (12, 7), (14, 8)];
 
     for (round, (potency, defense)) in enemies.into_iter().enumerate() {
@@ -334,7 +346,12 @@ fn hot_build() {
     println!("-- Hot build (stability 30, physical item) --");
     let mut stats = CharacterStats::new(5, 5, 30);
     let mut uniqueness = UniquenessState::Blank;
-    let mut items = vec![Item::new(0, ItemArchetype::Physical, Some(Slot::Body))];
+    let mut items = vec![Item::new(
+        0,
+        ItemArchetype::Physical,
+        SetId::Singularity,
+        Some(Slot::Body),
+    )];
     let enemies = [(6, 4), (8, 5), (10, 6), (12, 7), (14, 8), (10, 6)];
 
     for (round, (potency, defense)) in enemies.into_iter().enumerate() {

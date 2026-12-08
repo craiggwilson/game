@@ -242,7 +242,7 @@ fn frontmost(order: &[(Entity, usize)], enemies: &Formation) -> Option<Entity> {
 mod tests {
     use super::*;
     use crate::battle::{Attack, BattleCombatant, DamageType, PoisonStatus};
-    use crate::components::{Backpack, Equipment, Item, ItemArchetype, Player, Slot};
+    use crate::components::{Backpack, Equipment, Item, ItemArchetype, Player, SetId, Slot};
     use crate::items::{EffectKind, ItemEffect};
 
     fn character_app() -> App {
@@ -334,7 +334,12 @@ mod tests {
                 Stability(40),
                 UniquenessState::Blank,
                 Equipment {
-                    items: vec![Item::new(10, ItemArchetype::Magic, Some(Slot::Body))],
+                    items: vec![Item::new(
+                        10,
+                        ItemArchetype::Magic,
+                        SetId::Singularity,
+                        Some(Slot::Body),
+                    )],
                 },
             ))
             .id();
@@ -371,6 +376,7 @@ mod tests {
                         condition: 50,
                         effects: Vec::new(),
                         energy_modifier: 10,
+                        set: SetId::Singularity,
                         slot: Some(Slot::Body),
                         two_handed: false,
                     }],
@@ -394,7 +400,8 @@ mod tests {
     }
 
     /// A slotless magic charm carrying one stability effect, for the carry
-    /// aura tests.
+    /// aura tests. Singularity never completes, so the fixture stays out of
+    /// set-bonus math.
     fn carried_charm(stability: i32) -> Item {
         Item {
             archetype: ItemArchetype::Magic,
@@ -404,6 +411,7 @@ mod tests {
                 when: None,
             }],
             energy_modifier: 0,
+            set: SetId::Singularity,
             slot: None,
             two_handed: false,
         }
@@ -470,7 +478,12 @@ mod tests {
                 Stability(40),
                 UniquenessState::Corrupted,
                 Backpack {
-                    items: vec![Item::new(0, ItemArchetype::Magic, Some(Slot::Body))],
+                    items: vec![Item::new(
+                        0,
+                        ItemArchetype::Magic,
+                        SetId::Singularity,
+                        Some(Slot::Body),
+                    )],
                 },
             ))
             .id();

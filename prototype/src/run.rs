@@ -7,6 +7,7 @@
 
 use game::balance;
 use game::battle::{Battle, BattleCombatant, EnemyEntry, PlayerCombatant};
+use game::catalog;
 use game::combat::effective_power_with_item_bonus;
 use game::components::{Item, UniquenessState};
 use game::itemization;
@@ -193,18 +194,28 @@ pub fn foe_line(foe: &EnemyEntry) -> String {
 }
 
 /// A one-line summary of the equipped loadout, the pack, the innate grants,
-/// and the active affinity.
+/// the active affinity, and the completed sets' bonuses.
 pub fn loadout_summary(run: &Run) -> String {
     let affinity = itemization::affinity_bonus(&run.items).map_or_else(
         || "none".to_owned(),
         |bonus| format!("{} (+{}‰)", bonus.name, bonus.potency_permilles),
     );
+    let sets = catalog::set_bonuses(&run.items);
+    let sets = if sets.is_empty() {
+        "none".to_owned()
+    } else {
+        sets.iter()
+            .map(|active| format!("{} ({})", active.name, active.bonus))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
     format!(
-        "{} item(s) · {} packed · {} innate(s) · affinity: {}",
+        "{} item(s) · {} packed · {} innate(s) · affinity: {} · sets: {}",
         run.items.len(),
         run.pack.len(),
         run.innates.len(),
-        affinity
+        affinity,
+        sets
     )
 }
 
@@ -258,8 +269,9 @@ pub fn stage_at(index: i32) -> Stage {
 /// The power the player's base strike would land for with the current loadout.
 ///
 /// A header preview of the growth: it re-runs the same per-mille fold the
-/// combat uses (energy factor + item potency + innate grants + affinity), so
-/// the number climbs as items and innate abilities are taken.
+/// combat uses (energy factor + item potency + innate grants + affinity +
+/// set bonuses), so the number climbs as items and innate abilities are
+/// taken.
 pub fn strike_preview(run: &Run) -> i32 {
     let stats = CharacterStats::new(
         run.stats.solar,
@@ -273,7 +285,8 @@ pub fn strike_preview(run: &Run) -> i32 {
     );
     let bonus = potency_bonus(run.items.iter().chain(&run.pack))
         + reward::innate_potency(&run.innates)
-        + itemization::affinity_bonus(&run.items).map_or(0, |affinity| affinity.potency_permilles);
+        + itemization::affinity_bonus(&run.items).map_or(0, |affinity| affinity.potency_permilles)
+        + catalog::set_potency_bonus(&run.items);
     effective_power_with_item_bonus(BASE_POTENCY, &stats, &run.state, bonus)
 }
 

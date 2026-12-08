@@ -167,6 +167,24 @@ pub const MIN_EFFECTIVE_STABILITY: i32 = 0;
 /// describes.
 pub const BALANCED_ALIGNMENT_PERMILLES: i32 = 150;
 
+// Set bonuses. Each magnitude is what a completed set grants (see
+// `catalog`); demo tuning, one-constant edits to change.
+
+/// Potency the Massive Rift set grants at its completion threshold, in
+/// per-mille.
+pub const MASSIVE_RIFT_POTENCY_PERMILLES: i32 = 200;
+
+/// Stability the Deep Sea Connection set grants at its completion threshold.
+pub const DEEP_SEA_STABILITY: i32 = 8;
+
+/// Physical resistance the Petrificant Guard set grants at its completion
+/// threshold.
+pub const PETRIFICANT_RESISTANCE: i32 = 4;
+
+/// Potency the Blightbound set grants at its completion threshold, in
+/// per-mille.
+pub const BLIGHTBOUND_POTENCY_PERMILLES: i32 = 150;
+
 // Reward offer curve. Every number `reward::offer_rewards` derives from the
 // run seed and the wave index lives here, so the offer pacing is a
 // single-block edit.

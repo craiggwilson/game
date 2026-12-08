@@ -6,6 +6,7 @@
 
 pub mod balance;
 pub mod battle;
+pub mod catalog;
 pub mod combat;
 pub mod components;
 pub mod itemization;

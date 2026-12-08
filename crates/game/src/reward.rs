@@ -8,19 +8,20 @@
 //! and wave always replay the same offers. Wave generation
 //! ([`crate::wave`]) stays RNG-free.
 //!
-//! The pool is the eight roster items mapped to rarity tiers — Common and
-//! Uncommon at ordinary waves, Rare joining at milestones — plus innate
-//! abilities, permanent grants presented at every other milestone. One
-//! roster item is slotless: the Deep Sea Charm carries in the backpack and
-//! folds its effects as an aura (see [`crate::components::Backpack`]). An
-//! innate ability is not an item: it occupies no weight, has no condition,
-//! and never degrades; it folds into the same potency and stability
-//! aggregation points items use (see [`crate::battle`] and
-//! [`crate::itemization`]).
+//! The pool is the eighteen catalog items — the roster's eight reassigned to
+//! the demo sets plus ten new members (design decision 8, `item-sets`) —
+//! mapped to rarity tiers: Common and Uncommon at ordinary waves, Rare
+//! joining at milestones — plus innate abilities, permanent grants presented
+//! at every other milestone. Several catalog items are slotless: they carry
+//! in the backpack and fold their effects as an aura (see
+//! [`crate::components::Backpack`]). An innate ability is not an item: it
+//! occupies no weight, has no condition, and never degrades; it folds into
+//! the same potency and stability aggregation points items use (see
+//! [`crate::battle`] and [`crate::itemization`]).
 
 use crate::balance;
 use crate::battle::{Attack, DamageType, PoisonStatus};
-use crate::components::{Item, ItemArchetype, Slot};
+use crate::components::{Item, ItemArchetype, SetId, Slot};
 use crate::items::{EffectKind, ItemEffect};
 
 /// The splitmix64 golden-ratio constant: advances the PRNG state and seeds
@@ -207,16 +208,28 @@ fn innate_choice(rng: &mut Rng) -> RewardChoice {
 }
 
 /// The offer pool for a wave: the Common and Uncommon tiers always, with the
-/// Rare tier joining at milestones.
+/// Rare tier joining at milestones. Eighteen catalog items in all (design
+/// decision 10, `item-sets`): offers stay purely random, so the pool growth
+/// shifts the draw composition.
 fn offer_pool(milestone: bool) -> Vec<PoolEntry> {
     let mut entries = vec![
         entry(iron_sword(), balance::OFFER_WEIGHT_COMMON),
         entry(arcane_focus(), balance::OFFER_WEIGHT_COMMON),
+        entry(rift_edge(), balance::OFFER_WEIGHT_COMMON),
+        entry(lunar_signet(), balance::OFFER_WEIGHT_COMMON),
         entry(venom_vial(), balance::OFFER_WEIGHT_COMMON),
+        entry(abyssal_charm(), balance::OFFER_WEIGHT_COMMON),
+        entry(petrified_plate(), balance::OFFER_WEIGHT_COMMON),
+        entry(granite_signet(), balance::OFFER_WEIGHT_COMMON),
+        entry(plaguecharm(), balance::OFFER_WEIGHT_COMMON),
         entry(wardstone(), balance::OFFER_WEIGHT_UNCOMMON),
         entry(lodestone(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(tidebound_ring(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(stonebound_charm(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(blight_ring(), balance::OFFER_WEIGHT_UNCOMMON),
         entry(era_6_elixir(), balance::OFFER_WEIGHT_UNCOMMON),
         entry(deep_sea_charm(), balance::OFFER_WEIGHT_UNCOMMON),
+        entry(riftwrath_focus(), balance::OFFER_WEIGHT_UNCOMMON),
     ];
     if milestone {
         entries.push(entry(chaos_orb(), balance::OFFER_WEIGHT_RARE));
@@ -258,7 +271,7 @@ fn draw_items(rng: &mut Rng, pool: &[PoolEntry], count: usize) -> Vec<RewardChoi
 }
 
 /// The potency item that opened the scripted growth curve. Two-handed: the
-/// classic big sword, occupying both hand positions.
+/// classic big sword, occupying both hand positions. A Massive Rift member.
 fn iron_sword() -> RewardChoice {
     item_choice(
         "Iron Sword",
@@ -269,13 +282,15 @@ fn iron_sword() -> RewardChoice {
             vec![effect(EffectKind::Potency(150))],
             0,
             Some(Slot::Hand),
+            SetId::MassiveRift,
         )
         .with_two_handed(),
     )
 }
 
 /// The magic item that grants a solar strike, lighting the Balanced
-/// Alignment affinity once a physical item is also equipped.
+/// Alignment affinity once a physical item is also equipped. A Massive Rift
+/// member.
 fn arcane_focus() -> RewardChoice {
     item_choice(
         "Arcane Focus",
@@ -289,11 +304,13 @@ fn arcane_focus() -> RewardChoice {
             }))],
             20,
             Some(Slot::Hand),
+            SetId::MassiveRift,
         ),
     )
 }
 
-/// The magic item that poisons whatever the volley strikes.
+/// The magic item that poisons whatever the volley strikes. The base poison
+/// of the Blightbound spread.
 fn venom_vial() -> RewardChoice {
     item_choice(
         "Venom Vial",
@@ -307,11 +324,13 @@ fn venom_vial() -> RewardChoice {
             }))],
             0,
             Some(Slot::Hand),
+            SetId::Blightbound,
         ),
     )
 }
 
-/// The physical item that blunts incoming physical blows.
+/// The physical item that blunts incoming physical blows. A Petrificant
+/// Guard member.
 fn wardstone() -> RewardChoice {
     item_choice(
         "Wardstone",
@@ -325,12 +344,14 @@ fn wardstone() -> RewardChoice {
             })],
             0,
             Some(Slot::Necklace),
+            SetId::Petrificant,
         ),
     )
 }
 
 /// The physical item that anchors the corruption line with explicit
-/// stability — the picked alternative to carrying the charm.
+/// stability — the picked alternative to carrying the charm. A Deep Sea
+/// Connection member.
 fn lodestone() -> RewardChoice {
     item_choice(
         "Lodestone",
@@ -341,12 +362,14 @@ fn lodestone() -> RewardChoice {
             vec![effect(EffectKind::Stability(10))],
             0,
             Some(Slot::Body),
+            SetId::DeepSea,
         ),
     )
 }
 
 /// The magic item that purifies corruption while equipped — the save moment.
-/// A ring: the "ring of purification" trope.
+/// A ring: the "ring of purification" trope. The single member of the Era 6
+/// Relics set: its save is its own power, no set bonus.
 fn era_6_elixir() -> RewardChoice {
     item_choice(
         "Era 6 Elixir",
@@ -357,13 +380,15 @@ fn era_6_elixir() -> RewardChoice {
             vec![effect(EffectKind::Purify)],
             0,
             Some(Slot::Ring),
+            SetId::Era6Relics,
         ),
     )
 }
 
 /// The roster's first carry item: slotless, folded as a carry aura. The
 /// stability effect shifts the corruption line while packed, and the pack
-/// contributes no loadout identity (design decision 6, `backpack`).
+/// contributes no loadout identity (design decision 6, `backpack`). A Deep
+/// Sea Connection member — carried, so it never completes its set.
 fn deep_sea_charm() -> RewardChoice {
     item_choice(
         "Deep Sea Charm",
@@ -374,11 +399,13 @@ fn deep_sea_charm() -> RewardChoice {
             vec![effect(EffectKind::Stability(6))],
             0,
             None,
+            SetId::DeepSea,
         ),
     )
 }
 
-/// The destabilizing potency artifact, the Rare tier.
+/// The destabilizing potency artifact, the Rare tier. The single member of
+/// the Singularity set: its power is its own, no set bonus.
 fn chaos_orb() -> RewardChoice {
     item_choice(
         "Chaos Orb",
@@ -389,6 +416,201 @@ fn chaos_orb() -> RewardChoice {
             vec![effect(EffectKind::Potency(250))],
             30,
             Some(Slot::Hand),
+            SetId::Singularity,
+        ),
+    )
+}
+
+/// The rift blade: a one-handed physical grant of a solar strike, sharper
+/// than the Arcane Focus's. A Massive Rift member.
+fn rift_edge() -> RewardChoice {
+    item_choice(
+        "Rift Edge",
+        "grants a solar strike",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::GrantAttack(Attack {
+                damage_type: DamageType::Solar,
+                potency: 8,
+            }))],
+            0,
+            Some(Slot::Hand),
+            SetId::MassiveRift,
+        ),
+    )
+}
+
+/// The moon ring: a lunar strike from a ring slot, the Massive Rift set's
+/// off-hand answer to the hand-slot focuses.
+fn lunar_signet() -> RewardChoice {
+    item_choice(
+        "Lunar Signet",
+        "grants a lunar strike",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::GrantAttack(Attack {
+                damage_type: DamageType::Lunar,
+                potency: 5,
+            }))],
+            0,
+            Some(Slot::Ring),
+            SetId::MassiveRift,
+        ),
+    )
+}
+
+/// The stronger hand-slot focus: the Massive Rift set's Uncommon solar
+/// strike, out-scaling the Arcane Focus and the Rift Edge.
+fn riftwrath_focus() -> RewardChoice {
+    item_choice(
+        "Riftwrath Focus",
+        "grants a potent solar strike",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::GrantAttack(Attack {
+                damage_type: DamageType::Solar,
+                potency: 10,
+            }))],
+            0,
+            Some(Slot::Hand),
+            SetId::MassiveRift,
+        ),
+    )
+}
+
+/// The tide ring: explicit stability in a ring slot, the Deep Sea
+/// Connection set's middle parameter (3/5/6/10).
+fn tidebound_ring() -> RewardChoice {
+    item_choice(
+        "Tidebound Ring",
+        "+5 stability",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::Stability(5))],
+            0,
+            Some(Slot::Ring),
+            SetId::DeepSea,
+        ),
+    )
+}
+
+/// The cheapest carry aura: slotless stability for the pack, a Deep Sea
+/// Connection member that never completes its set.
+fn abyssal_charm() -> RewardChoice {
+    item_choice(
+        "Abyssal Charm",
+        "+3 stability",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::Stability(3))],
+            0,
+            None,
+            SetId::DeepSea,
+        ),
+    )
+}
+
+/// The body armor of the Petrificant Guard set: the cheapest physical
+/// resistance, in the body slot.
+fn petrified_plate() -> RewardChoice {
+    item_choice(
+        "Petrified Plate",
+        "+2 physical resistance",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::Resistance {
+                amount: 2,
+                damage_type: DamageType::Physical,
+            })],
+            0,
+            Some(Slot::Body),
+            SetId::Petrificant,
+        ),
+    )
+}
+
+/// The ring of stone: physical resistance in a ring slot, the Petrificant
+/// Guard set's paired-slot answer.
+fn granite_signet() -> RewardChoice {
+    item_choice(
+        "Granite Signet",
+        "+2 physical resistance",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::Resistance {
+                amount: 2,
+                damage_type: DamageType::Physical,
+            })],
+            0,
+            Some(Slot::Ring),
+            SetId::Petrificant,
+        ),
+    )
+}
+
+/// The carry aura of stone: slotless physical resistance, a Petrificant
+/// Guard member that never completes its set.
+fn stonebound_charm() -> RewardChoice {
+    item_choice(
+        "Stonebound Charm",
+        "+3 physical resistance",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::Resistance {
+                amount: 3,
+                damage_type: DamageType::Physical,
+            })],
+            0,
+            None,
+            SetId::Petrificant,
+        ),
+    )
+}
+
+/// The stronger poison: one tick above the Venom Vial's, in a ring slot. A
+/// Blightbound member.
+fn blight_ring() -> RewardChoice {
+    item_choice(
+        "Blight Ring",
+        "poisons the front enemy",
+        Rarity::Uncommon,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::ApplyPoison(PoisonStatus {
+                damage_per_tick: balance::POISON_DAMAGE_PER_TICK + 1,
+                rounds: balance::POISON_ROUNDS,
+            }))],
+            0,
+            Some(Slot::Ring),
+            SetId::Blightbound,
+        ),
+    )
+}
+
+/// The weaker poison: a tick below the Venom Vial's, as a carry aura. A
+/// Blightbound member that never completes its set.
+fn plaguecharm() -> RewardChoice {
+    item_choice(
+        "Plaguecharm",
+        "poisons the front enemy",
+        Rarity::Common,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::ApplyPoison(PoisonStatus {
+                damage_per_tick: balance::POISON_DAMAGE_PER_TICK - 1,
+                rounds: balance::POISON_ROUNDS,
+            }))],
+            0,
+            None,
+            SetId::Blightbound,
         ),
     )
 }
@@ -447,19 +669,21 @@ const fn effect(kind: EffectKind) -> ItemEffect {
     ItemEffect { kind, when: None }
 }
 
-/// Builds an item from its archetype, effects, energy modifier, and slot
-/// (`None` for a slotless carry item).
+/// Builds an item from its archetype, effects, energy modifier, slot
+/// (`None` for a slotless carry item), and set membership.
 const fn forged(
     archetype: ItemArchetype,
     effects: Vec<ItemEffect>,
     energy: i32,
     slot: Option<Slot>,
+    set: SetId,
 ) -> Item {
     Item {
         archetype,
         condition: 100,
         effects,
         energy_modifier: energy,
+        set,
         slot,
         two_handed: false,
     }
@@ -476,7 +700,7 @@ const fn mix64(mut value: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::ItemArchetype;
+    use crate::components::{ItemArchetype, SetId};
     use crate::itemization;
 
     /// The tier an offer carries, for the tier assertions below.
@@ -624,12 +848,17 @@ mod tests {
     }
 
     #[test]
-    fn the_pool_holds_a_slotless_carry_item() {
-        // The pack needs a carry item or it never appears in the arc (design
-        // decision 6, `backpack`): across the seed sweep, the Deep Sea Charm
-        // shows up — slotless, at the Uncommon tier — and it is the only
-        // slotless offer.
-        let mut seen = false;
+    fn the_pool_holds_slotless_carry_items() {
+        // The pack needs carry items or it never appears in the arc (design
+        // decision 6, `backpack`): across the seed sweep, the catalog's
+        // slotless members show up — and they are the only slotless offers.
+        let carry_names = [
+            "Abyssal Charm",
+            "Deep Sea Charm",
+            "Plaguecharm",
+            "Stonebound Charm",
+        ];
+        let mut seen_deep_sea_charm = false;
         for seed in 0..200u64 {
             for wave in 1..=9 {
                 for offer in offer_rewards(seed, wave) {
@@ -637,14 +866,70 @@ mod tests {
                         continue;
                     };
                     if item.slot.is_none() {
-                        assert_eq!(offer.name, "Deep Sea Charm");
-                        assert_eq!(offer.rarity, Some(Rarity::Uncommon));
-                        seen = true;
+                        assert!(
+                            carry_names.contains(&offer.name),
+                            "unexpected slotless offer {}",
+                            offer.name
+                        );
+                        seen_deep_sea_charm |= offer.name == "Deep Sea Charm";
                     }
                 }
             }
         }
-        assert!(seen, "no wave ever offered the Deep Sea Charm");
+        // The original carry item still shows up across the sweep.
+        assert!(
+            seen_deep_sea_charm,
+            "no wave ever offered the Deep Sea Charm"
+        );
+    }
+
+    #[test]
+    fn the_pool_holds_the_full_catalog() {
+        // Design decision 8's table, `item-sets`: seventeen items at ordinary
+        // waves, the Rare-tier Chaos Orb joining at milestones. Every
+        // catalog item appears exactly once, each with its set (task 1.4).
+        assert_eq!(offer_pool(false).len(), 17);
+        let full = offer_pool(true);
+        assert_eq!(full.len(), 18);
+        let names: Vec<&str> = full.iter().map(|entry| entry.choice.name).collect();
+        for name in [
+            "Iron Sword",
+            "Arcane Focus",
+            "Rift Edge",
+            "Lunar Signet",
+            "Riftwrath Focus",
+            "Deep Sea Charm",
+            "Lodestone",
+            "Tidebound Ring",
+            "Abyssal Charm",
+            "Wardstone",
+            "Petrified Plate",
+            "Granite Signet",
+            "Stonebound Charm",
+            "Venom Vial",
+            "Blight Ring",
+            "Plaguecharm",
+            "Chaos Orb",
+            "Era 6 Elixir",
+        ] {
+            assert!(names.contains(&name), "{name} missing from the pool");
+        }
+        // ...and the membership matches the table: five Massive Rift, four
+        // Deep Sea Connection, four Petrificant Guard, three Blightbound,
+        // and the two single-item sets.
+        let members = |set: SetId| {
+            full.iter()
+                .filter(|entry| {
+                    matches!(&entry.choice.reward, RewardKind::Item(item) if item.set == set)
+                })
+                .count()
+        };
+        assert_eq!(members(SetId::MassiveRift), 5);
+        assert_eq!(members(SetId::DeepSea), 4);
+        assert_eq!(members(SetId::Petrificant), 4);
+        assert_eq!(members(SetId::Blightbound), 3);
+        assert_eq!(members(SetId::Singularity), 1);
+        assert_eq!(members(SetId::Era6Relics), 1);
     }
 
     #[test]
@@ -653,16 +938,48 @@ mod tests {
         // the pool's items are ordinary `Item`s, so a loadout that cannot
         // hold them — over capacity — leaves them behind.
         let capacity_stability = 60; // capacity 16
-        let candidate = Item::new(0, ItemArchetype::Physical, Some(Slot::Helmet)); // weight 3
+        // Singularity never completes, so the fixture stays out of
+        // set-bonus math; the test varies weight alone.
+        let candidate = Item::new(
+            0,
+            ItemArchetype::Physical,
+            SetId::Singularity,
+            Some(Slot::Helmet),
+        ); // weight 3
         assert!(itemization::can_equip(&[], &candidate, capacity_stability));
         // Five physical items in distinct slots weigh 15; the candidate in
         // the free helmet slot would push the loadout to 18, past capacity.
         let heavy = vec![
-            Item::new(0, ItemArchetype::Physical, Some(Slot::Body)),
-            Item::new(0, ItemArchetype::Physical, Some(Slot::Boots)),
-            Item::new(0, ItemArchetype::Physical, Some(Slot::Hand)),
-            Item::new(0, ItemArchetype::Physical, Some(Slot::Ring)),
-            Item::new(0, ItemArchetype::Physical, Some(Slot::Necklace)),
+            Item::new(
+                0,
+                ItemArchetype::Physical,
+                SetId::Singularity,
+                Some(Slot::Body),
+            ),
+            Item::new(
+                0,
+                ItemArchetype::Physical,
+                SetId::Singularity,
+                Some(Slot::Boots),
+            ),
+            Item::new(
+                0,
+                ItemArchetype::Physical,
+                SetId::Singularity,
+                Some(Slot::Hand),
+            ),
+            Item::new(
+                0,
+                ItemArchetype::Physical,
+                SetId::Singularity,
+                Some(Slot::Ring),
+            ),
+            Item::new(
+                0,
+                ItemArchetype::Physical,
+                SetId::Singularity,
+                Some(Slot::Necklace),
+            ),
         ];
         assert_eq!(
             itemization::equip_rejection(&heavy, &candidate, capacity_stability),

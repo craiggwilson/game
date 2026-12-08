@@ -17,8 +17,10 @@
 //!   [`equip_rejection`], alongside each slot's [`balance::slot_capacity`]
 //!   cap; [`can_equip`] wraps that fold.
 //!
-//! [`affinity_bonus`] is the set-bonus hook: an equipped set matching a
-//! defined affinity grants a bonus; an unmatched set grants nothing.
+//! [`affinity_bonus`] is the pairing bonus: an elemental pairing (physical +
+//! magic) grants a potency bonus. The catalog's set bonuses fold in alongside
+//! it — stability shapes join [`net_stability_modifier`], the rest fold at
+//! their own aggregation points (see [`crate::catalog`]).
 //!
 //! The backpack folds in alongside the loadout: [`effective_stability`] and
 //! [`effective_stability_with_innates`] take the pack's stability aura
@@ -28,6 +30,7 @@
 //! contribute no loadout identity (design decision 3, `backpack`).
 
 use crate::balance;
+use crate::catalog;
 use crate::components::{Item, ItemArchetype, Slot};
 use crate::items::EffectKind;
 use crate::reward::{self, InnateAbility};
@@ -56,16 +59,17 @@ pub enum EquipRejection {
 
 /// The net stability modifier an equipped loadout contributes.
 ///
-/// Summed across the items' archetype profiles and their explicit
-/// [`EffectKind::Stability`] effects, which add alongside the profiles; may
-/// be negative when stability reducers outweigh the adders.
+/// Summed across the items' archetype profiles, their explicit
+/// [`EffectKind::Stability`] effects, and the completed sets' stability
+/// bonuses ([`crate::catalog::set_stability_bonus`]), which add alongside
+/// the profiles; may be negative when stability reducers outweigh the adders.
 #[must_use]
 pub fn net_stability_modifier(items: &[Item]) -> i32 {
     let profiles: i32 = items
         .iter()
         .map(|item| balance::archetype_stability(item.archetype))
         .sum();
-    profiles + stability_effects(items)
+    profiles + stability_effects(items) + catalog::set_stability_bonus(items)
 }
 
 /// The total weight an equipped loadout occupies.
@@ -223,20 +227,23 @@ pub fn affinity_bonus(items: &[Item]) -> Option<AffinityBonus> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::components::SetId;
     use crate::items::ItemEffect;
 
     fn item(archetype: ItemArchetype) -> Item {
-        Item::new(0, archetype, Some(Slot::Body))
+        // Singularity never completes (threshold 0), so the fixtures stay
+        // out of set-bonus math.
+        Item::new(0, archetype, SetId::Singularity, Some(Slot::Body))
     }
 
     /// An item in a specific slot, for the tests that steer occupancy.
     fn item_in(archetype: ItemArchetype, slot: Slot) -> Item {
-        Item::new(0, archetype, Some(slot))
+        Item::new(0, archetype, SetId::Singularity, Some(slot))
     }
 
     /// A two-handed hand item, for the two-handed tests.
     fn two_handed(archetype: ItemArchetype) -> Item {
-        Item::new(0, archetype, Some(Slot::Hand)).with_two_handed()
+        Item::new(0, archetype, SetId::Singularity, Some(Slot::Hand)).with_two_handed()
     }
 
     /// A magic item carrying one effect, so the effect's own contribution is
@@ -247,9 +254,17 @@ mod tests {
             condition: 100,
             effects: vec![ItemEffect { kind, when: None }],
             energy_modifier: 0,
+            set: SetId::Singularity,
             slot: Some(Slot::Body),
             two_handed: false,
         }
+    }
+
+    /// A Deep Sea Connection member with no effects of its own, for the
+    /// set-bonus test: magic contributes no profile, so a completed pair's
+    /// whole stability contribution is the set's bonus.
+    fn deep_sea_member() -> Item {
+        Item::new(0, ItemArchetype::Magic, SetId::DeepSea, Some(Slot::Ring))
     }
 
     #[test]
@@ -587,10 +602,10 @@ mod tests {
         let capacity = balance::pack_capacity();
         assert_eq!(capacity, 4);
         let roomy: Vec<Item> = (0..capacity - 1)
-            .map(|_| Item::new(0, ItemArchetype::Magic, None))
+            .map(|_| Item::new(0, ItemArchetype::Magic, SetId::Singularity, None))
             .collect();
         let full: Vec<Item> = (0..capacity)
-            .map(|_| Item::new(0, ItemArchetype::Magic, None))
+            .map(|_| Item::new(0, ItemArchetype::Magic, SetId::Singularity, None))
             .collect();
         assert!(can_pack(&roomy));
         assert!(!can_pack(&full));
@@ -609,7 +624,7 @@ mod tests {
         assert_eq!(effective_stability_with_innates(70, &[], &pack, &[]), 76);
         // Carried items contribute no archetype profile: a carried physical
         // item anchors no stability while packed.
-        let physical = Item::new(0, ItemArchetype::Physical, None);
+        let physical = Item::new(0, ItemArchetype::Physical, SetId::Singularity, None);
         assert_eq!(pack_stability(&[physical]), 0);
     }
 
@@ -622,6 +637,24 @@ mod tests {
         // ...and effective stability picks it up for the corruption and
         // uniqueness comparisons.
         assert_eq!(effective_stability(70, &items, &[]), 80);
+    }
+
+    #[test]
+    fn a_completed_stability_set_shifts_the_corruption_line() {
+        // Two Deep Sea members complete the set: its bonus joins the net
+        // modifier alongside the profiles and effects. Magic members
+        // contribute no profile, so the whole lift is the set's...
+        let items = vec![deep_sea_member(), deep_sea_member()];
+        assert_eq!(net_stability_modifier(&items), balance::DEEP_SEA_STABILITY);
+        // ...and effective stability picks it up for the corruption and
+        // uniqueness comparisons.
+        assert_eq!(
+            effective_stability(60, &items, &[]),
+            60 + balance::DEEP_SEA_STABILITY
+        );
+        // One member completes nothing.
+        let single = vec![deep_sea_member()];
+        assert_eq!(net_stability_modifier(&single), 0);
     }
 
     #[test]

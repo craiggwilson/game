@@ -61,6 +61,28 @@ impl fmt::Display for Slot {
     }
 }
 
+/// The named item set an item belongs to.
+///
+/// Every item belongs to exactly one set, and an equipped set reaching its
+/// completion threshold grants the bonus its [`crate::catalog`] definition
+/// carries. The demo catalog's six sets; the content phases add more on
+/// this schema.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum SetId {
+    /// The Blightbound poison set.
+    Blightbound,
+    /// The Deep Sea Connection stability set.
+    DeepSea,
+    /// The Era 6 Relics single-item set: the Elixir's save is its own power.
+    Era6Relics,
+    /// The Massive Rift solar/lunar offense set.
+    MassiveRift,
+    /// The Petrificant Guard resistance set.
+    Petrificant,
+    /// The Singularity single-item set: the Chaos Orb's power is its own.
+    Singularity,
+}
+
 /// Equipment carried by a character entity.
 ///
 /// Items are kept on the character rather than as separate entities because
@@ -127,7 +149,9 @@ pub struct Enemy {
 /// stability, weight, and energy-pressure identity (see [`ItemArchetype`]),
 /// an energy modifier that scales essence gains, a condition that corruption
 /// permanently degrades, and the combat effects the item grants (see
-/// [`crate::items`]). The effective energy modifier is
+/// [`crate::items`]). Every item also belongs to exactly one named [`SetId`]:
+/// enough equipped members complete the set and grant its bonus (see
+/// [`crate::catalog`]). The effective energy modifier is
 /// `energy_modifier * condition / 100`, so degradation also shrinks the
 /// item's contribution to energy growth. Combat effects and the archetype
 /// profile are not scaled by condition — an item keeps fighting at any
@@ -145,6 +169,9 @@ pub struct Item {
     /// Percentage modifier applied to energy gains at full condition
     /// (e.g. `20` means +20% essence).
     pub energy_modifier: i32,
+    /// The named set this item belongs to; equipped members count toward the
+    /// set's completion (design decision 9, `item-sets`).
+    pub set: SetId,
     /// The body-part slot this item is worn in, or `None` for an item
     /// carried in the backpack instead of equipped.
     pub slot: Option<Slot>,
@@ -160,12 +187,18 @@ impl Item {
     /// One-handed; see [`Item::with_two_handed`] for the two-handed mark.
     /// `slot` is `None` for an item meant to be carried in the backpack.
     #[must_use]
-    pub const fn new(energy_modifier: i32, archetype: ItemArchetype, slot: Option<Slot>) -> Self {
+    pub const fn new(
+        energy_modifier: i32,
+        archetype: ItemArchetype,
+        set: SetId,
+        slot: Option<Slot>,
+    ) -> Self {
         Self {
             archetype,
             condition: 100,
             effects: Vec::new(),
             energy_modifier,
+            set,
             slot,
             two_handed: false,
         }

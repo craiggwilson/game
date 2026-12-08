@@ -15,6 +15,7 @@
 use bevy::ecs::component::Component;
 
 use crate::balance;
+use crate::catalog;
 use crate::combat::{self, Reward};
 use crate::components::{Health, Item, UniquenessState};
 use crate::itemization;
@@ -438,10 +439,11 @@ impl Battle {
     ///
     /// The formation keeps the order it was given in; the first entry is
     /// the frontmost enemy. The player's equipped items shape the fight before
-    /// the first round: resistance bonuses are folded into the profile the
-    /// mitigation math already reads, so they need no phase of their own.
-    /// Granted attacks and potency are folded in where the volley is built,
-    /// since both depend on the loadout rather than on the profile.
+    /// the first round: item resistance bonuses and the completed sets'
+    /// resistance bonuses are folded into the profile the mitigation math
+    /// already reads, so they need no phase of their own. Granted attacks and
+    /// potency are folded in where the volley is built, since both depend on
+    /// the loadout rather than on the profile.
     #[must_use]
     pub fn new(player: PlayerCombatant, entries: Vec<EnemyEntry>) -> Self {
         let mut player = player;
@@ -449,6 +451,9 @@ impl Battle {
             player.items.iter().chain(&player.pack),
             &mut player.combatant.resistances,
         );
+        // Set completion counts equipped members only (design decision 6,
+        // `item-sets`), so the pack stays out of this fold.
+        catalog::apply_set_resistance(&player.items, &mut player.combatant.resistances);
         Self {
             enemies: entries
                 .into_iter()
@@ -632,15 +637,17 @@ fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
     let attacks = effective_loadout(battle);
     let stats = battle.player.stats;
     let uniqueness = battle.player.state.clone();
-    // The affinity's potency and any innate grants ride the same per-mille
-    // path as item effects, added on top of the (capped) item potency so a
-    // set bonus or an awakened power is never swallowed by the effect cap.
-    // The affinity reads the equipped loadout only: carried items grant no
-    // loadout identity (design decision 3, `backpack`).
+    // The affinity's, the completed sets', and any innate grants' potency
+    // ride the same per-mille path as item effects, added on top of the
+    // (capped) item potency so a set bonus or an awakened power is never
+    // swallowed by the effect cap. The affinity and the set bonuses read the
+    // equipped loadout only: carried items grant no loadout identity (design
+    // decision 3, `backpack`).
     let item_bonus = items::potency_bonus(battle.player.items.iter().chain(&battle.player.pack))
         + reward::innate_potency(&battle.player.innates)
         + itemization::affinity_bonus(&battle.player.items)
-            .map_or(0, |bonus| bonus.potency_permilles);
+            .map_or(0, |bonus| bonus.potency_permilles)
+        + catalog::set_potency_bonus(&battle.player.items);
     for attack in attacks {
         let Some(target) = battle.enemies.first_mut() else {
             // The formation is gone; the rest of the volley has nothing to
@@ -859,7 +866,7 @@ fn lose_health(target: &mut BattleCombatant, amount: i32) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::components::{ItemArchetype, Slot};
+    use crate::components::{ItemArchetype, SetId, Slot};
 
     fn poison() -> PoisonStatus {
         PoisonStatus {
@@ -1545,13 +1552,15 @@ mod tests {
     }
 
     /// An item carrying one effect, at full condition and no energy modifier,
-    /// so a test varies the effect and nothing else.
+    /// so a test varies the effect and nothing else. Singularity never
+    /// completes (threshold 0), so the fixture stays out of set-bonus math.
     fn item_with(kind: EffectKind) -> Item {
         Item {
             archetype: ItemArchetype::Physical,
             condition: 100,
             effects: vec![ItemEffect { kind, when: None }],
             energy_modifier: 0,
+            set: SetId::Singularity,
             slot: Some(Slot::Body),
             two_handed: false,
         }
@@ -1591,9 +1600,31 @@ mod tests {
                 }),
             }],
             energy_modifier: 0,
+            set: SetId::Singularity,
             slot: Some(Slot::Body),
             two_handed: false,
         }
+    }
+
+    /// A Massive Rift member with no effects of its own, so the set-bonus
+    /// tests vary completion and nothing else.
+    fn rift_member() -> Item {
+        Item::new(
+            0,
+            ItemArchetype::Physical,
+            SetId::MassiveRift,
+            Some(Slot::Body),
+        )
+    }
+
+    /// A Petrificant Guard member with no effects of its own.
+    fn petrificant_member() -> Item {
+        Item::new(
+            0,
+            ItemArchetype::Physical,
+            SetId::Petrificant,
+            Some(Slot::Body),
+        )
     }
 
     #[test]
@@ -1727,8 +1758,18 @@ mod tests {
         // scales a 10-potency strike to 14 (from 13 bare).
         let mut matched = Battle::new(
             carrying(vec![
-                Item::new(0, ItemArchetype::Physical, Some(Slot::Body)),
-                Item::new(0, ItemArchetype::Magic, Some(Slot::Body)),
+                Item::new(
+                    0,
+                    ItemArchetype::Physical,
+                    SetId::Singularity,
+                    Some(Slot::Body),
+                ),
+                Item::new(
+                    0,
+                    ItemArchetype::Magic,
+                    SetId::Singularity,
+                    Some(Slot::Body),
+                ),
             ]),
             vec![dummy()],
         );
@@ -1744,8 +1785,18 @@ mod tests {
         // bare player's 13 — the +1 is entirely the affinity.
         let mut unmatched = Battle::new(
             carrying(vec![
-                Item::new(0, ItemArchetype::Physical, Some(Slot::Body)),
-                Item::new(0, ItemArchetype::Physical, Some(Slot::Body)),
+                Item::new(
+                    0,
+                    ItemArchetype::Physical,
+                    SetId::Singularity,
+                    Some(Slot::Body),
+                ),
+                Item::new(
+                    0,
+                    ItemArchetype::Physical,
+                    SetId::Singularity,
+                    Some(Slot::Body),
+                ),
             ]),
             vec![dummy()],
         );
@@ -1787,8 +1838,8 @@ mod tests {
         // the bare player's 13 — the equipped pair lands at 14.
         let packed = PlayerCombatant {
             pack: vec![
-                Item::new(0, ItemArchetype::Physical, None),
-                Item::new(0, ItemArchetype::Magic, None),
+                Item::new(0, ItemArchetype::Physical, SetId::Singularity, None),
+                Item::new(0, ItemArchetype::Magic, SetId::Singularity, None),
             ],
             ..carrying(Vec::new())
         };
@@ -1799,6 +1850,53 @@ mod tests {
                 .first()
                 .map(|strike| strike.damage.power),
             Some(13)
+        );
+    }
+
+    #[test]
+    fn a_completed_set_folds_its_potency_into_the_strikes() {
+        // Two Massive Rift members complete the set: its +200 per-mille
+        // rides the same additive path as the affinity, on top of the capped
+        // energy factor. Two physical members match no affinity, so the whole
+        // lift is the set's: the focused 10-potency strike lands at 15, where
+        // the same pair from no set lands at 13.
+        let mut rift = Battle::new(carrying(vec![rift_member(), rift_member()]), vec![dummy()]);
+        assert_eq!(resolve_battle(&mut rift), BattleResult::Stalemate);
+        assert_eq!(
+            player_strikes_of(rift.trace.first().expect("one round logged"))
+                .first()
+                .map(|strike| strike.damage.power),
+            Some(15)
+        );
+    }
+
+    #[test]
+    fn a_completed_set_folds_its_resistance_into_the_profile() {
+        // Two Petrificant members complete the set before the first round:
+        // its +4 physical resistance lands on the profile the mitigation
+        // math reads.
+        let battle = Battle::new(
+            carrying(vec![petrificant_member(), petrificant_member()]),
+            vec![dummy()],
+        );
+        assert_eq!(
+            battle
+                .player
+                .combatant
+                .resistances
+                .response(DamageType::Physical),
+            DamageResponse::Resistant(
+                balance::DEFAULT_RESISTANCE + balance::PETRIFICANT_RESISTANCE
+            )
+        );
+        // A type no completed set covers is untouched.
+        assert_eq!(
+            battle
+                .player
+                .combatant
+                .resistances
+                .response(DamageType::Solar),
+            DamageResponse::Resistant(balance::DEFAULT_RESISTANCE)
         );
     }
 
@@ -1986,6 +2084,7 @@ mod tests {
                         condition: 100,
                         effects: Vec::new(),
                         energy_modifier: 0,
+                        set: SetId::Singularity,
                         slot: Some(Slot::Body),
                         two_handed: false,
                     }],

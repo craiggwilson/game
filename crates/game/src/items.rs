@@ -177,6 +177,25 @@ pub fn potency_bonus<'a>(items: impl IntoIterator<Item = &'a Item>) -> i32 {
         .min(balance::MAX_ITEM_POTENCY_PERMILLES)
 }
 
+/// Adds `amount` flat resistance to one damage type's response.
+///
+/// Stacking is additive. Immunity is left alone: it already removes the whole
+/// hit, so a bonus on top of it changes nothing. Shared by the item effect
+/// fold ([`apply_resistance`]) and the set-bonus fold
+/// ([`crate::catalog::apply_set_resistance`]).
+pub const fn add_resistance(resistances: &mut Resistances, damage_type: DamageType, amount: i32) {
+    let reinforced = match resistances.response(damage_type) {
+        DamageResponse::Immune => return,
+        DamageResponse::Resistant(reduction) => DamageResponse::Resistant(reduction + amount),
+    };
+    match damage_type {
+        DamageType::Lunar => resistances.lunar = reinforced,
+        DamageType::Physical => resistances.physical = reinforced,
+        DamageType::Poison => resistances.poison = reinforced,
+        DamageType::Solar => resistances.solar = reinforced,
+    }
+}
+
 /// Adds the given items' resistance bonuses to a resistance profile.
 ///
 /// Stacking across items is additive. Immunity is left alone: it already
@@ -195,16 +214,7 @@ pub fn apply_resistance<'a>(
         else {
             continue;
         };
-        let reinforced = match resistances.response(damage_type) {
-            DamageResponse::Immune => continue,
-            DamageResponse::Resistant(reduction) => DamageResponse::Resistant(reduction + amount),
-        };
-        match damage_type {
-            DamageType::Lunar => resistances.lunar = reinforced,
-            DamageType::Physical => resistances.physical = reinforced,
-            DamageType::Poison => resistances.poison = reinforced,
-            DamageType::Solar => resistances.solar = reinforced,
-        }
+        add_resistance(resistances, damage_type, amount);
     }
 }
 
@@ -212,7 +222,7 @@ pub fn apply_resistance<'a>(
 mod tests {
     use super::*;
     use crate::battle::Shield;
-    use crate::components::{ItemArchetype, Slot};
+    use crate::components::{ItemArchetype, SetId, Slot};
 
     fn combatant(physical: i32, magical: i32) -> BattleCombatant {
         let mut combatant = BattleCombatant::new(20, magical, physical, 0);
@@ -223,6 +233,9 @@ mod tests {
 
     fn item_with(kind: EffectKind) -> Item {
         Item {
+            // Singularity never completes (threshold 0), so the fixture
+            // stays out of set-bonus math.
+            set: SetId::Singularity,
             archetype: ItemArchetype::Physical,
             condition: 100,
             effects: vec![ItemEffect { kind, when: None }],
@@ -349,7 +362,12 @@ mod tests {
         );
         // An item carrying no combat effects grants nothing.
         assert_eq!(
-            granted_attacks(&[Item::new(0, ItemArchetype::Physical, Some(Slot::Body))]),
+            granted_attacks(&[Item::new(
+                0,
+                ItemArchetype::Physical,
+                SetId::Singularity,
+                Some(Slot::Body)
+            )]),
             Vec::new()
         );
     }
@@ -363,7 +381,12 @@ mod tests {
             balance::MAX_ITEM_POTENCY_PERMILLES
         );
         assert_eq!(
-            potency_bonus(&[Item::new(0, ItemArchetype::Physical, Some(Slot::Body))]),
+            potency_bonus(&[Item::new(
+                0,
+                ItemArchetype::Physical,
+                SetId::Singularity,
+                Some(Slot::Body)
+            )]),
             0
         );
     }

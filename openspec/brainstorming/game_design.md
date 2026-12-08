@@ -28,6 +28,10 @@
       between pack and slots and active potion use join the follow-up
       inventory pass.
     - **Set Bonuses**: Synergy between multiple items of the same set.
+      Implemented by `item-sets`: items belong to named sets, and equipping a
+      set's threshold grants its bonus (Potency / Stability / Resistance
+      shapes); the Balanced Alignment affinity coexists as an elemental
+      pairing. The content phases grow the catalog on this schema.
 - **Item Diversity**:
     - **Types**: Physical vs. Magic items.
     - **Attributes**: Damage, Defense, Resistance, and other combat-related stats.

@@ -199,7 +199,7 @@ const fn scaled_gain(base: i32, modifier: i32) -> i32 {
 mod tests {
     use super::*;
     use crate::balance;
-    use crate::components::{ItemArchetype, Slot};
+    use crate::components::{ItemArchetype, SetId, Slot};
     use crate::items::ItemEffect;
 
     fn blank_stats(solar: i32, lunar: i32, stability: i32) -> CharacterStats {
@@ -353,7 +353,8 @@ mod tests {
     }
 
     /// An item carrying the purification charm effect — a ring, the same
-    /// slot as the roster's Era 6 Elixir.
+    /// slot as the roster's Era 6 Elixir, and the same single-item set: its
+    /// save is its own power, so the fixture stays out of set-bonus math.
     fn charm() -> Item {
         Item {
             archetype: ItemArchetype::Magic,
@@ -363,6 +364,7 @@ mod tests {
                 when: None,
             }],
             energy_modifier: 0,
+            set: SetId::Era6Relics,
             slot: Some(Slot::Ring),
             two_handed: false,
         }
@@ -406,8 +408,18 @@ mod tests {
     #[test]
     fn item_degradation_is_permanent_and_scales_with_instability() {
         let mut items = vec![
-            Item::new(20, ItemArchetype::Physical, Some(Slot::Body)),
-            Item::new(0, ItemArchetype::Physical, Some(Slot::Body)),
+            Item::new(
+                20,
+                ItemArchetype::Physical,
+                SetId::Singularity,
+                Some(Slot::Body),
+            ),
+            Item::new(
+                0,
+                ItemArchetype::Physical,
+                SetId::Singularity,
+                Some(Slot::Body),
+            ),
         ];
         let calm = blank_stats(10, 0, 50);
         let hot = blank_stats(80, 0, 50); // 30 points unstable
@@ -446,7 +458,12 @@ mod tests {
         assert_eq!(stats, blank_stats(10, 5, 40));
 
         // +20% item at full condition.
-        let items = vec![Item::new(20, ItemArchetype::Physical, Some(Slot::Body))];
+        let items = vec![Item::new(
+            20,
+            ItemArchetype::Physical,
+            SetId::Singularity,
+            Some(Slot::Body),
+        )];
         apply_reward(&mut stats, &reward, &items);
         assert_eq!(stats, blank_stats(22, 11, 40));
 
@@ -457,6 +474,7 @@ mod tests {
             condition: 50,
             effects: Vec::new(),
             energy_modifier: 20,
+            set: SetId::Singularity,
             slot: Some(Slot::Body),
             two_handed: false,
         }];

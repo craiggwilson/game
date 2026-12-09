@@ -462,6 +462,9 @@ impl Playback {
             START_MAGICAL_SHIELD,
             START_PHYSICAL_SHIELD,
         );
+        // Attrition: the bar's full width is the run's budget, and it opens at
+        // the Health carried into this fight.
+        self.player_view.health = self.run.health;
         self.foe_views = self
             .stage
             .foes

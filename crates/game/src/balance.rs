@@ -267,15 +267,21 @@ pub const WAVE_BASE_HEALTH: i32 = 14;
 /// Extra Health each enemy gains per wave.
 ///
 /// Lowered from 6 by the balance pass: at 6 the slope outran additive item
-/// damage and stalled the demo arc at wave 12. The slope stays monotonic and
-/// uncapped — a run still ends — it just ends where a run reads as a run.
-pub const WAVE_HEALTH_PER_WAVE: i32 = 4;
+/// damage and stalled the demo arc at wave 12. Lowered again by the
+/// persistent-health re-tune: with Health persisting across waves, the slope
+/// sets how fast late battles drag, and a flatter slope keeps attrition
+/// gradual enough that one Health budget reads as a run.
+pub const WAVE_HEALTH_PER_WAVE: i32 = 2;
 
 /// Potency each enemy of the first wave strikes with.
 pub const WAVE_BASE_POTENCY: i32 = 3;
 
 /// Waves per +1 potency each enemy gains.
-pub const WAVE_POTENCY_EVERY: i32 = 3;
+///
+/// Slowed from 3 by the persistent-health re-tune: enemy potency is the damage
+/// that grinds the carried Health budget down, so a gentler slope keeps the
+/// attrition gradual over a ~12-wave run instead of spiking mid-run.
+pub const WAVE_POTENCY_EVERY: i32 = 7;
 
 /// Shield points (each layer) enemies of the first wave start with.
 pub const WAVE_BASE_SHIELD: i32 = 8;

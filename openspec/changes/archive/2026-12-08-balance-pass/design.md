@@ -7,6 +7,11 @@ as intended" means. After `catalog-expansion` it reads 11 waves cleared,
 defeat wave 12 — down from 33/34 before the pool grew. This change diagnoses
 why and retunes toward a target trajectory.
 
+> **Superseded (2026-12-08):** the `persistent-health` change made Health
+> persist across waves and re-tuned the balance, retiring this fresh-body
+> committed trajectory (clear 11, defeat 12 no longer reproduces). The current
+> arc is recorded in the `persistent-health` change's design.
+
 ## Diagnosis (the 11-wave run, seed 0x55)
 
 1. **The auto-picker has no build intent.** `pick_offer` takes the *first*

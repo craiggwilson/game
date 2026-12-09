@@ -64,3 +64,44 @@ as `balance-pass`.
   corruption reachability — moved only as far as the probe demands.
 - Probe method: same sweep/probe harness as `balance-pass`; commit the new arc
   and record the trajectory in this change's archive.
+
+## Re-tune result *(balance)*
+
+Three constants moved. The budget lever alone proved too blunt — a flat budget
+scales steeply against compounding enemy damage (probe: budget 40 falls wave 6,
+budget 80 falls wave 8) — so the re-tune weakens enemy damage and lifts the
+budget together instead.
+
+- `START_HEALTH` (both frontends): 40 → 60 — the run's Health budget. The lever
+  list above named `BATTLE_START_HEALTH`, but the player's budget is the
+  frontends' `START_HEALTH` (the core default only fills stat blocks that set
+  none), so that is the constant moved. *(Vetoable.)*
+- `WAVE_POTENCY_EVERY`: 3 → 7 — enemy potency is the damage that grinds the
+  carried budget, so a gentler slope keeps attrition gradual.
+- `WAVE_HEALTH_PER_WAVE`: 4 → 2 — a flatter Health slope keeps late battles
+  from dragging.
+
+`BATTLE_START_HEALTH` and corruption reachability were left alone; the probe did
+not demand them.
+
+Probe trajectory (seed 0x55, `--fast`, fresh save), defeat wave by step:
+budget 40 / potency 3 / health 4 → wave 6; budget 80 / potency 3 / health 4 →
+wave 8; budget 60 / potency 5 / health 2 → wave 10; budget 60 / potency 7 /
+health 2 → wave 12 (final).
+
+The final arc clears 11 waves and falls at wave 12, matching the retired
+fresh-body arc's depth, with every beat still landing: Massive Rift completes by
+wave 4, corruption at wave 5, the Era 6 Elixir answered at wave 11's reward,
+and Uniqueness ascension at wave 12 before attrition ends the run. This
+supersedes the `balance-pass` committed trajectory — the body is no longer
+rebuilt fresh each fight, so that arc no longer reproduces.
+
+## Test adjustments *(tests)*
+
+None needed. Carried Health rides the existing `&run` / `&mut run` arguments, so
+no `player_combatant` / `carry_back` signature changed and no caller moved. The
+wave-scaling tests still hold under the new slopes (monotonicity intact; w10000
+Health 20,012 > 14,000, potency 4,293 > 1,200). Two new example tests cover the
+attrition model (health persists across a fight; `carry_back` writes the ending
+Health home). Full gate: 170 core + 6 example tests green, clippy strict and
+fmt clean.

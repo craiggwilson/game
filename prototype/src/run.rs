@@ -20,8 +20,9 @@ use game::wave;
 pub const STRIKE_PAUSE_MS: u64 = 300;
 /// Pacing: pause after a full round resolves, in milliseconds.
 pub const ROUND_PAUSE_MS: u64 = 700;
-/// The player's starting Health, rebuilt fresh for every battle.
-pub const START_HEALTH: i32 = 40;
+/// The player's starting Health. Health persists across waves (attrition), so
+/// this is the run's whole Health budget; a fresh run begins at it.
+pub const START_HEALTH: i32 = 60;
 /// The player's starting magical shield.
 pub const START_MAGICAL_SHIELD: i32 = 6;
 /// The player's starting physical shield.
@@ -52,13 +53,17 @@ pub struct Stage {
 
 /// The player state that carries from battle to battle.
 ///
-/// The body (Health, shields, base attack) is rebuilt fresh for each fight; what
-/// persists is the loadout, the innate grants, the accrued essence, and the
-/// lifecycle state.
+/// Health persists across waves — a run is attrition against its Health budget
+/// (design decision 1, `persistent-health`). Shields and base attack are
+/// rebuilt fresh for each fight; what also persists is the loadout, the innate
+/// grants, the accrued essence, and the lifecycle state.
 pub struct Run {
     /// Names of every reward taken (items and innate abilities), in order, for
     /// the end-of-run summary.
     pub acquired: Vec<&'static str>,
+    /// Current Health, carried from fight to fight; a fresh run starts at
+    /// `START_HEALTH`.
+    pub health: i32,
     /// Innate abilities awakened at milestones: permanent grants that are not
     /// items, folded into combat and stability by the core.
     pub innates: Vec<InnateAbility>,
@@ -74,10 +79,11 @@ pub struct Run {
 }
 
 impl Run {
-    /// A fresh run: no items, no essence, at base stability.
+    /// A fresh run: no items, no essence, at base stability, full Health.
     pub const fn new() -> Self {
         Self {
             acquired: Vec::new(),
+            health: START_HEALTH,
             innates: Vec::new(),
             items: Vec::new(),
             pack: Vec::new(),
@@ -219,6 +225,7 @@ pub fn item_line(item: &Item) -> String {
 /// left un-folded so effective stability is recomputed (not compounded) each
 /// fight. Takes the battle by value so the loadout and state move across.
 pub fn carry_back(run: &mut Run, battle: Battle) {
+    run.health = battle.player.combatant.health.current;
     run.stats.solar = battle.player.stats.solar;
     run.stats.lunar = battle.player.stats.lunar;
     run.state = battle.player.state;
@@ -267,17 +274,21 @@ pub fn offers_for(wave_index: i32) -> Vec<RewardChoice> {
 
 /// Builds the player's battle state from the carried-over run.
 ///
-/// The body is fresh (full Health and shields); the loadout, pack, innate
-/// grants, essence, and lifecycle state carry over. Effective stability folds
-/// the loadout's, the pack's aura, and the innates' modifiers into the stats
-/// the combat math reads, mirroring the ECS systems.
+/// Health carries over from the previous fight (attrition); shields and base
+/// attack are rebuilt fresh. The loadout, pack, innate grants, essence, and
+/// lifecycle state carry over. Effective stability folds the loadout's, the
+/// pack's aura, and the innates' modifiers into the stats the combat math
+/// reads, mirroring the ECS systems.
 pub fn player_combatant(run: &Run) -> PlayerCombatant {
-    let combatant = BattleCombatant::new(
-        START_HEALTH,
+    let mut combatant = BattleCombatant::new(
+        run.health,
         START_MAGICAL_SHIELD,
         START_PHYSICAL_SHIELD,
         BASE_POTENCY,
     );
+    // Attrition model: the carried Health is the current; the maximum stays the
+    // run's budget, so the bar shows attrition and any future heal caps at full.
+    combatant.health.max = START_HEALTH;
     let stats = CharacterStats::new(
         run.stats.solar,
         run.stats.lunar,

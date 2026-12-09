@@ -43,8 +43,9 @@ use game::rules::CharacterStats;
 use game::wave;
 use serde::{Deserialize, Serialize};
 
-/// The player's starting Health, rebuilt fresh for every battle.
-const START_HEALTH: i32 = 40;
+/// The player's starting Health. Health persists across waves (attrition), so
+/// this is the run's whole Health budget; a fresh run begins at it.
+const START_HEALTH: i32 = 60;
 /// The player's starting magical shield.
 const START_MAGICAL_SHIELD: i32 = 6;
 /// The player's starting physical shield.
@@ -65,27 +66,29 @@ const STRIKE_PAUSE_MS: u64 = 300;
 /// Pacing: pause after a full round resolves, in milliseconds.
 const ROUND_PAUSE_MS: u64 = 700;
 /// This frontend's fixed run seed. Offers are a pure function of this seed
-/// and the wave index, so every run replays the same arc. The seed was tuned
-/// for the weight-only arc — corrupted wave 5, elixir wave 6, saved wave 7,
-/// fell wave 13; body-part slots and the Deep Sea Charm each shifted the
-/// offer stream without moving the ending: the seed-0x55 arc answers the
-/// Era 6 Elixir at wave 2's reward, corrupts at wave 5, saves via Uniqueness
-/// during wave 6, and falls at wave 7. (The charm is offered three times but
-/// never picked in seven waves: auto-pick prefers equipment-fit, and the
-/// loadout always has room.) Change it to see a different one (the tuning
-/// lever for the corruption beat timing).
+/// and the wave index, so every run replays the same arc. Under the
+/// persistent-health re-tune the seed-0x55 arc clears 11 waves and falls at
+/// wave 12: Massive Rift completes early, the run corrupts at wave 5, the Era
+/// 6 Elixir is answered at wave 11's reward, and the character ascends to
+/// Uniqueness at wave 12 before attrition ends the run. Change it to see a
+/// different offer stream (the tuning lever for the corruption and Uniqueness
+/// beat timing).
 const RUN_SEED: u64 = 0x55;
 
 /// The player state that carries from battle to battle.
 ///
-/// The body (Health, shields, base attack) is rebuilt fresh for each fight; what
-/// persists is the loadout, the pack, the innate grants, the accrued essence,
-/// and the lifecycle state.
+/// Health persists across waves — a run is attrition against its Health budget
+/// (design decision 1, `persistent-health`). Shields and base attack are
+/// rebuilt fresh for each fight; what also persists is the loadout, the pack,
+/// the innate grants, the accrued essence, and the lifecycle state.
 #[derive(Debug)]
 struct Run {
     /// Names of every reward taken (items and innate abilities), in order, for
     /// the end-of-run summary.
     acquired: Vec<&'static str>,
+    /// Current Health, carried from fight to fight; a fresh run starts at
+    /// `START_HEALTH` and the sanctum resets it.
+    health: i32,
     /// Innate abilities awakened at milestones: permanent grants that are not
     /// items, folded into combat and stability by the core.
     innates: Vec<InnateAbility>,
@@ -114,10 +117,11 @@ struct Stage {
 }
 
 impl Run {
-    /// A fresh run: no items, no essence, at base stability.
+    /// A fresh run: no items, no essence, at base stability, full Health.
     const fn new() -> Self {
         Self {
             acquired: Vec::new(),
+            health: START_HEALTH,
             innates: Vec::new(),
             items: Vec::new(),
             pack: Vec::new(),
@@ -232,17 +236,21 @@ fn fight(run: &mut Run, stage: &Stage, fast: bool) -> BattleResult {
 
 /// Builds the player's battle state from the carried-over run.
 ///
-/// The body is fresh (full Health and shields); the loadout, pack, innate
-/// grants, essence, and lifecycle state carry over. Effective stability folds
-/// the loadout's, the pack's aura, and the innates' modifiers into the stats
-/// the combat math reads, mirroring the ECS systems.
+/// Health carries over from the previous fight (attrition); shields and base
+/// attack are rebuilt fresh. The loadout, pack, innate grants, essence, and
+/// lifecycle state carry over. Effective stability folds the loadout's, the
+/// pack's aura, and the innates' modifiers into the stats the combat math
+/// reads, mirroring the ECS systems.
 fn player_combatant(run: &Run) -> PlayerCombatant {
-    let combatant = BattleCombatant::new(
-        START_HEALTH,
+    let mut combatant = BattleCombatant::new(
+        run.health,
         START_MAGICAL_SHIELD,
         START_PHYSICAL_SHIELD,
         BASE_POTENCY,
     );
+    // Attrition model: the carried Health is the current; the maximum stays the
+    // run's budget, so the bar shows attrition and any future heal caps at full.
+    combatant.health.max = START_HEALTH;
     let stats = CharacterStats::new(
         run.stats.solar,
         run.stats.lunar,
@@ -265,10 +273,12 @@ fn player_combatant(run: &Run) -> PlayerCombatant {
 
 /// Carries the post-battle player state back into the run.
 ///
-/// Only solar/lunar essence and lifecycle state carry over; base stability is
-/// left un-folded so effective stability is recomputed (not compounded) each
-/// fight. Takes the battle by value so the loadout and state move across.
+/// Health (the attrition budget), solar/lunar essence, and lifecycle state
+/// carry over; base stability is left un-folded so effective stability is
+/// recomputed (not compounded) each fight. Takes the battle by value so the
+/// loadout and state move across.
 fn carry_back(run: &mut Run, battle: Battle) {
+    run.health = battle.player.combatant.health.current;
     run.stats.solar = battle.player.stats.solar;
     run.stats.lunar = battle.player.stats.lunar;
     run.state = battle.player.state;
@@ -982,5 +992,38 @@ mod tests {
         ];
         let chosen = pick_offer(&run, &offers);
         assert_eq!(chosen.map(|offer| offer.name), Some("first charm"));
+    }
+
+    #[test]
+    fn health_persists_across_a_fight() {
+        // A fresh run opens at the full Health budget.
+        let mut run = Run::new();
+        assert_eq!(run.health, START_HEALTH);
+
+        // The carried Health is the combatant's current and the budget is its
+        // maximum, so the bar shows attrition; shields open full regardless of
+        // the carried Health (they are a per-wave buffer, design decision 1).
+        run.health = START_HEALTH - 15;
+        let combatant = player_combatant(&run);
+        assert_eq!(combatant.combatant.health.current, START_HEALTH - 15);
+        assert_eq!(combatant.combatant.health.max, START_HEALTH);
+        assert_eq!(
+            combatant.combatant.physical_shield.current,
+            START_PHYSICAL_SHIELD
+        );
+        assert_eq!(
+            combatant.combatant.magical_shield.current,
+            START_MAGICAL_SHIELD
+        );
+    }
+
+    #[test]
+    fn carry_back_writes_the_fights_ending_health_home() {
+        // A fight's ending Health is what carries into the next fight.
+        let mut run = Run::new();
+        let mut battle = Battle::new(player_combatant(&run), stage_at(1).foes.clone());
+        battle.player.combatant.health.current = 17;
+        carry_back(&mut run, battle);
+        assert_eq!(run.health, 17);
     }
 }

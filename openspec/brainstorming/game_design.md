@@ -131,3 +131,24 @@ To support multiple presentation layers (Text, TUI, Visual) without performance 
   unchanged: an empty unlock set replays the same offers.
 - **Characters are deferred**: the sanctum is where they will live later; this
   change lays the shard economy and the two unlock lanes they will spend from.
+
+### 2026-12-08: Combat agency — autobattling as a setting, potions first
+
+- **Autobattling becomes a config setting, not the only mode** (Craig). The game
+  supports autobattling *and* human agency during combat — applying/throwing
+  potions first, with choosing which enemy to attack and retreating as later
+  expansions of the same agency layer.
+- **Health persists across waves** (`persistent-health` change): the run becomes
+  attrition — a fight's ending Health carries into the next, shields reset per
+  battle, the sanctum fully heals. This re-tunes the archived balance pass and
+  replaces its committed arc, and it is what makes between-wave healing mean
+  something.
+- **Active potion use** (`active-potion-use` change, builds on the above):
+  consumable potions on a dedicated belt — healing, purifying, potency buff —
+  usable between waves (the manage phase) and in combat. Autobattling keeps a
+  defensive policy — auto-consume a healing potion when death is almost upon us.
+  Potions come from a starting kit, the reward lane, and a sanctum shop.
+- **Deliberately noted, not yet built**: auto-battling an *offensive* consumable
+  throw has no obvious policy and will take extra effort; target selection and
+  retreating join the agency layer later. Making carried trigger items (e.g.
+  Plaguecharm) actively usable belongs to this same layer.

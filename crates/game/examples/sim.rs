@@ -179,6 +179,7 @@ fn equipped_player() -> PlayerCombatant {
         potency: 8,
     }];
     PlayerCombatant {
+        autobattle: true,
         combatant,
         innates: Vec::new(),
         items: vec![
@@ -224,6 +225,8 @@ fn equipped_player() -> PlayerCombatant {
             }]),
         ],
         pack: Vec::new(),
+        potency_buff: 0,
+        potions: Vec::new(),
         stats: CharacterStats::new(10, 5, 60),
         state: UniquenessState::Blank,
     }
@@ -260,6 +263,7 @@ fn mixed_player() -> PlayerCombatant {
         },
     ];
     PlayerCombatant {
+        autobattle: true,
         combatant,
         innates: Vec::new(),
         items: vec![Item::new(
@@ -269,6 +273,8 @@ fn mixed_player() -> PlayerCombatant {
             Some(Slot::Body),
         )],
         pack: Vec::new(),
+        potency_buff: 0,
+        potions: Vec::new(),
         // Stability 40 puts the corruption margin at signature 60, which the
         // Wisp's hoard crosses on its own.
         stats: CharacterStats::new(10, 5, 40),

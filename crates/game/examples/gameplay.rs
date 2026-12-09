@@ -34,12 +34,13 @@ use game::battle::{
 };
 use game::catalog;
 use game::combat::effective_power_with_item_bonus;
-use game::components::{Item, UniquenessState};
+use game::components::{Health, Item, UniquenessState};
 use game::itemization;
 use game::items::{EffectKind, potency_bonus};
 use game::meta::{self, PerkId, RelicId, SaveSlot};
+use game::potions::{self, Potion, PotionId};
 use game::reward::{self, InnateAbility, Rarity, RewardChoice, RewardKind};
-use game::rules::CharacterStats;
+use game::rules::{self, CharacterStats};
 use game::wave;
 use serde::{Deserialize, Serialize};
 
@@ -66,13 +67,13 @@ const STRIKE_PAUSE_MS: u64 = 300;
 /// Pacing: pause after a full round resolves, in milliseconds.
 const ROUND_PAUSE_MS: u64 = 700;
 /// This frontend's fixed run seed. Offers are a pure function of this seed
-/// and the wave index, so every run replays the same arc. Under the
-/// persistent-health re-tune the seed-0x55 arc clears 11 waves and falls at
-/// wave 12: Massive Rift completes early, the run corrupts at wave 5, the Era
-/// 6 Elixir is answered at wave 11's reward, and the character ascends to
-/// Uniqueness at wave 12 before attrition ends the run. Change it to see a
-/// different offer stream (the tuning lever for the corruption and Uniqueness
-/// beat timing).
+/// and the wave index, so every run replays the same arc. Under the potion
+/// layer the seed-0x55 arc clears 17 waves and falls at wave 18: the run
+/// corrupts at wave 5 (answered by wave 6's Purifying Locket), ascends to
+/// Uniqueness by wave 7, Massive Rift completes at wave 7's reward, the Era
+/// 6 Elixir is offered at wave 12, and the belt's healing potions save the
+/// run at waves 13 and 16 before attrition ends it. Change it to see a
+/// different offer stream (the tuning lever for the beat timing).
 const RUN_SEED: u64 = 0x55;
 
 /// The player state that carries from battle to battle.
@@ -83,9 +84,12 @@ const RUN_SEED: u64 = 0x55;
 /// the innate grants, the accrued essence, and the lifecycle state.
 #[derive(Debug)]
 struct Run {
-    /// Names of every reward taken (items and innate abilities), in order, for
-    /// the end-of-run summary.
+    /// Names of every reward taken (items, innate abilities, and potions),
+    /// in order, for the end-of-run summary.
     acquired: Vec<&'static str>,
+    /// The autobattle setting: gates the auto-drink policy (design decision
+    /// 6, `active-potion-use`); combat stays fully auto either way.
+    autobattle: bool,
     /// Current Health, carried from fight to fight; a fresh run starts at
     /// `START_HEALTH` and the sanctum resets it.
     health: i32,
@@ -97,6 +101,12 @@ struct Run {
     /// The backpack: items carried instead of equipped, folding their explicit
     /// effects as an aura.
     pack: Vec<Item>,
+    /// A potency buff readied between waves: the next fight's rest-of-battle
+    /// attack bonus (0 when none is readied).
+    potency_buff: i32,
+    /// The potion belt: carried consumables, capped by the balance capacity
+    /// (design decision 2, `active-potion-use`).
+    potions: Vec<Potion>,
     /// Lifecycle state carried between fights.
     state: UniquenessState,
     /// Accrued energy and base stability.
@@ -117,14 +127,19 @@ struct Stage {
 }
 
 impl Run {
-    /// A fresh run: no items, no essence, at base stability, full Health.
+    /// A fresh run: no items, no essence, at base stability, full Health. The
+    /// belt starts empty; [`begin_run`] fills it with the starting kit and any
+    /// shop carry.
     const fn new() -> Self {
         Self {
             acquired: Vec::new(),
+            autobattle: true,
             health: START_HEALTH,
             innates: Vec::new(),
             items: Vec::new(),
             pack: Vec::new(),
+            potency_buff: 0,
+            potions: Vec::new(),
             state: UniquenessState::Blank,
             stats: CharacterStats::new(0, 0, BASE_STABILITY),
             unlocked_relics: Vec::new(),
@@ -145,7 +160,7 @@ fn sanctum(fast: bool) {
     let mut slot = load_slot();
     let mut chosen: Option<PerkId> = None;
     loop {
-        let mut run = begin_run(&slot, chosen);
+        let mut run = begin_run(&mut slot, chosen);
         let cleared = play_run(&mut run, fast);
         // The run's score is the waves it reached — the wave it fell on
         // counts, so the typical arc (falls at 12) earns the bootstrap.
@@ -160,11 +175,28 @@ fn sanctum(fast: bool) {
 }
 
 /// Begins a run from the save slot: the unlocked relics set the offer pool
-/// (design decision 10), and the chosen perk rides the run's innate list
-/// from wave one (design decision 9).
-fn begin_run(slot: &SaveSlot, chosen: Option<PerkId>) -> Run {
+/// (design decision 10), the chosen perk rides the run's innate list from
+/// wave one (design decision 9), and the belt takes the fixed starting kit
+/// plus the shop carry — what does not fit stays in the carry for later runs
+/// (design decision 4, `active-potion-use`).
+fn begin_run(slot: &mut SaveSlot, chosen: Option<PerkId>) -> Run {
     let mut run = Run::new();
     run.unlocked_relics.clone_from(&slot.unlocked_relics);
+    run.potions = potions::starting_kit();
+    // The carry empties from the front while the belt has room; the rest
+    // stays for later runs.
+    while let Some(id) = slot.carried_potions.first().copied() {
+        if !potions::carry(&mut run.potions, Potion::new(id)) {
+            break;
+        }
+        slot.carried_potions.remove(0);
+    }
+    if !slot.carried_potions.is_empty() {
+        println!(
+            "\n{} shop potion(s) stay in the carry — the belt is full",
+            slot.carried_potions.len()
+        );
+    }
     if let Some(perk) = chosen {
         let definition = meta::perk_definition(perk);
         run.innates.push(definition.innate);
@@ -186,7 +218,110 @@ fn play_run(run: &mut Run, fast: bool) -> i32 {
         if !play_stage(run, &stage, index, fast) {
             return index - 1;
         }
+        manage_between_waves(run);
         index += 1;
+    }
+}
+
+/// The between-wave step (design decision 7, `active-potion-use`): the
+/// carried potions in numbered menu lines, `s` or EOF continues — a `--fast`
+/// run never stalls on the menu.
+fn manage_between_waves(run: &mut Run) {
+    if run.potions.is_empty() {
+        return;
+    }
+    loop {
+        print_belt_menu(run);
+        let Some(line) = prompt_line() else {
+            return;
+        };
+        match line.trim() {
+            "" | "s" => return,
+            input => use_potion(run, input),
+        }
+    }
+}
+
+/// Prints the between-wave menu: the carried Health, the readied buff, the
+/// belt's potions in numbered lines, and the continue exit.
+fn print_belt_menu(run: &Run) {
+    println!("\n=== BETWEEN WAVES ===");
+    println!(
+        "Health: {}/{} · belt: {}",
+        run.health,
+        START_HEALTH,
+        belt_summary(run)
+    );
+    if run.potency_buff > 0 {
+        println!("  a potency buff is readied for the next fight");
+    }
+    for (index, potion) in run.potions.iter().enumerate() {
+        let definition = potions::potion_definition(potion.id);
+        println!(
+            "  [{}] {} — {}",
+            index + 1,
+            definition.name,
+            definition.blurb
+        );
+    }
+    println!("  [s] continue to the next wave");
+}
+
+/// The belt's potions as display names, for the menu header.
+fn belt_summary(run: &Run) -> String {
+    run.potions
+        .iter()
+        .map(|potion| potions::potion_definition(potion.id).name)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Acts on a between-wave menu number: drinks the belt's potion at that
+/// index. Healing restores Health capped at the budget; purifying cleanses
+/// corruption and stays on the belt when there is none to cleanse; potency
+/// readies the next fight's buff and stays on the belt when one is already
+/// readied.
+fn use_potion(run: &mut Run, input: &str) {
+    let Some(number) = input.parse::<usize>().ok() else {
+        println!("  ? not a command");
+        return;
+    };
+    let Some(index) = number.checked_sub(1) else {
+        println!("  ? not a command");
+        return;
+    };
+    let Some(potion) = run.potions.get(index).copied() else {
+        println!("  ? not a command");
+        return;
+    };
+    match potion.id {
+        PotionId::Healing => {
+            let mut health = Health {
+                current: run.health,
+                max: START_HEALTH,
+            };
+            let restored = potions::heal(&mut health, balance::HEALING_POTION_RESTORE);
+            run.health = health.current;
+            potions::consume(&mut run.potions, index);
+            println!("  you drink — +{restored} health (now {})", run.health);
+        }
+        PotionId::Purifying => match rules::purify(&run.state) {
+            Some(state) => {
+                run.state = state;
+                potions::consume(&mut run.potions, index);
+                println!("  you drink — the corruption cleanses");
+            }
+            None => println!("  there is no corruption to cleanse — the potion stays on the belt"),
+        },
+        PotionId::Potency => {
+            if run.potency_buff > 0 {
+                println!("  a potency buff is already readied — the potion stays on the belt");
+                return;
+            }
+            run.potency_buff = balance::POTENCY_POTION_PERMILLES;
+            potions::consume(&mut run.potions, index);
+            println!("  you drink — the next fight strikes harder");
+        }
     }
 }
 
@@ -262,10 +397,13 @@ fn player_combatant(run: &Run) -> PlayerCombatant {
         ),
     );
     PlayerCombatant {
+        autobattle: run.autobattle,
         combatant,
         innates: run.innates.clone(),
         items: run.items.clone(),
         pack: run.pack.clone(),
+        potency_buff: run.potency_buff,
+        potions: run.potions.clone(),
         stats,
         state: run.state.clone(),
     }
@@ -273,9 +411,11 @@ fn player_combatant(run: &Run) -> PlayerCombatant {
 
 /// Carries the post-battle player state back into the run.
 ///
-/// Health (the attrition budget), solar/lunar essence, and lifecycle state
-/// carry over; base stability is left un-folded so effective stability is
-/// recomputed (not compounded) each fight. Takes the battle by value so the
+/// Health (the attrition budget), solar/lunar essence, the belt as the fight
+/// left it (auto-drinks spent from it), and lifecycle state carry over; base
+/// stability is left un-folded so effective stability is recomputed (not
+/// compounded) each fight, and the readied potency buff dies with the battle
+/// (design decision 3, `active-potion-use`). Takes the battle by value so the
 /// loadout and state move across.
 fn carry_back(run: &mut Run, battle: Battle) {
     run.health = battle.player.combatant.health.current;
@@ -283,6 +423,8 @@ fn carry_back(run: &mut Run, battle: Battle) {
     run.stats.lunar = battle.player.stats.lunar;
     run.state = battle.player.state;
     run.items = battle.player.items;
+    run.potions = battle.player.potions;
+    run.potency_buff = 0;
 }
 
 /// Generates the wave's seeded offers, prints them, and auto-picks: among the
@@ -327,6 +469,9 @@ fn pick_offer<'a>(run: &Run, offers: &'a [RewardChoice]) -> Option<&'a RewardCho
             RewardKind::Item(item) => {
                 itemization::equip_rejection(&run.items, item, run.stats.stability).is_none()
             }
+            // A potion fits while the belt has room (design decision 2,
+            // `active-potion-use`); it scores nothing against a build.
+            RewardKind::Potion(_) => run.potions.len() < balance::POTION_BELT_CAPACITY,
         };
         if !fits {
             continue;
@@ -405,7 +550,9 @@ fn left_behind_reason(
 
 /// Applies the chosen reward: innate abilities awaken permanently; items
 /// route through the core's equip check first, then the pack, and are left
-/// behind only when neither accepts them (design decision 5, `backpack`).
+/// behind only when neither accepts them (design decision 5, `backpack`);
+/// potions belt, and a full belt leaves the potion behind (design decision
+/// 2, `active-potion-use`).
 fn apply_choice(run: &mut Run, offer: &RewardChoice) {
     match &offer.reward {
         RewardKind::Innate(ability) => {
@@ -416,6 +563,7 @@ fn apply_choice(run: &mut Run, offer: &RewardChoice) {
             run.innates.push(*ability);
             run.acquired.push(ability.name);
         }
+        RewardKind::Potion(potion) => take_potion(run, *potion),
         RewardKind::Item(item) => {
             let carried = itemization::total_weight(&run.items);
             let candidate = balance::archetype_weight(item.archetype);
@@ -463,6 +611,30 @@ fn apply_choice(run: &mut Run, offer: &RewardChoice) {
     }
 }
 
+/// Belts the chosen potion, or reports the belt full and leaves it behind
+/// (design decision 2, `active-potion-use`).
+fn take_potion(run: &mut Run, potion: PotionId) {
+    let definition = potions::potion_definition(potion);
+    if potions::carry(&mut run.potions, Potion::new(potion)) {
+        run.acquired.push(definition.name);
+        println!(
+            "  acquired {} ({}) — belted ({}/{})",
+            definition.name,
+            definition.blurb,
+            run.potions.len(),
+            balance::POTION_BELT_CAPACITY
+        );
+    } else {
+        println!(
+            "  acquired {} ({}) — belt full ({}/{}), left behind",
+            definition.name,
+            definition.blurb,
+            run.potions.len(),
+            balance::POTION_BELT_CAPACITY
+        );
+    }
+}
+
 /// Prints one resolved round: the player's snapshot, every strike, and any
 /// triggered item effects, with pacing sleeps between them.
 fn print_round(round: &RoundLog, fast: bool) {
@@ -475,6 +647,12 @@ fn print_round(round: &RoundLog, fast: bool) {
         round.signature,
         round.enemies_remaining,
     );
+    for drink in &round.auto_drinks {
+        println!(
+            "     you drink a healing potion — +{} health",
+            drink.restored
+        );
+    }
     for strike in &round.strikes {
         print_strike(strike);
         pause(STRIKE_PAUSE_MS, fast);
@@ -547,7 +725,8 @@ fn strike_preview(run: &Run) -> i32 {
     let bonus = potency_bonus(run.items.iter().chain(&run.pack))
         + reward::innate_potency(&run.innates)
         + itemization::affinity_bonus(&run.items).map_or(0, |affinity| affinity.potency_permilles)
-        + catalog::set_potency_bonus(&run.items);
+        + catalog::set_potency_bonus(&run.items)
+        + run.potency_buff;
     effective_power_with_item_bonus(BASE_POTENCY, &stats, &run.state, bonus)
 }
 
@@ -599,9 +778,13 @@ fn banner() {
 /// The save file's path: one slot, one file.
 const SAVE_PATH: &str = "savegame.json";
 
-/// The save file's shape: the slot as plain JSON.
+/// The save file's shape: the slot as plain JSON. The potion carry defaults
+/// to empty, so a file from before the potion layer loads without losing
+/// the rest of the slot.
 #[derive(Deserialize, Serialize)]
 struct SaveFile {
+    #[serde(default)]
+    carried_potions: Vec<String>,
     shards: i32,
     unlocked_perks: Vec<String>,
     unlocked_relics: Vec<String>,
@@ -620,10 +803,11 @@ fn load_slot() -> SaveSlot {
 fn load_saved(file: SaveFile) -> SaveSlot {
     let slot = from_file(file);
     println!(
-        "save loaded: {} shard(s) · {} relic(s) · {} perk(s) unlocked",
+        "save loaded: {} shard(s) · {} relic(s) · {} perk(s) unlocked · {} potion(s) carried",
         slot.shards,
         slot.unlocked_relics.len(),
-        slot.unlocked_perks.len()
+        slot.unlocked_perks.len(),
+        slot.carried_potions.len()
     );
     slot
 }
@@ -648,6 +832,11 @@ fn save_slot(slot: &SaveSlot) {
 /// The slot as the file's shape.
 fn to_file(slot: &SaveSlot) -> SaveFile {
     SaveFile {
+        carried_potions: slot
+            .carried_potions
+            .iter()
+            .map(|potion| potion_name(*potion).to_owned())
+            .collect(),
         shards: slot.shards,
         unlocked_perks: slot
             .unlocked_perks
@@ -666,6 +855,11 @@ fn to_file(slot: &SaveSlot) -> SaveFile {
 /// back to the known unlocks rather than failing the load.
 fn from_file(file: SaveFile) -> SaveSlot {
     SaveSlot {
+        carried_potions: file
+            .carried_potions
+            .into_iter()
+            .filter_map(|name| parse_potion(&name))
+            .collect(),
         shards: file.shards,
         unlocked_perks: file
             .unlocked_perks
@@ -704,6 +898,18 @@ fn parse_perk(name: &str) -> Option<PerkId> {
         .find(|perk| perk_name(*perk) == name)
 }
 
+/// A potion's display name: its definition's name is the save's identity.
+const fn potion_name(potion: PotionId) -> &'static str {
+    potions::potion_definition(potion).name
+}
+
+/// The potion a saved name refers to, if the catalog knows it.
+fn parse_potion(name: &str) -> Option<PotionId> {
+    potions::ALL_POTIONS
+        .into_iter()
+        .find(|potion| potion_name(*potion) == name)
+}
+
 // The spend menu (design decision 11): the shard balance, the unlock
 // catalog, the perk choice, and the run/quit exits.
 
@@ -714,9 +920,9 @@ enum MenuExit {
     Quit,
 }
 
-/// The spend menu: numbers buy (1–6 relics, 7–9 perks); an owned perk's
-/// number instead chooses it for the next run. `s` starts the next run, `q`
-/// quits; EOF on input quits, so `--fast` runs are scriptable.
+/// The spend menu: numbers buy (1–6 relics, 7–9 perks, 10–12 potions); an
+/// owned perk's number instead chooses it for the next run. `s` starts the
+/// next run, `q` quits; EOF on input quits, so `--fast` runs are scriptable.
 fn spend_menu(slot: &mut SaveSlot, chosen: &mut Option<PerkId>) -> MenuExit {
     loop {
         print_spend_menu(slot, *chosen);
@@ -732,8 +938,8 @@ fn spend_menu(slot: &mut SaveSlot, chosen: &mut Option<PerkId>) -> MenuExit {
     }
 }
 
-/// Prints the spend menu: the balance, the relic and perk catalogs with
-/// their costs and states, and the exits.
+/// Prints the spend menu: the balance, the relic, perk, and potion catalogs
+/// with their costs and states, the potion carry, and the exits.
 fn print_spend_menu(slot: &SaveSlot, chosen: Option<PerkId>) {
     println!("\n=== THE SANCTUM ===");
     println!("Artifact Shards: {}", slot.shards);
@@ -773,6 +979,21 @@ fn print_spend_menu(slot: &SaveSlot, chosen: Option<PerkId>) {
             definition.innate.blurb
         );
     }
+    println!("\nPotions — the repeatable lane: bought potions ride the next run's belt:");
+    for (index, potion) in potions::ALL_POTIONS.into_iter().enumerate() {
+        let definition = potions::potion_definition(potion);
+        println!(
+            "  [{}] {} — {} ({} shards)",
+            index + meta::ALL_RELICS.len() + meta::ALL_PERKS.len() + 1,
+            definition.name,
+            definition.blurb,
+            definition.cost
+        );
+    }
+    println!(
+        "\nCarry: {} potion(s) awaiting the next run's belt",
+        slot.carried_potions.len()
+    );
     println!("\n[s] start the next run · [q] quit · a number buys (an owned perk is chosen)");
 }
 
@@ -785,8 +1006,8 @@ fn prompt_line() -> Option<String> {
     }
 }
 
-/// Acts on a menu number: 1–6 buy a relic, 7–9 buy a perk; an owned perk's
-/// number instead chooses it for the next run.
+/// Acts on a menu number: 1–6 buy a relic, 7–9 buy a perk, 10–12 buy a
+/// potion; an owned perk's number instead chooses it for the next run.
 fn apply_purchase(slot: &mut SaveSlot, chosen: &mut Option<PerkId>, input: &str) {
     let Some(number) = input.parse::<usize>().ok() else {
         println!("  ? not a command");
@@ -801,6 +1022,12 @@ fn apply_purchase(slot: &mut SaveSlot, chosen: &mut Option<PerkId>, input: &str)
         return;
     }
     let Some(perk) = meta::ALL_PERKS.get(index - meta::ALL_RELICS.len()) else {
+        if let Some(potion) =
+            potions::ALL_POTIONS.get(index - meta::ALL_RELICS.len() - meta::ALL_PERKS.len())
+        {
+            buy_potion(slot, *potion);
+            return;
+        }
         println!("  ? not a command");
         return;
     };
@@ -855,6 +1082,29 @@ fn buy_perk(slot: &mut SaveSlot, perk: PerkId) {
         None => println!(
             "  cannot unlock {} — {} shards needed",
             definition.innate.name, definition.cost
+        ),
+    }
+}
+
+/// Buys a potion: the repeatable lane (design decision 4,
+/// `active-potion-use`) — each purchase debits the cost and carries one more
+/// into the next run's belt; a refusal names the failed rule.
+fn buy_potion(slot: &mut SaveSlot, potion: PotionId) {
+    let definition = potions::potion_definition(potion);
+    match meta::try_buy_potion(slot, potion) {
+        Some(next) => {
+            *slot = next;
+            save_slot(slot);
+            println!(
+                "  bought {} ({}) — carried into the next run ({} in the carry)",
+                definition.name,
+                definition.blurb,
+                slot.carried_potions.len()
+            );
+        }
+        None => println!(
+            "  cannot buy {} — {} shards needed",
+            definition.name, definition.cost
         ),
     }
 }
@@ -1025,5 +1275,132 @@ mod tests {
         battle.player.combatant.health.current = 17;
         carry_back(&mut run, battle);
         assert_eq!(run.health, 17);
+    }
+
+    /// A potion offer for the routing tests.
+    fn potion_offer(potion: PotionId) -> RewardChoice {
+        let definition = potions::potion_definition(potion);
+        RewardChoice {
+            blurb: definition.blurb,
+            name: definition.name,
+            rarity: Some(Rarity::Common),
+            reward: RewardKind::Potion(potion),
+        }
+    }
+
+    /// A run whose belt holds `count` healing potions.
+    fn run_with_belt(count: usize) -> Run {
+        let mut run = Run::new();
+        for _ in 0..count {
+            run.potions.push(Potion::new(PotionId::Healing));
+        }
+        run
+    }
+
+    #[test]
+    fn a_potion_reward_belts_while_the_belt_has_room() {
+        // The routing takes the potion onto the belt (design decision 2,
+        // `active-potion-use`): the auto-picker fits it, and applying it
+        // belts it and records it in the ledger.
+        let mut run = Run::new();
+        let offers = [potion_offer(PotionId::Healing)];
+        let chosen = pick_offer(&run, &offers);
+        assert_eq!(chosen.map(|offer| offer.name), Some("Healing Potion"));
+        apply_choice(&mut run, chosen.expect("the pick"));
+        assert_eq!(run.potions.len(), 1);
+        assert_eq!(run.acquired, vec!["Healing Potion"]);
+    }
+
+    #[test]
+    fn a_full_belt_leaves_the_potion_behind() {
+        // Belt full: the potion does not fit the auto-picker's first pass;
+        // the first-offer fallback still picks it, and applying it reports
+        // the belt full — the offer is left behind, mirroring the pack rule.
+        let mut run = run_with_belt(balance::POTION_BELT_CAPACITY);
+        let offers = [potion_offer(PotionId::Potency)];
+        let chosen = pick_offer(&run, &offers).expect("the first-offer fallback");
+        apply_choice(&mut run, chosen);
+        assert_eq!(run.potions.len(), balance::POTION_BELT_CAPACITY);
+        assert!(run.acquired.is_empty());
+    }
+
+    #[test]
+    fn between_wave_drinking_restores_health_capped_at_the_budget() {
+        // The between-wave step heals through the core rule: a wounded run
+        // closes the gap up to START_HEALTH and never overshoots it, and the
+        // spent potion leaves the belt.
+        let mut run = run_with_belt(1);
+        run.health = START_HEALTH - 30;
+        use_potion(&mut run, "1");
+        assert_eq!(run.health, START_HEALTH - 10);
+        assert!(run.potions.is_empty());
+
+        let mut full = run_with_belt(1);
+        full.health = START_HEALTH;
+        use_potion(&mut full, "1");
+        assert_eq!(full.health, START_HEALTH);
+    }
+
+    #[test]
+    fn the_purifying_potion_stays_on_the_belt_without_corruption() {
+        // Purification refuses — without spending the potion — on a state
+        // the rule cannot cleanse, and cleanses a corrupted one.
+        let mut run = run_with_belt(1);
+        run.potions[0] = Potion::new(PotionId::Purifying);
+        use_potion(&mut run, "1");
+        assert_eq!(run.potions.len(), 1);
+
+        run.state = UniquenessState::Corrupted;
+        use_potion(&mut run, "1");
+        assert_eq!(run.state, UniquenessState::Blank);
+        assert!(run.potions.is_empty());
+    }
+
+    #[test]
+    fn a_readied_potency_buff_fights_and_spends() {
+        // The between-wave potency potion readies the next fight's buff;
+        // the fight's combatant carries it, and the buff dies with the
+        // battle (design decision 3, `active-potion-use`).
+        let mut run = run_with_belt(1);
+        run.potions[0] = Potion::new(PotionId::Potency);
+        use_potion(&mut run, "1");
+        assert_eq!(run.potency_buff, balance::POTENCY_POTION_PERMILLES);
+        assert!(run.potions.is_empty());
+
+        let mut battle = Battle::new(player_combatant(&run), stage_at(1).foes.clone());
+        assert_eq!(
+            battle.player.potency_buff,
+            balance::POTENCY_POTION_PERMILLES
+        );
+        carry_back(&mut run, battle);
+        assert_eq!(run.potency_buff, 0);
+    }
+
+    #[test]
+    fn a_second_potency_potion_stays_on_the_belt_while_one_is_readied() {
+        // One buff at a time: the second potion refuses without spending.
+        let mut run = run_with_belt(2);
+        run.potions[0] = Potion::new(PotionId::Potency);
+        run.potions[1] = Potion::new(PotionId::Potency);
+        use_potion(&mut run, "1");
+        use_potion(&mut run, "2");
+        assert_eq!(run.potions.len(), 1);
+    }
+
+    #[test]
+    fn the_begin_run_fills_the_belt_from_the_kit_and_the_carry() {
+        // The starting kit plus the shop carry ride the belt from wave one;
+        // what does not fit stays in the carry for later runs (design
+        // decision 4, `active-potion-use`).
+        let mut slot = SaveSlot {
+            carried_potions: vec![PotionId::Healing, PotionId::Potency],
+            shards: 0,
+            unlocked_perks: Vec::new(),
+            unlocked_relics: Vec::new(),
+        };
+        let run = begin_run(&mut slot, None);
+        // The kit's two potions plus one carried potion fill the belt.
+        assert_eq!(run.potions.len(), balance::POTION_BELT_CAPACITY);
+        assert_eq!(slot.carried_potions, vec![PotionId::Potency]);
     }
 }

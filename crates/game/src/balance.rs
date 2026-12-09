@@ -239,6 +239,39 @@ pub const INNATE_POTENCY_PERMILLES: i32 = 100;
 /// Stability an innate ability may grant.
 pub const INNATE_STABILITY: i32 = 8;
 
+// The potion layer (`active-potion-use`). Probe targets chosen with the
+// change, recorded in its design doc; vetoable one-constant edits.
+
+/// Potions the potion belt carries.
+///
+/// A small belt (design decision 2, `active-potion-use`): potions ride a
+/// dedicated count-capped space, separate from the backpack, so consumables
+/// never contest pack positions or enter the aura fold.
+pub const POTION_BELT_CAPACITY: usize = 3;
+
+/// Health a healing potion restores, capped at the target's maximum.
+///
+/// A third of the run's Health budget (60 at the frontends' start): the
+/// headline recovery under persistent Health, meaningful between waves under
+/// attrition without erasing it.
+pub const HEALING_POTION_RESTORE: i32 = 20;
+
+/// Attack potency a potency potion grants for the rest of the battle, in
+/// per-mille.
+///
+/// Above the largest single item effect and in the set-bonus range: a
+/// consumable spike worth a belt position, kept to the simplest meaningful
+/// shape — no round-decay timer (design decision 3).
+pub const POTENCY_POTION_PERMILLES: i32 = 200;
+
+/// Health fraction (per-mille of maximum) below which the autobattler drinks
+/// a healing potion before the enemy phase.
+///
+/// "Death is almost upon us" approximated by a threshold rather than
+/// predicting the killing blow (design decision 5): at 300, a 60-budget
+/// character drinks below 18 Health.
+pub const AUTO_DRINK_HEALTH_PERMILLES: i32 = 300;
+
 // The meta layer (`meta-progression`). Deep runs discover Artifact Shards:
 // the first drop sits where a typical arc ends, so one run bootstraps the
 // meta, and the interval keeps later shards earned, not granted.

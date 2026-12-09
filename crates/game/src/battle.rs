@@ -20,6 +20,7 @@ use crate::combat::{self, Reward};
 use crate::components::{Health, Item, UniquenessState};
 use crate::itemization;
 use crate::items::{self, EffectKind, ItemEffect, ShieldKind};
+use crate::potions::{self, PotionBelt};
 use crate::reward::{self, InnateAbility};
 use crate::rules::{self, CharacterStats};
 
@@ -398,6 +399,10 @@ pub struct Enemy {
 /// per round.
 #[derive(Debug, Clone)]
 pub struct PlayerCombatant {
+    /// The autobattle setting: gates the auto-drink policy (design decision
+    /// 6, `active-potion-use`). Combat stays fully automatic either way; the
+    /// flag is the seam the deferred human-agency layer hangs from.
+    pub autobattle: bool,
     /// The player's body.
     pub combatant: BattleCombatant,
     /// Innate abilities granted at milestones: permanent grants that are not
@@ -414,6 +419,16 @@ pub struct PlayerCombatant {
     /// and never degrade — the pack is safe storage (design decision 4,
     /// `backpack`).
     pub pack: Vec<Item>,
+    /// A potency buff readied before the fight (a potion drunk between
+    /// waves): attack power for the rest of this battle, folded into the same
+    /// additive per-mille path the item bonuses use, with no round decay
+    /// (design decision 3, `active-potion-use`). Zero when none is readied;
+    /// it dies with the battle.
+    pub potency_buff: i32,
+    /// The potion belt carried into the fight: consumables the autobattle
+    /// policy may drink (design decision 2, `active-potion-use`). Potions
+    /// occupy no slot and never enter the aura fold.
+    pub potions: PotionBelt,
     /// Energy and stability driving the energy factor.
     pub stats: CharacterStats,
     /// Lifecycle state; corruption and transformation modify potency.
@@ -518,6 +533,14 @@ pub struct ItemTrigger {
     pub target: String,
 }
 
+/// One auto-drink event: the autobattler consumed a healing potion before
+/// the enemy phase (design decision 5, `active-potion-use`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AutoDrink {
+    /// Health the drink restored: the gap it closed, capped at maximum.
+    pub restored: i32,
+}
+
 /// One resolved round, captured so a simulation or renderer can show the
 /// progression without re-running the battle.
 ///
@@ -526,6 +549,8 @@ pub struct ItemTrigger {
 /// standing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoundLog {
+    /// Auto-drink events that fired, in the order they resolved.
+    pub auto_drinks: Vec<AutoDrink>,
     /// Enemies still standing at the end of the round.
     pub enemies_remaining: usize,
     /// Triggered item effects that fired, in the order they resolved.
@@ -642,12 +667,14 @@ fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
     // (capped) item potency so a set bonus or an awakened power is never
     // swallowed by the effect cap. The affinity and the set bonuses read the
     // equipped loadout only: carried items grant no loadout identity (design
-    // decision 3, `backpack`).
+    // decision 3, `backpack`). The readied potency buff joins the same
+    // additive path (design decision 3, `active-potion-use`).
     let item_bonus = items::potency_bonus(battle.player.items.iter().chain(&battle.player.pack))
         + reward::innate_potency(&battle.player.innates)
         + itemization::affinity_bonus(&battle.player.items)
             .map_or(0, |bonus| bonus.potency_permilles)
-        + catalog::set_potency_bonus(&battle.player.items);
+        + catalog::set_potency_bonus(&battle.player.items)
+        + battle.player.potency_buff;
     for attack in attacks {
         let Some(target) = battle.enemies.first_mut() else {
             // The formation is gone; the rest of the volley has nothing to
@@ -788,13 +815,38 @@ fn poison_ticks(battle: &mut Battle, log: &mut RoundLog) {
     collect_the_fallen(battle);
 }
 
+/// The autobattler's defensive sip: before the enemy phase, a near-death
+/// player carrying a healing potion drinks one and restores Health (design
+/// decision 5, `active-potion-use`). A pure function of the battle state and
+/// the belt — the policy check ([`potions::should_auto_drink`]) and the
+/// effect rules ([`potions::heal`], [`potions::consume`]) — so the core stays
+/// deterministic.
+fn auto_drink(battle: &mut Battle, log: &mut RoundLog) {
+    let player = &mut battle.player;
+    if !potions::should_auto_drink(&player.combatant.health, &player.potions, player.autobattle) {
+        return;
+    }
+    // The policy already checked the belt carries a healing potion, so the
+    // lookup cannot miss; the fallback keeps the round resolvable regardless.
+    let Some(index) = potions::find_healing(&player.potions) else {
+        return;
+    };
+    let restored = potions::heal(
+        &mut player.combatant.health,
+        balance::HEALING_POTION_RESTORE,
+    );
+    potions::consume(&mut player.potions, index);
+    log.auto_drinks.push(AutoDrink { restored });
+}
+
 /// Resolves a battle to its end: rounds until the formation is cleared or
 /// the player falls.
 ///
 /// Each round runs poison ticks, the equipped items' triggered effects, the
-/// player's strike at the frontmost surviving enemy, a counterattack from
-/// every survivor, and one energy and lifecycle tick — in that order. The
-/// whole progression lands on [`Battle::trace`].
+/// player's strike at the frontmost surviving enemy, the autobattle's
+/// auto-drink (before the enemy phase, when the formation still stands), a
+/// counterattack from every survivor, and one energy and lifecycle tick — in
+/// that order. The whole progression lands on [`Battle::trace`].
 pub fn resolve_battle(battle: &mut Battle) -> BattleResult {
     let mut result = BattleResult::Stalemate;
     while battle.round < balance::MAX_BATTLE_ROUNDS {
@@ -807,6 +859,9 @@ pub fn resolve_battle(battle: &mut Battle) -> BattleResult {
         // A cleared formation has nobody left to strike back.
         let cleared = battle.enemies.is_empty();
         if !cleared {
+            // The drink lands before the enemy phase: a sip that arrives
+            // after the killing blow is no save at all.
+            auto_drink(battle, &mut log);
             enemies_strike(battle, &mut log);
         }
         let fallen = battle.player.combatant.health.current <= 0;
@@ -833,6 +888,7 @@ pub fn resolve_battle(battle: &mut Battle) -> BattleResult {
 /// The end-of-round snapshot a [`RoundLog`] starts from.
 fn round_log(battle: &Battle) -> RoundLog {
     RoundLog {
+        auto_drinks: Vec::new(),
         enemies_remaining: battle.enemies.len(),
         item_triggers: Vec::new(),
         player_health: battle.player.combatant.health.current,
@@ -867,6 +923,7 @@ fn lose_health(target: &mut BattleCombatant, amount: i32) -> i32 {
 mod tests {
     use super::*;
     use crate::components::{ItemArchetype, SetId, Slot};
+    use crate::potions::{Potion, PotionId};
 
     fn poison() -> PoisonStatus {
         PoisonStatus {
@@ -884,6 +941,7 @@ mod tests {
 
     fn player(health: i32, solar: i32, lunar: i32, stability: i32) -> PlayerCombatant {
         PlayerCombatant {
+            autobattle: true,
             combatant: BattleCombatant::new(
                 health,
                 balance::BATTLE_START_MAGICAL_SHIELD,
@@ -893,6 +951,8 @@ mod tests {
             innates: Vec::new(),
             items: Vec::new(),
             pack: Vec::new(),
+            potency_buff: 0,
+            potions: Vec::new(),
             stats: CharacterStats::new(solar, lunar, stability),
             state: UniquenessState::Blank,
         }
@@ -2113,6 +2173,123 @@ mod tests {
         };
         let second = {
             let mut battle = Battle::new(player(60, 10, 5, 45), formation());
+            let result = resolve_battle(&mut battle);
+            (result, battle.round, battle.trace.clone())
+        };
+        assert_eq!(first, second);
+    }
+
+    /// A near-death player on a 60 Health budget — below the auto-drink
+    /// threshold — carrying the starting kit, against a heavy hitter whose
+    /// first blow would kill an undrinking player.
+    fn near_death_player() -> PlayerCombatant {
+        let mut player = player(5, 0, 0, 80);
+        player.combatant.health.max = 60;
+        player.potions = potions::starting_kit();
+        player
+    }
+
+    #[test]
+    fn the_readied_potency_buff_raises_attack_power_for_the_battle() {
+        // The +200 per-mille buff joins the additive path the item bonuses
+        // use: the focused player's 10-potency strike lands at 15 instead of
+        // the bare 13 — and it does not decay round over round.
+        let buffed = PlayerCombatant {
+            potency_buff: balance::POTENCY_POTION_PERMILLES,
+            ..player(500, 0, 0, 80)
+        };
+        let mut battle = Battle::new(buffed, vec![dummy()]);
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        let powers = |index: usize| {
+            player_strikes_of(battle.trace.get(index).expect("round logged"))
+                .first()
+                .map(|strike| strike.damage.power)
+        };
+        assert_eq!(powers(0), Some(15));
+        assert_eq!(powers(1), Some(15));
+    }
+
+    #[test]
+    fn the_autobattler_drinks_before_the_enemy_phase_when_near_death() {
+        // A 5 Health player below the threshold drinks the kit's healing
+        // potion before the enemy phase: +20 lands first, then the brute's
+        // blow takes 7 past the broken shield — the drink is what keeps the
+        // player alive past round one.
+        let mut battle = Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
+        resolve_battle(&mut battle);
+        let round = battle.trace.first().expect("one round logged");
+        assert_eq!(round.auto_drinks, vec![AutoDrink { restored: 20 }]);
+        // 5 + 20 restored, then 15 power minus the 8-point shield: 18.
+        assert_eq!(round.player_health, 18);
+        assert!(potions::find_healing(&battle.player.potions).is_none());
+        // An undrinking player would have fallen in round one.
+        assert!(battle.round > 1);
+    }
+
+    #[test]
+    fn no_auto_drink_at_or_above_the_threshold() {
+        // Exactly at the threshold (18 of 60): round one does not drink,
+        // and the brute's blow lands on the carried Health directly. (Later
+        // rounds may drink once Health falls below the threshold — that is
+        // the policy working, not an edge case.)
+        let mut player = near_death_player();
+        player.combatant.health.current = 18;
+        let mut battle = Battle::new(player, vec![EnemyEntry::new("Brute", 900, 15)]);
+        resolve_battle(&mut battle);
+        let round = battle.trace.first().expect("one round logged");
+        assert_eq!(round.auto_drinks, Vec::new());
+        assert_eq!(round.player_health, 11);
+    }
+
+    #[test]
+    fn no_auto_drink_without_a_healing_potion() {
+        // Near death but carrying no healing potion: nothing drinks, and
+        // the brute's blow ends the run in round one.
+        let mut player = near_death_player();
+        player.potions = vec![Potion::new(PotionId::Purifying)];
+        let mut battle = Battle::new(player, vec![EnemyEntry::new("Brute", 900, 15)]);
+        let result = resolve_battle(&mut battle);
+        assert_eq!(result, BattleResult::Defeat);
+        assert_eq!(battle.round, 1);
+        assert!(
+            battle
+                .trace
+                .first()
+                .is_some_and(|round| round.auto_drinks.is_empty())
+        );
+    }
+
+    #[test]
+    fn no_auto_drink_with_autobattling_off() {
+        // The setting suppresses the policy even below the threshold with a
+        // potion carried (design decision 6).
+        let mut player = near_death_player();
+        player.autobattle = false;
+        let mut battle = Battle::new(player, vec![EnemyEntry::new("Brute", 900, 15)]);
+        let result = resolve_battle(&mut battle);
+        assert_eq!(result, BattleResult::Defeat);
+        assert!(
+            battle
+                .trace
+                .first()
+                .is_some_and(|round| round.auto_drinks.is_empty())
+        );
+        assert!(potions::find_healing(&battle.player.potions).is_some());
+    }
+
+    #[test]
+    fn auto_drink_outcomes_are_deterministic() {
+        // The same state and potions replay the same trace: the policy is a
+        // pure function of the battle state.
+        let first = {
+            let mut battle =
+                Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
+            let result = resolve_battle(&mut battle);
+            (result, battle.round, battle.trace.clone())
+        };
+        let second = {
+            let mut battle =
+                Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
             let result = resolve_battle(&mut battle);
             (result, battle.round, battle.trace.clone())
         };

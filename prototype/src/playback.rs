@@ -14,12 +14,14 @@
 )]
 
 use bevy::prelude::*;
+use game::balance;
 use game::battle::{
     self, Battle, BattleResult, DamageReport, DamageType, ItemTrigger, RoundLog, Strike,
 };
 use game::components::{Item, UniquenessState};
 use game::itemization;
 use game::items::EffectKind;
+use game::potions;
 use game::reward::RewardChoice;
 
 use crate::run::{
@@ -63,7 +65,8 @@ pub enum Phase {
     /// Waiting for the player's 1-of-3 reward pick; the clock is frozen.
     Reward,
     /// The out-of-combat manage phase: the player swaps items between the
-    /// loadout and the pack; the clock is frozen (`inventory-swap`).
+    /// loadout and the pack and drinks potions from the belt; the clock is
+    /// frozen (`inventory-swap`, `active-potion-use`).
     Manage,
     /// Showing the end-of-run summary.
     Epilogue,
@@ -83,6 +86,8 @@ pub enum Layer {
 /// Which list the manage phase's selection reads.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ManageFocus {
+    /// The potion belt.
+    Belt,
     /// The equipped loadout.
     Loadout,
     /// The backpack.
@@ -315,11 +320,13 @@ impl Playback {
         matches!(self.phase, Phase::Manage)
     }
 
-    /// Switches the manage selection between the loadout and the pack.
+    /// Switches the manage selection between the loadout, the pack, and the
+    /// potion belt.
     pub fn switch_manage_focus(&mut self) {
         self.manage_focus = match self.manage_focus {
             ManageFocus::Loadout => ManageFocus::Pack,
-            ManageFocus::Pack => ManageFocus::Loadout,
+            ManageFocus::Pack => ManageFocus::Belt,
+            ManageFocus::Belt => ManageFocus::Loadout,
         };
         self.manage_selected = 0;
         self.refresh_manage();
@@ -386,6 +393,17 @@ impl Playback {
         self.refresh_manage();
     }
 
+    /// Drinks the selected belt potion during the manage phase, or reports
+    /// why the use was refused (design decision 7, `active-potion-use`).
+    pub fn drink_selected(&mut self) {
+        if self.manage_focus != ManageFocus::Belt {
+            return;
+        }
+        self.manage_notice = run::use_potion(&mut self.run, self.manage_selected);
+        self.clamp_manage_selection();
+        self.refresh_manage();
+    }
+
     /// Leaves the manage phase for the next wave's header.
     pub fn finish_manage(&mut self) {
         if self.in_manage() {
@@ -410,6 +428,7 @@ impl Playback {
     /// The focused manage list's length.
     const fn manage_len(&self) -> usize {
         match self.manage_focus {
+            ManageFocus::Belt => self.run.potions.len(),
             ManageFocus::Loadout => self.run.items.len(),
             ManageFocus::Pack => self.run.pack.len(),
         }
@@ -492,6 +511,19 @@ impl Playback {
     fn begin_round(&mut self) {
         if let Some(line) = self.current_round().map(round_header_line) {
             self.push_log(line);
+        }
+        // An auto-drink fired mid-round in the resolved battle; revealing it
+        // at the round's start keeps the Health bar in step with the snapshot
+        // (design decision 5, `active-potion-use`). The drinks are cloned out
+        // first so the view can be updated while the trace stays borrowed.
+        if let Some(drinks) = self.current_round().map(|round| round.auto_drinks.clone()) {
+            for drink in drinks {
+                self.player_view.health += drink.restored;
+                self.push_log(format!(
+                    "you drink a healing potion — +{} health",
+                    drink.restored
+                ));
+            }
         }
         self.phase = Phase::Strike;
         self.clock = STRIKE_SECS;
@@ -633,8 +665,8 @@ impl Playback {
     }
 }
 
-/// The manage phase's banner: both lists with the selection marked, the last
-/// action or rejection, and the keybindings.
+/// The manage phase's banner: all three lists with the selection marked, the
+/// last action or rejection, and the keybindings.
 fn manage_banner(playback: &Playback) -> String {
     let mut lines = vec!["=== MANAGE — out of combat ===".to_owned()];
     lines.push(manage_list(
@@ -649,10 +681,41 @@ fn manage_banner(playback: &Playback) -> String {
         playback.manage_focus == ManageFocus::Pack,
         playback.manage_selected,
     ));
+    lines.push(belt_list(playback));
     if !playback.manage_notice.is_empty() {
         lines.push(playback.manage_notice.clone());
     }
-    lines.push("[tab switch · ↑/↓ select · u unequip · e equip · enter continue]".to_owned());
+    lines.push(
+        "[tab switch · ↑/↓ select · u unequip · e equip · p drink · enter continue]".to_owned(),
+    );
+    lines.join("\n")
+}
+
+/// The belt's list lines: a header with its capacity, then each potion with
+/// the selection marked when the belt is focused.
+fn belt_list(playback: &Playback) -> String {
+    let focused = playback.manage_focus == ManageFocus::Belt;
+    let mut lines = vec![format!(
+        "belt ({}/{})",
+        playback.run.potions.len(),
+        balance::POTION_BELT_CAPACITY
+    )];
+    if playback.run.potions.is_empty() {
+        lines.push("  (empty)".to_owned());
+        return lines.join("\n");
+    }
+    for (index, potion) in playback.run.potions.iter().enumerate() {
+        let definition = potions::potion_definition(potion.id);
+        let marker = if focused && index == playback.manage_selected {
+            ">"
+        } else {
+            " "
+        };
+        lines.push(format!(
+            "  {marker} [{index}] {} — {}",
+            definition.name, definition.blurb
+        ));
+    }
     lines.join("\n")
 }
 

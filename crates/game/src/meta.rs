@@ -1,5 +1,5 @@
 //! The between-run meta layer (`meta-progression`): Artifact Shards, the
-//! save slot, and the two v1 unlock lanes.
+//! save slot, and the spend lanes.
 //!
 //! Death resets the character (design decision 1); the save slot persists.
 //! Deep runs discover **Artifact Shards** — a pure function of the waves
@@ -8,7 +8,9 @@
 //! runs on permanent unlocks: **era relics** that join the offer pool once
 //! discovered ([`crate::reward::offer_rewards`]), and **starting perks** that
 //! ride the existing innate machinery ([`crate::reward::InnateAbility`]) at
-//! run start.
+//! run start. The repeatable lane (design decision 4, `active-potion-use`)
+//! buys **potions** ([`crate::potions`]) into the carry: unlike the unlocks,
+//! potions are purchasable repeatedly, each purchase debiting its shard cost.
 //!
 //! The core stays pure: [`SaveSlot`] is plain data with no serde — the text
 //! example owns the file (design decision 8). [`relic_definition`] and
@@ -20,6 +22,7 @@ use crate::balance;
 use crate::battle::{Attack, DamageType, PoisonStatus};
 use crate::components::{Item, ItemArchetype, SetId, Slot};
 use crate::items::EffectKind;
+use crate::potions::{self, PotionId};
 use crate::reward::{self, InnateAbility};
 
 /// Every unlockable relic, in a stable order (the spend menu's numbering and
@@ -96,11 +99,16 @@ pub struct RelicDefinition {
     pub name: &'static str,
 }
 
-/// The save slot: the shard balance and the permanent unlocks, persisted
-/// between runs (design decision 8 — plain data; the example owns the file).
+/// The save slot: the shard balance, the permanent unlocks, and the potions
+/// carried between runs, persisted between runs (design decision 8 — plain
+/// data; the example owns the file).
+///
 /// Death resets the character; the slot survives.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SaveSlot {
+    /// The potions the shop sold into the carry: each run's belt takes what
+    /// fits, and the rest stays for later runs.
+    pub carried_potions: Vec<PotionId>,
     /// The Artifact Shard balance.
     pub shards: i32,
     /// The unlocked perks.
@@ -110,11 +118,13 @@ pub struct SaveSlot {
 }
 
 impl SaveSlot {
-    /// A fresh save: no shards, nothing unlocked. The first run on a fresh
-    /// save replays the committed arc — no unlocks to shift the offer pool.
+    /// A fresh save: no shards, nothing unlocked, no potions carried. The
+    /// first run on a fresh save replays the committed arc — no unlocks to
+    /// shift the offer pool.
     #[must_use]
     pub const fn new() -> Self {
         Self {
+            carried_potions: Vec::new(),
             shards: 0,
             unlocked_perks: Vec::new(),
             unlocked_relics: Vec::new(),
@@ -194,6 +204,7 @@ pub fn try_buy_relic(slot: &SaveSlot, relic: RelicId) -> Option<SaveSlot> {
     let mut unlocked_relics = slot.unlocked_relics.clone();
     unlocked_relics.push(relic);
     Some(SaveSlot {
+        carried_potions: slot.carried_potions.clone(),
         shards: slot.shards - cost,
         unlocked_perks: slot.unlocked_perks.clone(),
         unlocked_relics,
@@ -214,8 +225,31 @@ pub fn try_buy_perk(slot: &SaveSlot, perk: PerkId) -> Option<SaveSlot> {
     let mut unlocked_perks = slot.unlocked_perks.clone();
     unlocked_perks.push(perk);
     Some(SaveSlot {
+        carried_potions: slot.carried_potions.clone(),
         shards: slot.shards - cost,
         unlocked_perks,
+        unlocked_relics: slot.unlocked_relics.clone(),
+    })
+}
+
+/// Spends shards to buy `potion`, returning the updated slot.
+///
+/// Potions are the repeatable lane (design decision 4, `active-potion-use`):
+/// unlike the unlock lanes, an owned potion never blocks a purchase — each
+/// buy debits the potion's shard cost and carries one more into the next
+/// run's belt. `None` when the balance is short.
+#[must_use]
+pub fn try_buy_potion(slot: &SaveSlot, potion: PotionId) -> Option<SaveSlot> {
+    let cost = potions::potion_definition(potion).cost;
+    if slot.shards < cost {
+        return None;
+    }
+    let mut carried_potions = slot.carried_potions.clone();
+    carried_potions.push(potion);
+    Some(SaveSlot {
+        carried_potions,
+        shards: slot.shards - cost,
+        unlocked_perks: slot.unlocked_perks.clone(),
         unlocked_relics: slot.unlocked_relics.clone(),
     })
 }
@@ -352,6 +386,7 @@ mod tests {
     fn a_fresh_save_holds_nothing() {
         let slot = SaveSlot::new();
         assert_eq!(slot.shards, 0);
+        assert_eq!(slot.carried_potions, Vec::new());
         assert_eq!(slot.unlocked_relics, Vec::new());
         assert_eq!(slot.unlocked_perks, Vec::new());
     }
@@ -389,6 +424,7 @@ mod tests {
     #[test]
     fn a_spend_debits_the_balance_and_records_the_unlock() {
         let slot = SaveSlot {
+            carried_potions: Vec::new(),
             shards: 5,
             unlocked_perks: Vec::new(),
             unlocked_relics: Vec::new(),
@@ -411,6 +447,7 @@ mod tests {
         assert!(try_buy_perk(&slot, PerkId::Dawnmark).is_none());
         // A balance of exactly the cost affords it.
         let exact = SaveSlot {
+            carried_potions: Vec::new(),
             shards: relic_definition(RelicId::Era9Moonglass).cost,
             unlocked_perks: Vec::new(),
             unlocked_relics: Vec::new(),
@@ -422,6 +459,7 @@ mod tests {
     #[test]
     fn an_unlock_is_purchased_at_most_once() {
         let slot = SaveSlot {
+            carried_potions: Vec::new(),
             shards: 10,
             unlocked_perks: Vec::new(),
             unlocked_relics: vec![RelicId::Era1Keystone],
@@ -429,11 +467,52 @@ mod tests {
         assert!(try_buy_relic(&slot, RelicId::Era1Keystone).is_none());
         // The perk lane holds the same rule.
         let owned = SaveSlot {
+            carried_potions: Vec::new(),
             shards: 10,
             unlocked_perks: vec![PerkId::Stillheart],
             unlocked_relics: Vec::new(),
         };
         assert!(try_buy_perk(&owned, PerkId::Stillheart).is_none());
+    }
+
+    #[test]
+    fn a_potion_purchase_debits_the_balance_and_carries_repeatably() {
+        // The repeatable lane (design decision 4, `active-potion-use`):
+        // each purchase debits the potion's cost and carries one more, and
+        // nothing blocks a second purchase of the same potion.
+        let slot = SaveSlot {
+            carried_potions: Vec::new(),
+            shards: potions::potion_definition(PotionId::Healing).cost * 2,
+            unlocked_perks: Vec::new(),
+            unlocked_relics: Vec::new(),
+        };
+        let first = try_buy_potion(&slot, PotionId::Healing).expect("the spend succeeds");
+        assert_eq!(first.shards, slot.shards - 1);
+        assert_eq!(first.carried_potions, vec![PotionId::Healing]);
+        let second = try_buy_potion(&first, PotionId::Healing).expect("repeatable");
+        assert_eq!(second.shards, 0);
+        assert_eq!(
+            second.carried_potions,
+            vec![PotionId::Healing, PotionId::Healing]
+        );
+        // The original slot is untouched: the spend returns a new slot.
+        assert_eq!(slot.carried_potions, Vec::new());
+    }
+
+    #[test]
+    fn an_unaffordable_potion_is_refused() {
+        // A fresh save's empty balance buys nothing...
+        let slot = SaveSlot::new();
+        assert!(try_buy_potion(&slot, PotionId::Purifying).is_none());
+        // ...while a balance of exactly the cost affords it.
+        let exact = SaveSlot {
+            carried_potions: Vec::new(),
+            shards: potions::potion_definition(PotionId::Potency).cost,
+            unlocked_perks: Vec::new(),
+            unlocked_relics: Vec::new(),
+        };
+        let bought = try_buy_potion(&exact, PotionId::Potency);
+        assert_eq!(bought.map(|slot| slot.shards), Some(0));
     }
 
     /// Buys a relic, failing the test when the spend is refused.

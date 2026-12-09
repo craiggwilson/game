@@ -21,14 +21,14 @@
     - **Weight Limits**: Physical constraints on how much loot a player can carry.
     - **Backpack**: Carries a number of things — an expandable magic backpack
       could carry more (Craig, 2026-12-07). Holds spare equipment, and items
-      never equipped in a slot but carried for their benefit: potions, or
-      magical items that imbue a passive aura just by being in the pack.
-      Implemented by `backpack`: a count-capped pack (four positions) whose
-      carried items fold their explicit effects as an aura. Swapping between
-      pack and loadout (`unequip_to_pack` / `equip_from_pack`) is
-      implemented by `inventory-swap`, with the prototype's manage phase
-      offering it out of combat; active potion use remains its own follow-up
-      change.
+      never equipped in a slot but carried for their benefit: magical items
+      that imbue a passive aura just by being in the pack. Implemented by
+      `backpack`: a count-capped pack (four positions) whose carried items
+      fold their explicit effects as an aura. Swapping between pack and
+      loadout (`unequip_to_pack` / `equip_from_pack`) is implemented by
+      `inventory-swap`, with the prototype's manage phase offering it out of
+      combat. Potions no longer ride the pack: `active-potion-use` shipped
+      them on their own dedicated belt (see below).
     - **Set Bonuses**: Synergy between multiple items of the same set.
       Implemented by `item-sets`: items belong to named sets, and equipping a
       set's threshold grants its bonus (Potency / Stability / Resistance
@@ -148,7 +148,17 @@ To support multiple presentation layers (Text, TUI, Visual) without performance 
   usable between waves (the manage phase) and in combat. Autobattling keeps a
   defensive policy — auto-consume a healing potion when death is almost upon us.
   Potions come from a starting kit, the reward lane, and a sanctum shop.
-- **Deliberately noted, not yet built**: auto-battling an *offensive* consumable
-  throw has no obvious policy and will take extra effort; target selection and
-  retreating join the agency layer later. Making carried trigger items (e.g.
-  Plaguecharm) actively usable belongs to this same layer.
+  **Shipped**: a typed `PotionId` consumable (not an `Item` — no slot, no pack
+  position, no aura fold) on a three-position belt; the starting kit is one
+  healing and one purifying potion; the reward lane draws potions at Common
+  weight (a full belt leaves the offer behind, mirroring the pack rule); the
+  sanctum shop's repeatable lane buys potions into the carry; between waves,
+  both frontends' manage steps drink heal / purify / ready the potency buff;
+  and the auto-drink policy (below 300‰ Health, healing carried, autobattling
+  on) fires before the enemy phase inside the deterministic round loop.
+- **Deliberately noted, not yet built**: the human-agency layer remains
+  deferred — auto-battling an *offensive* consumable throw has no obvious
+  policy and will take extra effort; target selection and retreating join the
+  agency layer later; actively throwing a carried potion in combat, and making
+  carried trigger items (e.g. Plaguecharm) actively usable, belong to the same
+  layer. The autobattle config flag shipped as the seam the layer hangs from.

@@ -115,9 +115,13 @@ One round resolves in a fixed order:
    resistance profile where those are read.
 3. The player fires its whole loadout — its own attacks plus whatever the
    items grant — at the formation.
-4. Every surviving enemy fires its own loadout back (an innate poison ability
+4. The autobattler's auto-drink: while the formation still stands, a near-death
+   player (below `AUTO_DRINK_HEALTH_PERMILLES` of maximum Health) carrying a
+   healing potion drinks one, before any enemy can answer — a sip that arrives
+   after the killing blow is no save at all (`active-potion-use`).
+5. Every surviving enemy fires its own loadout back (an innate poison ability
    lands once per enemy, however wide that enemy's loadout is).
-5. One energy and lifecycle tick for the player.
+6. One energy and lifecycle tick for the player.
 
 Each of the player's attacks targets the frontmost survivor *at that moment*,
 so a kill carries the rest of the volley onto the next enemy instead of
@@ -125,7 +129,7 @@ wasting it. An attack with nothing left to hit simply ends the volley.
 
 An enemy is removed the instant its Health reaches zero and grants its essence
 **immediately**, not at victory. That is the point: a kill mid-fight can push
-the signature past the corruption margin, so the corruption check in step 5
+the signature past the corruption margin, so the corruption check in step 6
 can hand the player a potency bonus — and permanent item rot — while the
 battle is still running.
 
@@ -160,6 +164,10 @@ so resolution stays in exact integer math.
 | `MAX_ITEM_POTENCY_PERMILLES` | +500‰ | Cap on the potency bonus stacked equipped items can contribute to the combat modifier. |
 | `COMBAT_FACTOR_DIVISOR` | 50 | Converts stability surplus (per-mille) into the combat energy factor. |
 | `COMBAT_FACTOR_CAP` | ±250‰ | Energy factor capped at ±25% of raw potency/defense. |
+| `POTION_BELT_CAPACITY` | 3 | Potions the potion belt carries (`active-potion-use`). |
+| `HEALING_POTION_RESTORE` | 20 Health | Health a healing potion restores, capped at the maximum. |
+| `POTENCY_POTION_PERMILLES` | +200‰ | Attack potency a potency potion grants for the rest of the battle, no round decay. |
+| `AUTO_DRINK_HEALTH_PERMILLES` | 300‰ | Health fraction below which the autobattler drinks a healing potion before the enemy phase. |
 
 Combat resolution: `effective_potency = potency * (1 + energy_factor + state_bonus + item_bonus)`,
 where the energy factor is positive when the signature is below stability

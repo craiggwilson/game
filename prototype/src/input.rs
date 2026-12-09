@@ -6,13 +6,14 @@
 //! The pacing clock multiplies by the speed factor, so this only writes the
 //! resource the playback reads.
 //!
-//! During the out-of-combat manage phase (`inventory-swap`) the keys are:
-//! `Tab` switches the focused list between the loadout and the pack,
-//! `↑`/`↓` move the selection, `U` unequips the selected loadout item into
-//! the pack, `E` equips the selected pack item into the loadout (rejection
-//! reasons — slot full, pack full, overweight — show in the banner), and
-//! `Enter` continues to the next wave. Digits and `Space` are inert while
-//! managing, since the phase's clock is frozen.
+//! During the out-of-combat manage phase (`inventory-swap`,
+//! `active-potion-use`) the keys are: `Tab` switches the focused list between
+//! the loadout, the pack, and the potion belt, `↑`/`↓` move the selection,
+//! `U` unequips the selected loadout item into the pack, `E` equips the
+//! selected pack item into the loadout (rejection reasons — slot full, pack
+//! full, overweight — show in the banner), `P` drinks the selected belt
+//! potion, and `Enter` continues to the next wave. Digits and `Space` are
+//! inert while managing, since the phase's clock is frozen.
 
 // Bevy system parameters are always owned by the schedule; the lint's
 // by-reference suggestion cannot be expressed in a system signature.
@@ -57,7 +58,7 @@ pub fn handle_input(keys: Res<ButtonInput<KeyCode>>, mut playback: ResMut<Playba
 }
 
 /// The manage-phase keybindings: `Tab` switch, `↑`/`↓` select, `U`
-/// unequip, `E` equip, `Enter` continue (see the module docs).
+/// unequip, `E` equip, `P` drink, `Enter` continue (see the module docs).
 fn handle_manage_input(keys: &ButtonInput<KeyCode>, playback: &mut Playback) {
     if keys.just_pressed(KeyCode::Tab) {
         playback.switch_manage_focus();
@@ -73,6 +74,9 @@ fn handle_manage_input(keys: &ButtonInput<KeyCode>, playback: &mut Playback) {
     }
     if keys.just_pressed(KeyCode::KeyE) {
         playback.equip_selected();
+    }
+    if keys.just_pressed(KeyCode::KeyP) {
+        playback.drink_selected();
     }
     if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
         playback.finish_manage();

@@ -35,18 +35,29 @@ death SHALL reset the character while the save slot survives.
   unchanged
 
 ### Requirement: Shards spend on unlocks between runs
-The system SHALL allow shards to be spent on permanent unlocks between runs.
-A spend SHALL require an affordable balance, and each unlock SHALL be
-purchased at most once.
+The system SHALL allow shards to be spent between runs on permanent unlocks and
+on potions. A spend SHALL require an affordable balance. Each permanent unlock
+SHALL be purchased at most once, while potions SHALL be purchasable repeatedly,
+each purchase debiting the potion's shard cost and adding one potion to the
+carry.
 
 #### Scenario: A spend debits the balance
-- **WHEN** an unlock costing N shards is purchased with a balance of at
-  least N
-- **THEN** the balance decreases by N and the unlock is recorded
+- **WHEN** a spend costing N shards is purchased with a balance of at least N
+- **THEN** the balance decreases by N and the purchased unlock or potion is
+  recorded
 
 #### Scenario: An unaffordable spend is refused
 - **WHEN** a spend is attempted with an insufficient balance
-- **THEN** the unlock is not recorded and the balance is unchanged
+- **THEN** nothing is recorded and the balance is unchanged
+
+#### Scenario: An unlock is purchased at most once
+- **WHEN** an already-owned permanent unlock is offered for purchase
+- **THEN** it cannot be purchased again
+
+#### Scenario: A potion is purchased repeatedly
+- **WHEN** a potion is purchased with an affordable balance
+- **THEN** the balance decreases by the potion's cost and one potion is added
+  to the carry, and the potion may be purchased again
 
 ### Requirement: Unlocked relics join the offer pool
 The system SHALL keep discovered relics out of offers until unlocked, and

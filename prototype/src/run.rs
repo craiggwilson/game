@@ -9,11 +9,12 @@ use game::balance;
 use game::battle::{Battle, BattleCombatant, EnemyEntry, PlayerCombatant};
 use game::catalog;
 use game::combat::effective_power_with_item_bonus;
-use game::components::{Item, UniquenessState};
+use game::components::{Health, Item, UniquenessState};
 use game::itemization;
 use game::items::potency_bonus;
+use game::potions::{self, Potion, PotionId};
 use game::reward::{self, InnateAbility, Rarity, RewardChoice, RewardKind};
-use game::rules::CharacterStats;
+use game::rules::{self, CharacterStats};
 use game::wave;
 
 /// Pacing: pause between individual strikes within a round, in milliseconds.
@@ -56,11 +57,14 @@ pub struct Stage {
 /// Health persists across waves — a run is attrition against its Health budget
 /// (design decision 1, `persistent-health`). Shields and base attack are
 /// rebuilt fresh for each fight; what also persists is the loadout, the innate
-/// grants, the accrued essence, and the lifecycle state.
+/// grants, the accrued essence, the potion belt, and the lifecycle state.
 pub struct Run {
-    /// Names of every reward taken (items and innate abilities), in order, for
-    /// the end-of-run summary.
+    /// Names of every reward taken (items, innate abilities, and potions), in
+    /// order, for the end-of-run summary.
     pub acquired: Vec<&'static str>,
+    /// The autobattle setting: gates the auto-drink policy (design decision
+    /// 6, `active-potion-use`); combat stays fully auto either way.
+    pub autobattle: bool,
     /// Current Health, carried from fight to fight; a fresh run starts at
     /// `START_HEALTH`.
     pub health: i32,
@@ -72,6 +76,12 @@ pub struct Run {
     /// The backpack: items carried instead of equipped, folding their explicit
     /// effects as an aura.
     pub pack: Vec<Item>,
+    /// A potency buff readied between waves: the next fight's rest-of-battle
+    /// attack bonus (0 when none is readied).
+    pub potency_buff: i32,
+    /// The potion belt: carried consumables, capped by the balance capacity
+    /// (design decision 2, `active-potion-use`).
+    pub potions: Vec<Potion>,
     /// Lifecycle state carried between fights.
     pub state: UniquenessState,
     /// Accrued energy and base stability.
@@ -79,14 +89,19 @@ pub struct Run {
 }
 
 impl Run {
-    /// A fresh run: no items, no essence, at base stability, full Health.
-    pub const fn new() -> Self {
+    /// A fresh run: no items, no essence, at base stability, full Health, and
+    /// the fixed starting kit on the belt (design decision 4,
+    /// `active-potion-use`).
+    pub fn new() -> Self {
         Self {
             acquired: Vec::new(),
+            autobattle: true,
             health: START_HEALTH,
             innates: Vec::new(),
             items: Vec::new(),
             pack: Vec::new(),
+            potency_buff: 0,
+            potions: potions::starting_kit(),
             state: UniquenessState::Blank,
             stats: CharacterStats::new(0, 0, BASE_STABILITY),
         }
@@ -125,7 +140,8 @@ fn left_behind_reason(
 ///
 /// Innate abilities awaken permanently; items route through the core's equip
 /// check first, then the pack, and are left behind only when neither accepts
-/// them (design decision 5, `backpack`).
+/// them (design decision 5, `backpack`); potions belt, and a full belt leaves
+/// the potion behind (design decision 2, `active-potion-use`).
 pub fn apply_choice(run: &mut Run, offer: &RewardChoice) -> String {
     match &offer.reward {
         RewardKind::Innate(ability) => {
@@ -136,6 +152,7 @@ pub fn apply_choice(run: &mut Run, offer: &RewardChoice) -> String {
                 ability.name, ability.blurb
             )
         }
+        RewardKind::Potion(potion) => take_potion(run, *potion),
         RewardKind::Item(item) => {
             let carried = itemization::total_weight(&run.items);
             let candidate = balance::archetype_weight(item.archetype);
@@ -181,6 +198,31 @@ pub fn apply_choice(run: &mut Run, offer: &RewardChoice) -> String {
     }
 }
 
+/// Belts the chosen potion and returns the log line describing the outcome;
+/// a full belt leaves the potion behind (design decision 2,
+/// `active-potion-use`).
+fn take_potion(run: &mut Run, potion: PotionId) -> String {
+    let definition = potions::potion_definition(potion);
+    if potions::carry(&mut run.potions, Potion::new(potion)) {
+        run.acquired.push(definition.name);
+        format!(
+            "acquired {} ({}) — belted ({}/{})",
+            definition.name,
+            definition.blurb,
+            run.potions.len(),
+            balance::POTION_BELT_CAPACITY
+        )
+    } else {
+        format!(
+            "acquired {} ({}) — belt full ({}/{}), left behind",
+            definition.name,
+            definition.blurb,
+            run.potions.len(),
+            balance::POTION_BELT_CAPACITY
+        )
+    }
+}
+
 /// The one-line reason a manage-phase move was rejected, naming the failed
 /// constraint for the banner: which slot is full at its capacity, the weight
 /// the loadout would exceed, a full pack, or a slotless item's refusal.
@@ -221,15 +263,62 @@ pub fn item_line(item: &Item) -> String {
 
 /// Carries the post-battle player state back into the run.
 ///
-/// Only solar/lunar essence and lifecycle state carry over; base stability is
-/// left un-folded so effective stability is recomputed (not compounded) each
-/// fight. Takes the battle by value so the loadout and state move across.
+/// Only solar/lunar essence, the belt as the fight left it (auto-drinks spent
+/// from it), and lifecycle state carry over; base stability is left un-folded
+/// so effective stability is recomputed (not compounded) each fight, and the
+/// readied potency buff dies with the battle (design decision 3,
+/// `active-potion-use`). Takes the battle by value so the loadout and state
+/// move across.
 pub fn carry_back(run: &mut Run, battle: Battle) {
     run.health = battle.player.combatant.health.current;
     run.stats.solar = battle.player.stats.solar;
     run.stats.lunar = battle.player.stats.lunar;
     run.state = battle.player.state;
     run.items = battle.player.items;
+    run.potions = battle.player.potions;
+    run.potency_buff = 0;
+}
+
+/// Uses the potion at belt index `index` between waves, returning the log
+/// line describing what happened (design decision 7, `active-potion-use`).
+///
+/// Healing restores Health capped at the run's budget; purifying cleanses
+/// corruption and is refused — without spending the potion — on any other
+/// state; potency readies the next fight's buff and is refused while one is
+/// already readied.
+pub fn use_potion(run: &mut Run, index: usize) -> String {
+    let Some(potion) = run.potions.get(index).copied() else {
+        return "no potion at that position".to_owned();
+    };
+    match potion.id {
+        PotionId::Healing => {
+            let mut health = Health {
+                current: run.health,
+                max: START_HEALTH,
+            };
+            let restored = potions::heal(&mut health, balance::HEALING_POTION_RESTORE);
+            run.health = health.current;
+            potions::consume(&mut run.potions, index);
+            format!("you drink — +{restored} health (now {})", run.health)
+        }
+        PotionId::Purifying => match rules::purify(&run.state) {
+            Some(state) => {
+                run.state = state;
+                potions::consume(&mut run.potions, index);
+                "you drink — the corruption cleanses".to_owned()
+            }
+            None => "no corruption to cleanse — the potion stays on the belt".to_owned(),
+        },
+        PotionId::Potency => {
+            if run.potency_buff > 0 {
+                return "a potency buff is already readied — the potion stays on the belt"
+                    .to_owned();
+            }
+            run.potency_buff = balance::POTENCY_POTION_PERMILLES;
+            potions::consume(&mut run.potions, index);
+            "you drink — the next fight strikes harder".to_owned()
+        }
+    }
 }
 
 /// A one-line description of an enemy: name, Health, and leading attack.
@@ -300,10 +389,13 @@ pub fn player_combatant(run: &Run) -> PlayerCombatant {
         ),
     );
     PlayerCombatant {
+        autobattle: run.autobattle,
         combatant,
         innates: run.innates.clone(),
         items: run.items.clone(),
         pack: run.pack.clone(),
+        potency_buff: run.potency_buff,
+        potions: run.potions.clone(),
         stats,
         state: run.state.clone(),
     }
@@ -337,7 +429,8 @@ pub fn strike_preview(run: &Run) -> i32 {
     let bonus = potency_bonus(run.items.iter().chain(&run.pack))
         + reward::innate_potency(&run.innates)
         + itemization::affinity_bonus(&run.items).map_or(0, |affinity| affinity.potency_permilles)
-        + catalog::set_potency_bonus(&run.items);
+        + catalog::set_potency_bonus(&run.items)
+        + run.potency_buff;
     effective_power_with_item_bonus(BASE_POTENCY, &stats, &run.state, bonus)
 }
 

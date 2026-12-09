@@ -11,8 +11,9 @@
 //! The pool is the forty-two catalog items — the demo catalog's eighteen
 //! plus the content phase's first batch of twenty-four (`catalog-expansion`,
 //! design decision 8) — mapped to rarity tiers: Common and Uncommon at
-//! ordinary waves, Rare joining at milestones — plus innate abilities,
-//! permanent grants presented at every other milestone. Discovered era
+//! ordinary waves, Rare joining at milestones — plus the three potions at
+//! Common weight (`active-potion-use`) and innate abilities, permanent grants
+//! presented at every other milestone. Discovered era
 //! relics (`meta-progression`) join the milestone pool at Rare weight once
 //! unlocked; locked relics are never offered. Several catalog items
 //! are slotless: they carry in the backpack and fold their effects as an aura
@@ -26,6 +27,7 @@ use crate::battle::{Attack, DamageType, PoisonStatus};
 use crate::components::{Item, ItemArchetype, SetId, Slot};
 use crate::items::{EffectKind, ItemEffect, ShieldKind};
 use crate::meta::{self, RelicId};
+use crate::potions::{self, PotionId};
 
 /// The splitmix64 golden-ratio constant: advances the PRNG state and seeds
 /// the per-wave offer seed.
@@ -90,6 +92,9 @@ pub enum RewardKind {
     Item(Item),
     /// An innate ability, granted permanently.
     Innate(InnateAbility),
+    /// A potion, added to the belt — left behind when the belt is full,
+    /// mirroring the pack rule (design decision 1, `active-potion-use`).
+    Potion(PotionId),
 }
 
 /// A tiny deterministic PRNG (a splitmix64 stream) — the core's first
@@ -219,8 +224,9 @@ fn innate_choice(rng: &mut Rng) -> RewardChoice {
 
 /// The offer pool for a wave: the Common and Uncommon tiers always, with the
 /// Rare tier joining at milestones. Forty-two catalog items in all (design
-/// decision 8, `catalog-expansion`): offers stay purely random, so the pool
-/// growth shifts the draw composition. Unlocked era relics join the
+/// decision 8, `catalog-expansion`), plus the three potions at Common weight
+/// (`active-potion-use`): offers stay purely random, so the pool growth
+/// shifts the draw composition. Unlocked era relics join the
 /// milestone pool at Rare weight (design decision 10, `meta-progression`),
 /// iterated in canonical order so the draw is a pure function of the
 /// unlocked set, not its order.
@@ -267,6 +273,7 @@ fn offer_pool(milestone: bool, unlocked_relics: &[RelicId]) -> Vec<PoolEntry> {
         entry(emberguard_plate(), balance::OFFER_WEIGHT_UNCOMMON),
         entry(aegis_of_embers(), balance::OFFER_WEIGHT_UNCOMMON),
     ];
+    entries.extend(potion_entries());
     if milestone {
         entries.push(entry(chaos_orb(), balance::OFFER_WEIGHT_RARE));
         entries.push(entry(riftheart(), balance::OFFER_WEIGHT_RARE));
@@ -1132,6 +1139,28 @@ fn relic_choice(relic: RelicId) -> RewardChoice {
     )
 }
 
+/// A potion as an offer: its definition lives in [`crate::potions`] (name,
+/// blurb, shard cost), and it rides the Common draw weight.
+const fn potion_choice(potion: PotionId) -> RewardChoice {
+    let definition = potions::potion_definition(potion);
+    RewardChoice {
+        blurb: definition.blurb,
+        name: definition.name,
+        rarity: Some(Rarity::Common),
+        reward: RewardKind::Potion(potion),
+    }
+}
+
+/// The potion offers joining the pool at Common weight (design decision 4,
+/// `active-potion-use`): consumables widen the offer stream without touching
+/// the item tiers' draw composition. Catalog order keeps the draw stable.
+fn potion_entries() -> Vec<PoolEntry> {
+    potions::ALL_POTIONS
+        .into_iter()
+        .map(|potion| entry(potion_choice(potion), balance::OFFER_WEIGHT_COMMON))
+        .collect()
+}
+
 /// The awakened potency: the first catalog innate ability, and the fallback
 /// when the draw cannot resolve (an empty catalog would make that possible
 /// but never does).
@@ -1349,6 +1378,36 @@ mod tests {
     }
 
     #[test]
+    fn potions_join_the_offered_pool() {
+        // Potions can appear in the seeded offers (design decision 4,
+        // `active-potion-use`): across the seed sweep all three show up,
+        // and the determinism guarantee holds over the widened pool — the
+        // same seed, wave, and unlocks replay the same offers.
+        let mut seen_healing = false;
+        let mut seen_purifying = false;
+        let mut seen_potency = false;
+        for seed in 0..200u64 {
+            for wave in 1..=9 {
+                let offers = offer_rewards(seed, wave, &[]);
+                assert_eq!(offer_rewards(seed, wave, &[]), offers);
+                for offer in &offers {
+                    let RewardKind::Potion(potion) = &offer.reward else {
+                        continue;
+                    };
+                    match potion {
+                        PotionId::Healing => seen_healing = true,
+                        PotionId::Purifying => seen_purifying = true,
+                        PotionId::Potency => seen_potency = true,
+                    }
+                }
+            }
+        }
+        assert!(seen_healing, "no wave ever offered a healing potion");
+        assert!(seen_purifying, "no wave ever offered a purifying potion");
+        assert!(seen_potency, "no wave ever offered a potency potion");
+    }
+
+    #[test]
     fn the_innate_catalog_grants_match_the_balance_constants() {
         assert_eq!(
             innate_potency(&[DAWNMARK]),
@@ -1414,7 +1473,7 @@ mod tests {
             .find(|entry| entry.choice.name == name)
             .and_then(|entry| match entry.choice.reward {
                 RewardKind::Item(item) => Some(item),
-                RewardKind::Innate(_) => None,
+                RewardKind::Innate(_) | RewardKind::Potion(_) => None,
             })
     }
 
@@ -1460,11 +1519,12 @@ mod tests {
     #[test]
     fn the_pool_holds_the_full_catalog() {
         // Design decision 8, `catalog-expansion`: forty items at ordinary
-        // waves, the two Rare-tier powerhouses joining at milestones. Every
+        // waves, the two Rare-tier powerhouses joining at milestones, and
+        // the three potions at Common weight (`active-potion-use`). Every
         // catalog item appears exactly once.
-        assert_eq!(offer_pool(false, &[]).len(), 40);
+        assert_eq!(offer_pool(false, &[]).len(), 43);
         let full = offer_pool(true, &[]);
-        assert_eq!(full.len(), 42);
+        assert_eq!(full.len(), 45);
         let names: Vec<&str> = full.iter().map(|entry| entry.choice.name).collect();
         for name in [
             "Iron Sword",
@@ -1694,9 +1754,9 @@ mod tests {
     #[test]
     fn an_empty_unlock_set_leaves_the_base_pool_untouched() {
         // The committed arc's invariant: with no unlocks, the pool is
-        // exactly the base forty-two at milestones, forty ordinary.
-        assert_eq!(offer_pool(false, &[]).len(), 40);
-        assert_eq!(offer_pool(true, &[]).len(), 42);
-        assert_eq!(offer_pool(true, &meta::ALL_RELICS).len(), 48);
+        // exactly the base pool at milestones, potions included.
+        assert_eq!(offer_pool(false, &[]).len(), 43);
+        assert_eq!(offer_pool(true, &[]).len(), 45);
+        assert_eq!(offer_pool(true, &meta::ALL_RELICS).len(), 51);
     }
 }

@@ -62,6 +62,7 @@
 ### Phase 2: Core Loop & Combat
 - [ ] Basic 2D rendering and input handling. ← **next** (`visual-battle-prototype` change)
 - [x] Auto-battler combat system (entities, health, damage). (round-based combat, damage types, shields — archived)
+- [x] Human combat agency: steppable rounds, target designation, between-round potion use, pause-and-queue. (`combat-agency` change; retreating and auto-throwing remain deferred)
 - [ ] Simple enemy spawning and wave progression. (EnemyEntry formations exist; the gameplay POC runs scripted stages — no encounter generation yet)
 
 ### Phase 3: Inventory & Itemization
@@ -162,3 +163,33 @@ To support multiple presentation layers (Text, TUI, Visual) without performance 
   agency layer later; actively throwing a carried potion in combat, and making
   carried trigger items (e.g. Plaguecharm) actively usable, belong to the same
   layer. The autobattle config flag shipped as the seam the layer hangs from.
+
+### 2026-12-09: Combat agency — the first slice shipped
+
+- **The agency layer's first slice is built** (`combat-agency` change, on the
+  autobattle seam above): combat resolves as individually steppable rounds
+  (`resolve_round`, with `resolve_battle` a loop wrapper over it — stepping a
+  battle round by round produces the same trace as resolving it whole), the
+  player may **designate the target of their volley between rounds** (a stable
+  enemy id — the fallen-partition shifts positions — that persists until the
+  designated enemy falls, redirecting the player's strikes only; triggered item
+  effects keep their own targeting), and potions are usable **between rounds**
+  (heal capped at max, purify, potency buff for the rest of the battle — the
+  same potion rules the manage phase uses).
+- **The autobattle setting is now flippable in both frontends** (default on, as
+  shipped): the text example toggles it in its spend menu and steps interactive
+  battles with a between-round prompt (`--fast` keeps the full-auto resolve so
+  the committed arc stays byte-stable); the prototype toggles it in its manage
+  phase and steps playback round by round with digits designating and `P`
+  drinking. With the setting **on**, combat stays automatic and potions ride a
+  **pause-and-queue** mechanic: pausing between rounds opens the belt, one
+  queued potion consumes at the start of the character's next turn (just before
+  the strike phase), the single slot refuses a second queue, and the auto-drink
+  policy keeps running as the near-death backstop.
+- **Still deferred, deliberately**: **retreating** (it needs a flee-semantics
+  decision — keep the wave's attrition and forfeit the reward, end the run, or
+  a cost — that this change does not make; the round-stepping seam is exactly
+  what a later retreat would hang from) and **auto-throwing offensive
+  consumables** (no settled policy; "use/toss" is read as consuming a belt
+  potion). Making carried trigger items actively usable stays in the same
+  deferred layer.

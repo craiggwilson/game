@@ -20,7 +20,7 @@ use crate::combat::{self, Reward};
 use crate::components::{Health, Item, UniquenessState};
 use crate::itemization;
 use crate::items::{self, EffectKind, ItemEffect, ShieldKind};
-use crate::potions::{self, PotionBelt};
+use crate::potions::{self, Potion, PotionBelt, PotionId};
 use crate::reward::{self, InnateAbility};
 use crate::rules::{self, CharacterStats};
 
@@ -389,10 +389,15 @@ impl EnemyEntry {
 /// defeat rather than lumped at victory.
 #[derive(Debug, Clone)]
 pub struct Enemy {
-    /// The stat table entry this enemy was built from.
-    pub entry: EnemyEntry,
     /// Live battle state.
     pub combatant: BattleCombatant,
+    /// The stat table entry this enemy was built from.
+    pub entry: EnemyEntry,
+    /// Stable identity assigned from the entry's position at battle
+    /// construction (design decision 2, `combat-agency`): the fallen
+    /// partition shifts positions, so a designation refers to this id
+    /// rather than to a position that moves under a kill.
+    pub id: usize,
 }
 
 /// The player side of a battle: a combatant plus the state that ticks once
@@ -438,10 +443,18 @@ pub struct PlayerCombatant {
 /// A round-based battle in progress: one player against a formation.
 #[derive(Debug, Clone)]
 pub struct Battle {
+    /// The enemy id the player has designated as their volley's target,
+    /// absent by default and absent again once the designated enemy falls
+    /// (design decision 2, `combat-agency`).
+    pub designated_target: Option<usize>,
     /// Enemies still standing, frontmost first.
     pub enemies: Vec<Enemy>,
     /// The player.
     pub player: PlayerCombatant,
+    /// The one queue slot (design decision 4a, `combat-agency`): a potion
+    /// queued between rounds, consumed and applied at the start of the
+    /// character's next turn.
+    pub queued_potion: Option<Potion>,
     /// Rounds resolved so far.
     pub round: u32,
     /// One entry per resolved round, in order, for the simulation harness
@@ -453,12 +466,13 @@ impl Battle {
     /// Starts a battle between `player` and a formation built from `entries`.
     ///
     /// The formation keeps the order it was given in; the first entry is
-    /// the frontmost enemy. The player's equipped items shape the fight before
-    /// the first round: item resistance bonuses and the completed sets'
-    /// resistance bonuses are folded into the profile the mitigation math
-    /// already reads, so they need no phase of their own. Granted attacks and
-    /// potency are folded in where the volley is built, since both depend on
-    /// the loadout rather than on the profile.
+    /// the frontmost enemy. Each enemy takes its entry's position as its
+    /// stable [`Enemy::id`]. The player's equipped items shape the fight
+    /// before the first round: item resistance bonuses and the completed
+    /// sets' resistance bonuses are folded into the profile the mitigation
+    /// math already reads, so they need no phase of their own. Granted
+    /// attacks and potency are folded in where the volley is built, since
+    /// both depend on the loadout rather than on the profile.
     #[must_use]
     pub fn new(player: PlayerCombatant, entries: Vec<EnemyEntry>) -> Self {
         let mut player = player;
@@ -470,17 +484,70 @@ impl Battle {
         // `item-sets`), so the pack stays out of this fold.
         catalog::apply_set_resistance(&player.items, &mut player.combatant.resistances);
         Self {
+            designated_target: None,
             enemies: entries
                 .into_iter()
-                .map(|entry| {
+                .enumerate()
+                .map(|(id, entry)| {
                     let combatant = entry.combatant();
-                    Enemy { entry, combatant }
+                    Enemy {
+                        combatant,
+                        entry,
+                        id,
+                    }
                 })
                 .collect(),
             player,
+            queued_potion: None,
             round: 0,
             trace: Vec::new(),
         }
+    }
+
+    /// Clears the designation, returning targeting to the frontmost-first
+    /// auto rule.
+    pub const fn clear_designation(&mut self) {
+        self.designated_target = None;
+    }
+
+    /// Designates the enemy with `id` as the target of the player's volley
+    /// (design decision 2, `combat-agency`). The designation persists across
+    /// rounds until the designated enemy falls, which clears it to the auto
+    /// rule.
+    pub const fn designate(&mut self, id: usize) {
+        self.designated_target = Some(id);
+    }
+
+    /// Drinks the belt potion at `index` between rounds (design decision 3,
+    /// `combat-agency`), consuming it and applying its effect to the battle
+    /// state now: healing restores Health capped at its maximum, purifying
+    /// cleanses the corrupted state, and the potency buff colors the rest of
+    /// this battle. Reports whether a potion was there to drink.
+    pub fn drink(&mut self, index: usize) -> bool {
+        let Some(potion) = self.player.potions.get(index).copied() else {
+            return false;
+        };
+        potions::consume(&mut self.player.potions, index);
+        apply_potion(&mut self.player, potion);
+        true
+    }
+
+    /// Queues the belt potion at `index` for the start of the character's
+    /// next turn (design decision 4a, `combat-agency`): the potion is
+    /// consumed from the belt now and the round loop applies it just before
+    /// the next strike phase. The single slot refuses a second queue while
+    /// one is pending, leaving the belt and the existing queue unchanged.
+    /// Reports whether the potion was queued.
+    pub fn queue_potion(&mut self, index: usize) -> bool {
+        if self.queued_potion.is_some() {
+            return false;
+        }
+        let Some(potion) = self.player.potions.get(index).copied() else {
+            return false;
+        };
+        potions::consume(&mut self.player.potions, index);
+        self.queued_potion = Some(potion);
+        true
     }
 }
 
@@ -541,6 +608,17 @@ pub struct AutoDrink {
     pub restored: i32,
 }
 
+/// One queued-potion application at the start of the character's turn
+/// (design decision 4a, `combat-agency`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct QueuedDrink {
+    /// Which potion was applied.
+    pub potion: PotionId,
+    /// Health a healing potion restored: the gap it closed, capped at
+    /// maximum; zero for the other effects.
+    pub restored: i32,
+}
+
 /// One resolved round, captured so a simulation or renderer can show the
 /// progression without re-running the battle.
 ///
@@ -561,6 +639,9 @@ pub struct RoundLog {
     pub player_magical_shield: i32,
     /// Player physical shield at the end of the round.
     pub player_physical_shield: i32,
+    /// Queued potions applied at the start of this round's character turn,
+    /// in the order they resolved (design decision 4a, `combat-agency`).
+    pub queued_drinks: Vec<QueuedDrink>,
     /// 1-based round number.
     pub round: u32,
     /// Player energy signature at the end of the round.
@@ -612,6 +693,38 @@ fn tick_state(player: &mut PlayerCombatant) {
     }
 }
 
+/// Applies `potion`'s effect to the player's battle state and reports what
+/// it did.
+///
+/// Healing restores Health capped at the maximum; purifying cleanses the
+/// corrupted state through the same [`rules::purify`] transition the
+/// between-wave use takes (a clean state simply gains nothing); the potency
+/// buff sets the rest-of-battle attack bonus the volley's additive fold
+/// reads. Shared by the between-round drink and the queued potion's turn-
+/// start application, so the effects live in one place.
+fn apply_potion(player: &mut PlayerCombatant, potion: Potion) -> QueuedDrink {
+    let restored = match potion.id {
+        PotionId::Healing => potions::heal(
+            &mut player.combatant.health,
+            balance::HEALING_POTION_RESTORE,
+        ),
+        PotionId::Purifying => {
+            if let Some(state) = rules::purify(&player.state) {
+                player.state = state;
+            }
+            0
+        }
+        PotionId::Potency => {
+            player.potency_buff = balance::POTENCY_POTION_PERMILLES;
+            0
+        }
+    };
+    QueuedDrink {
+        potion: potion.id,
+        restored,
+    }
+}
+
 /// Removes every enemy at zero Health from the formation, granting each
 /// one's essence to the player's signature as it goes.
 ///
@@ -632,6 +745,14 @@ fn collect_the_fallen(battle: &mut Battle) {
             &battle.player.items,
         );
     }
+    // The designation is absent once its enemy falls (design decision 2,
+    // `combat-agency`): targeting falls back to the frontmost-first rule.
+    if battle
+        .designated_target
+        .is_some_and(|id| !battle.enemies.iter().any(|enemy| enemy.id == id))
+    {
+        battle.designated_target = None;
+    }
 }
 
 /// The player's effective loadout: its own attacks plus whatever an equipped
@@ -648,10 +769,22 @@ fn effective_loadout(battle: &Battle) -> Vec<Attack> {
     attacks
 }
 
+/// The formation index the player's next strike hits: the designated enemy
+/// when it stands, else the frontmost survivor (design decision 2,
+/// `combat-agency`). A fallen or cleared designation is simply absent, so
+/// this falls back to the auto rule with no special-casing.
+fn strike_target(battle: &Battle) -> Option<usize> {
+    battle
+        .designated_target
+        .and_then(|id| battle.enemies.iter().position(|enemy| enemy.id == id))
+        .or_else(|| (!battle.enemies.is_empty()).then_some(0))
+}
+
 /// Fires the player's whole loadout at the formation.
 ///
-/// Every attack lands in loadout order on whatever is frontmost *at that
-/// moment*, so a kill carries the rest of the volley onto the next survivor
+/// Every attack lands in loadout order on the designated enemy while it
+/// stands, or on whatever is frontmost *at that moment* when no designation
+/// holds, so a kill carries the rest of the volley onto the next survivor
 /// instead of fizzling. The energy factor depends only on the player's stats
 /// and lifecycle state, so it is the same modifier for every attack — applied
 /// to that attack's own raw potency, with any item potency bonus stacked on
@@ -676,7 +809,10 @@ fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
         + catalog::set_potency_bonus(&battle.player.items)
         + battle.player.potency_buff;
     for attack in attacks {
-        let Some(target) = battle.enemies.first_mut() else {
+        // The index comes from the same formation the borrow reads, so the
+        // lookup cannot miss; a `None` means the formation is gone.
+        let Some(target) = strike_target(battle).and_then(|index| battle.enemies.get_mut(index))
+        else {
             // The formation is gone; the rest of the volley has nothing to
             // hit and simply ends.
             break;
@@ -694,7 +830,8 @@ fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
             source: PLAYER_NAME.to_owned(),
         });
         // Re-check the formation after every attack so a kill retargets the
-        // next one.
+        // next one — and a kill of the designated enemy clears the
+        // designation, carrying the volley onto the frontmost survivor.
         collect_the_fallen(battle);
     }
 }
@@ -839,50 +976,112 @@ fn auto_drink(battle: &mut Battle, log: &mut RoundLog) {
     log.auto_drinks.push(AutoDrink { restored });
 }
 
+/// Applies the queued potion at the start of the character's turn (design
+/// decision 4a, `combat-agency`): the slot is consumed and the potion's
+/// effect resolves just before the strike phase, so a ready potency buff
+/// colors that turn's volley, a heal lands before the attack, and a
+/// purification cleanses before the round's state tick.
+fn apply_queued_potion(battle: &mut Battle, log: &mut RoundLog) {
+    let Some(potion) = battle.queued_potion.take() else {
+        return;
+    };
+    let drink = apply_potion(&mut battle.player, potion);
+    log.queued_drinks.push(drink);
+}
+
+/// How a single [`resolve_round`] left the battle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RoundOutcome {
+    /// The player's Health reached zero.
+    Defeat,
+    /// Neither side has fallen and the round cap is reached.
+    Stalemate,
+    /// Every enemy in the formation was defeated.
+    Victory,
+    /// Both sides still stand and the round cap has not been reached.
+    Ongoing,
+}
+
+impl From<RoundOutcome> for BattleResult {
+    /// Maps a round's outcome to the battle-level result. `Ongoing` maps to
+    /// `Stalemate` only as the loop wrapper's cap-bound end — a stepper
+    /// stops before the cap and never maps it.
+    fn from(outcome: RoundOutcome) -> Self {
+        match outcome {
+            RoundOutcome::Victory => Self::Victory,
+            RoundOutcome::Defeat => Self::Defeat,
+            RoundOutcome::Stalemate | RoundOutcome::Ongoing => Self::Stalemate,
+        }
+    }
+}
+
+/// Resolves a single round of battle and reports how it left the fight
+/// (design decision 1, `combat-agency`).
+///
+/// One round runs poison ticks, the equipped items' triggered effects, the
+/// queued potion's turn-start application, the player's strike, the
+/// autobattle's auto-drink (before the enemy phase, when the formation still
+/// stands), a counterattack from every survivor, and one energy and
+/// lifecycle tick — in that order — landing the progression on
+/// [`Battle::trace`]. [`resolve_battle`] is a loop wrapper over this, so
+/// stepping a battle round by round produces the same trace as resolving it
+/// whole.
+pub fn resolve_round(battle: &mut Battle) -> RoundOutcome {
+    battle.round += 1;
+    let mut log = round_log(battle);
+
+    poison_ticks(battle, &mut log);
+    item_effects(battle, &mut log);
+    apply_queued_potion(battle, &mut log);
+    player_strikes(battle, &mut log);
+    // A cleared formation has nobody left to strike back.
+    let cleared = battle.enemies.is_empty();
+    if !cleared {
+        // The drink lands before the enemy phase: a sip that arrives
+        // after the killing blow is no save at all.
+        auto_drink(battle, &mut log);
+        enemies_strike(battle, &mut log);
+    }
+    let fallen = battle.player.combatant.health.current <= 0;
+
+    // A dead player does not get a state tick.
+    if !fallen {
+        tick_state(&mut battle.player);
+    }
+    snapshot(battle, &mut log);
+    battle.trace.push(log);
+
+    if cleared {
+        RoundOutcome::Victory
+    } else if fallen {
+        RoundOutcome::Defeat
+    } else if battle.round >= balance::MAX_BATTLE_ROUNDS {
+        RoundOutcome::Stalemate
+    } else {
+        RoundOutcome::Ongoing
+    }
+}
+
 /// Resolves a battle to its end: rounds until the formation is cleared or
 /// the player falls.
 ///
-/// Each round runs poison ticks, the equipped items' triggered effects, the
-/// player's strike at the frontmost surviving enemy, the autobattle's
-/// auto-drink (before the enemy phase, when the formation still stands), a
-/// counterattack from every survivor, and one energy and lifecycle tick — in
-/// that order. The whole progression lands on [`Battle::trace`].
+/// A loop wrapper over [`resolve_round`], capped by
+/// [`balance::MAX_BATTLE_ROUNDS`] exactly as the inline round loop it
+/// replaces: each round runs poison ticks, the equipped items' triggered
+/// effects, the player's strike at the frontmost surviving enemy (or the
+/// designated one), the autobattle's auto-drink (before the enemy phase,
+/// when the formation still stands), a counterattack from every survivor,
+/// and one energy and lifecycle tick — in that order. The whole progression
+/// lands on [`Battle::trace`].
 pub fn resolve_battle(battle: &mut Battle) -> BattleResult {
-    let mut result = BattleResult::Stalemate;
+    let mut outcome = RoundOutcome::Stalemate;
     while battle.round < balance::MAX_BATTLE_ROUNDS {
-        battle.round += 1;
-        let mut log = round_log(battle);
-
-        poison_ticks(battle, &mut log);
-        item_effects(battle, &mut log);
-        player_strikes(battle, &mut log);
-        // A cleared formation has nobody left to strike back.
-        let cleared = battle.enemies.is_empty();
-        if !cleared {
-            // The drink lands before the enemy phase: a sip that arrives
-            // after the killing blow is no save at all.
-            auto_drink(battle, &mut log);
-            enemies_strike(battle, &mut log);
-        }
-        let fallen = battle.player.combatant.health.current <= 0;
-
-        // A dead player does not get a state tick.
-        if !fallen {
-            tick_state(&mut battle.player);
-        }
-        snapshot(battle, &mut log);
-        battle.trace.push(log);
-
-        if cleared {
-            result = BattleResult::Victory;
-            break;
-        }
-        if fallen {
-            result = BattleResult::Defeat;
+        outcome = resolve_round(battle);
+        if outcome != RoundOutcome::Ongoing {
             break;
         }
     }
-    result
+    outcome.into()
 }
 
 /// The end-of-round snapshot a [`RoundLog`] starts from.
@@ -894,6 +1093,7 @@ fn round_log(battle: &Battle) -> RoundLog {
         player_health: battle.player.combatant.health.current,
         player_magical_shield: battle.player.combatant.magical_shield.current,
         player_physical_shield: battle.player.combatant.physical_shield.current,
+        queued_drinks: Vec::new(),
         round: battle.round,
         signature: battle.player.stats.signature(),
         state: battle.player.state.clone(),
@@ -2290,6 +2490,327 @@ mod tests {
         let second = {
             let mut battle =
                 Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
+            let result = resolve_battle(&mut battle);
+            (result, battle.round, battle.trace.clone())
+        };
+        assert_eq!(first, second);
+    }
+
+    // The combat-agency layer (design decisions 1–4a): the designation, the
+    // single-round seam, between-round drinking, and the pause-and-queue.
+
+    #[test]
+    fn a_designation_redirects_the_volley_and_persists_across_rounds() {
+        // The Bat stands behind the frontmost Rat. The designation points at
+        // the Bat, so the volley chews it instead of the Rat — and the
+        // designation holds into the next round unchanged.
+        let mut battle = Battle::new(
+            player(500, 0, 0, 80),
+            vec![EnemyEntry::new("Rat", 4, 1), EnemyEntry::new("Bat", 800, 1)],
+        );
+        battle.designate(1);
+        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        // The Rat survived a round it would otherwise have died in: the
+        // undirected volley lands 13 power on its 4 Health past the shield.
+        assert_eq!(battle.enemies.len(), 2);
+        // The Bat took the hit instead: shield broken, 5 through to Health.
+        let bat = battle
+            .enemies
+            .iter()
+            .find(|foe| foe.id == 1)
+            .expect("the Bat");
+        assert_eq!(bat.combatant.magical_shield.current, 8);
+        assert_eq!(bat.combatant.physical_shield.current, 0);
+        assert_eq!(bat.combatant.health.current, 795);
+        // The designation persists across the round boundary.
+        assert_eq!(battle.designated_target, Some(1));
+        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.designated_target, Some(1));
+        let bat = battle
+            .enemies
+            .iter()
+            .find(|foe| foe.id == 1)
+            .expect("the Bat");
+        // The broken shield no longer absorbs: the full 13 lands.
+        assert_eq!(bat.combatant.health.current, 782);
+        // Clearing it returns the volley to the frontmost-first rule: the
+        // Rat is what falls next.
+        battle.clear_designation();
+        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.designated_target, None);
+        assert_eq!(
+            battle.enemies.first().map(|foe| foe.entry.name),
+            Some("Bat")
+        );
+    }
+
+    #[test]
+    fn a_fallen_designation_clears_to_the_frontmost_rule() {
+        // The designation points at the back Rat; when it falls the
+        // designation is absent, and the next volley targets the frontmost
+        // survivor (the Bat) with no special-casing.
+        let mut battle = Battle::new(
+            player(500, 0, 0, 80),
+            vec![EnemyEntry::new("Bat", 800, 1), EnemyEntry::new("Rat", 4, 1)],
+        );
+        battle.designate(1);
+        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.designated_target, None);
+        assert_eq!(battle.enemies.len(), 1);
+        assert_eq!(
+            battle.enemies.first().map(|foe| foe.entry.name),
+            Some("Bat")
+        );
+    }
+
+    #[test]
+    fn a_killed_designation_carries_the_volley_onto_the_frontmost() {
+        // Two attacks, the designation on the back Rat: the first kills it,
+        // and the kill carries the second onto the frontmost survivor exactly
+        // as the frontmost rule's carry does.
+        let mut battle = Battle::new(
+            player(500, 0, 0, 80),
+            vec![
+                EnemyEntry::new("Bat", 2000, 1),
+                EnemyEntry::new("Rat", 4, 1),
+            ],
+        );
+        battle.player.combatant.attacks = vec![
+            attack(DamageType::Physical, 10),
+            attack(DamageType::Physical, 10),
+        ];
+        battle.designate(1);
+        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        // Both strikes landed on living targets: the Bat's shield broke on
+        // the first and the second carried 5 through to Health.
+        let bat = battle.enemies.first().expect("the Bat");
+        assert_eq!(bat.combatant.physical_shield.current, 0);
+        assert_eq!(bat.combatant.health.current, 1995);
+    }
+
+    #[test]
+    fn designation_outcomes_are_deterministic() {
+        // The same designation replays the same trace.
+        let formation = || {
+            vec![
+                EnemyEntry::new("Rat", 12, 3),
+                EnemyEntry::new("Snake", 20, 4),
+            ]
+        };
+        let first = {
+            let mut battle = Battle::new(player(60, 10, 5, 45), formation());
+            battle.designate(1);
+            let result = resolve_battle(&mut battle);
+            (result, battle.round, battle.trace.clone())
+        };
+        let second = {
+            let mut battle = Battle::new(player(60, 10, 5, 45), formation());
+            battle.designate(1);
+            let result = resolve_battle(&mut battle);
+            (result, battle.round, battle.trace.clone())
+        };
+        assert_eq!(first, second);
+    }
+
+    #[test]
+    fn stepping_a_battle_round_by_round_matches_resolving_it_whole() {
+        // The determinism guarantee the seam exists for: the same battle
+        // stepped one round at a time produces the same trace and result as
+        // `resolve_battle` from the same state.
+        let formation = || {
+            vec![
+                EnemyEntry::new("Rat", 12, 3),
+                EnemyEntry::new("Snake", 20, 4),
+            ]
+        };
+        let whole = {
+            let mut battle = Battle::new(player(60, 10, 5, 45), formation());
+            let result = resolve_battle(&mut battle);
+            (result, battle.round, battle.trace.clone())
+        };
+        let stepped = {
+            let mut battle = Battle::new(player(60, 10, 5, 45), formation());
+            let mut outcome = RoundOutcome::Ongoing;
+            while outcome == RoundOutcome::Ongoing {
+                outcome = resolve_round(&mut battle);
+            }
+            (
+                BattleResult::from(outcome),
+                battle.round,
+                battle.trace.clone(),
+            )
+        };
+        assert_eq!(whole, stepped);
+    }
+
+    #[test]
+    fn a_between_round_heal_restores_health_capped_at_the_maximum() {
+        // The agency drink heals through the same cap: the gap closes up to
+        // the maximum and the potion leaves the belt.
+        let mut carrier = player(60, 0, 0, 80);
+        carrier.combatant.health.current = 30;
+        let mut battle = Battle::new(carrier, vec![dummy()]);
+        battle.player.potions = vec![Potion::new(PotionId::Healing)];
+        assert!(battle.drink(0));
+        assert_eq!(battle.player.combatant.health.current, 50);
+        assert_eq!(battle.player.potions, Vec::new());
+        // A full Health bar restores nothing, and a past-the-end index is
+        // refused without spending.
+        battle.player.potions = vec![Potion::new(PotionId::Healing)];
+        battle.player.combatant.health.current = battle.player.combatant.health.max;
+        assert!(battle.drink(0));
+        assert_eq!(battle.player.combatant.health.current, 60);
+        assert!(!battle.drink(9));
+    }
+
+    #[test]
+    fn a_between_round_purify_cleanses_the_corrupted_state() {
+        let mut carrier = player(100, 0, 0, 60);
+        carrier.state = UniquenessState::Corrupted;
+        carrier.potions = vec![Potion::new(PotionId::Purifying)];
+        let mut battle = Battle::new(carrier, vec![dummy()]);
+        assert!(battle.drink(0));
+        assert_eq!(battle.player.state, UniquenessState::Blank);
+        assert_eq!(battle.player.potions, Vec::new());
+    }
+
+    #[test]
+    fn a_between_round_potency_buff_colors_the_remaining_rounds() {
+        // The drink readies the buff through the same additive path the
+        // between-wave use feeds: the volley lands buffed from that round on
+        // — and a fresh battle's player carries no buff (it dies with the
+        // battle, design decision 3).
+        let mut battle = Battle::new(player(500, 0, 0, 80), vec![dummy()]);
+        battle.player.potions = vec![Potion::new(PotionId::Potency)];
+        assert!(battle.drink(0));
+        assert_eq!(
+            battle.player.potency_buff,
+            balance::POTENCY_POTION_PERMILLES
+        );
+        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        let powers = |index: usize| {
+            player_strikes_of(battle.trace.get(index).expect("round logged"))
+                .first()
+                .map(|strike| strike.damage.power)
+        };
+        assert_eq!(powers(0), Some(15));
+        assert_eq!(powers(1), Some(15));
+
+        let mut fresh = Battle::new(player(500, 0, 0, 80), vec![dummy()]);
+        assert_eq!(resolve_round(&mut fresh), RoundOutcome::Ongoing);
+        assert_eq!(
+            player_strikes_of(fresh.trace.first().expect("one round logged"))
+                .first()
+                .map(|strike| strike.damage.power),
+            Some(13)
+        );
+    }
+
+    #[test]
+    fn a_queued_potency_buff_colors_the_next_turns_volley() {
+        // Queued before the round, the potion is consumed from the belt now
+        // and applies at the start of the character's turn — before the
+        // strikes — so the round's volley lands buffed and the round log
+        // records the application.
+        let mut battle = Battle::new(player(500, 0, 0, 80), vec![dummy()]);
+        battle.player.potions = vec![Potion::new(PotionId::Potency)];
+        assert!(battle.queue_potion(0));
+        assert_eq!(battle.player.potions, Vec::new());
+        assert!(battle.queued_potion.is_some());
+        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        // The slot is spent: the next round's volley is unbuffed again.
+        assert!(battle.queued_potion.is_none());
+        let first = battle.trace.first().expect("one round logged");
+        assert_eq!(
+            first.queued_drinks,
+            vec![QueuedDrink {
+                potion: PotionId::Potency,
+                restored: 0,
+            }]
+        );
+        assert_eq!(
+            player_strikes_of(first)
+                .first()
+                .map(|strike| strike.damage.power),
+            Some(15)
+        );
+    }
+
+    #[test]
+    fn queuing_while_a_potion_is_queued_is_refused() {
+        // The single slot: the second queue leaves the belt and the existing
+        // queue unchanged.
+        let mut battle = Battle::new(player(500, 0, 0, 80), vec![dummy()]);
+        battle.player.potions = vec![
+            Potion::new(PotionId::Potency),
+            Potion::new(PotionId::Healing),
+        ];
+        assert!(battle.queue_potion(0));
+        let queued = battle.queued_potion;
+        assert!(!battle.queue_potion(1));
+        assert_eq!(battle.queued_potion, queued);
+        // The refused queue did not touch the belt: only the first potion
+        // left it.
+        assert_eq!(battle.player.potions.len(), 1);
+    }
+
+    #[test]
+    fn a_queued_heal_above_the_threshold_suppresses_the_auto_drink() {
+        // The near-death player queues a heal: it lands before the strikes
+        // and lifts Health above the threshold, so the policy's backstop sip
+        // does not fire for that round — no special-casing, the policy simply
+        // reads the healed Health.
+        let mut battle = Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
+        assert!(battle.queue_potion(0));
+        resolve_round(&mut battle);
+        let round = battle.trace.first().expect("one round logged");
+        assert_eq!(
+            round.queued_drinks,
+            vec![QueuedDrink {
+                potion: PotionId::Healing,
+                restored: 20,
+            }]
+        );
+        assert_eq!(round.auto_drinks, Vec::new());
+        // 5 + 20 healed, then the brute's 15 power past the 8-point shield.
+        assert_eq!(round.player_health, 18);
+    }
+
+    #[test]
+    fn a_queued_heal_still_below_the_threshold_lets_the_policy_fire() {
+        // A bigger Health budget lifts the threshold with it: the queued heal
+        // lands below it and the policy drinks later in the same round.
+        let mut player = player(5, 0, 0, 80);
+        player.combatant.health.max = 100;
+        player.potions = vec![
+            Potion::new(PotionId::Healing),
+            Potion::new(PotionId::Healing),
+        ];
+        let mut battle = Battle::new(player, vec![EnemyEntry::new("Brute", 900, 15)]);
+        assert!(battle.queue_potion(0));
+        resolve_round(&mut battle);
+        let round = battle.trace.first().expect("one round logged");
+        assert_eq!(round.queued_drinks.len(), 1);
+        assert_eq!(round.auto_drinks, vec![AutoDrink { restored: 20 }]);
+        // 5 + 20 queued + 20 policy, then the brute's 15 past the shield.
+        assert_eq!(round.player_health, 38);
+    }
+
+    #[test]
+    fn queued_potion_outcomes_are_deterministic() {
+        // The same queue replays the same trace.
+        let first = {
+            let mut battle =
+                Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
+            battle.queue_potion(0);
+            let result = resolve_battle(&mut battle);
+            (result, battle.round, battle.trace.clone())
+        };
+        let second = {
+            let mut battle =
+                Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
+            battle.queue_potion(0);
             let result = resolve_battle(&mut battle);
             (result, battle.round, battle.trace.clone())
         };

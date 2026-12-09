@@ -274,6 +274,10 @@ fn visible_log(playback: &Playback) -> String {
 
 /// The speed/pause indicator line.
 fn speed_label(playback: &Playback) -> String {
+    if playback.awaiting_step() {
+        // The between-rounds pause: digits act, Enter continues.
+        return "[digits act · ↑/↓ select · enter continue]".to_owned();
+    }
     let state = if playback.paused { "PAUSED" } else { "playing" };
     let digits = if playback.awaiting_reward() {
         "pick"

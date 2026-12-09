@@ -16,7 +16,8 @@
 use bevy::prelude::*;
 use game::balance;
 use game::battle::{
-    self, Battle, BattleResult, DamageReport, DamageType, ItemTrigger, RoundLog, Strike,
+    self, Battle, BattleResult, DamageReport, DamageType, ItemTrigger, RoundLog, RoundOutcome,
+    Strike,
 };
 use game::components::{Item, UniquenessState};
 use game::itemization;
@@ -68,6 +69,12 @@ pub enum Phase {
     /// loadout and the pack and drinks potions from the belt; the clock is
     /// frozen (`inventory-swap`, `active-potion-use`).
     Manage,
+    /// The between-rounds pause of the stepping agency layer
+    /// (`combat-agency`): one round has been revealed and the next waits on
+    /// the player — digits designate a target (setting off) or queue a
+    /// potion (setting on), `P` drinks, `Enter` resolves the next round.
+    /// The clock is frozen.
+    StepWait,
     /// Showing the end-of-run summary.
     Epilogue,
 }
@@ -170,12 +177,22 @@ impl ViewStats {
 pub struct Playback {
     /// Reward/result/epilogue banner text.
     pub banner: String,
+    /// The belt position the between-rounds pause selects.
+    belt_selected: usize,
     /// The resolved battle whose trace is being replayed.
     battle: Option<Battle>,
     /// How the current battle ended.
     battle_result: BattleResult,
     /// Seconds left on the current phase's clock.
     clock: f32,
+    /// The designated enemy's id — which is its view's position, the id
+    /// being the position at battle construction — driving the volley's
+    /// display targeting during the replay (design decision 2,
+    /// `combat-agency`). The core keeps its own designation on the battle;
+    /// this is the display's copy, so a mid-round kill of the designated
+    /// enemy still shows the volley's carry onto the next survivor instead
+    /// of losing the designation before the round is revealed.
+    designation: Option<usize>,
     /// Whether the run has finished playing out.
     pub done: bool,
     /// Essence gained in the current battle, for the result line.
@@ -198,6 +215,10 @@ pub struct Playback {
     pub offers_generation: u32,
     /// Whether playback is paused.
     pub paused: bool,
+    /// The pause key was pressed during an automatic battle: the next round
+    /// boundary opens the belt menu instead of advancing (design decision
+    /// 4a, `combat-agency`).
+    pending_pause: bool,
     /// The current presentation phase.
     phase: Phase,
     /// The player's energy signature before the current battle.
@@ -210,6 +231,12 @@ pub struct Playback {
     run: Run,
     /// The current encounter, generated from the wave index.
     stage: Stage,
+    /// The between-rounds pause's last action or rejection notice.
+    step_notice: String,
+    /// How the last resolved round of a stepped battle left the fight
+    /// (design decision 1, `combat-agency`); the stepper stops on a
+    /// non-`Ongoing` outcome.
+    step_outcome: RoundOutcome,
     /// Playback speed factor set by the keyboard.
     pub speed: f32,
     /// Cursor into the current round's strikes.
@@ -228,9 +255,11 @@ impl Playback {
         let header = stage_header(&stage, &run);
         Self {
             banner: String::new(),
+            belt_selected: 0,
             battle: None,
             battle_result: BattleResult::Victory,
             clock: INTRO_SECS,
+            designation: None,
             done: false,
             essence_gained: 0,
             foe_views: Vec::new(),
@@ -242,6 +271,7 @@ impl Playback {
             offers: Vec::new(),
             offers_generation: 0,
             paused: false,
+            pending_pause: false,
             phase: Phase::StageIntro,
             pre_signature: 0,
             player_view: ViewStats::fresh(
@@ -253,6 +283,8 @@ impl Playback {
             round_index: 0,
             run,
             stage,
+            step_notice: String::new(),
+            step_outcome: RoundOutcome::Ongoing,
             speed: 1.0,
             strike_index: 0,
             views_generation: 0,
@@ -285,11 +317,11 @@ impl Playback {
             Phase::Strike => self.reveal_strike(),
             Phase::RoundEnd => self.close_round(),
             Phase::BattleEnd => self.finish_battle(),
-            // The reward and manage phases wait for the player (the input
-            // system calls [`Playback::pick_reward`] /
-            // [`Playback::unequip_selected`] and friends); their clocks are
-            // frozen.
-            Phase::Reward | Phase::Manage => {}
+            // The reward, manage, and between-rounds phases wait for the
+            // player (the input system calls [`Playback::pick_reward`] /
+            // [`Playback::unequip_selected`] / [`Playback::resume_step`] and
+            // friends); their clocks are frozen.
+            Phase::Reward | Phase::Manage | Phase::StepWait => {}
             Phase::Epilogue => self.done = true,
         }
     }
@@ -411,6 +443,163 @@ impl Playback {
         }
     }
 
+    /// Flips the autobattle setting during the manage phase (design decision
+    /// 4, `combat-agency`): the next battle fights in the new mode.
+    pub fn toggle_autobattle(&mut self) {
+        if !self.in_manage() {
+            return;
+        }
+        self.manage_notice = run::toggle_autobattle(&mut self.run);
+        self.refresh_manage();
+    }
+
+    /// Whether the between-rounds pause is waiting for the player's actions
+    /// (design decisions 1/4a, `combat-agency`).
+    pub const fn awaiting_step(&self) -> bool {
+        matches!(self.phase, Phase::StepWait)
+    }
+
+    /// The autobattle setting the current and next battles read (design
+    /// decision 4, `combat-agency`): on means automatic rounds with the
+    /// auto-drink policy and pause-and-queue potions; off means stepped
+    /// playback with designation and immediate drinking.
+    pub const fn autobattle(&self) -> bool {
+        self.run.autobattle
+    }
+
+    /// Arms the between-rounds belt pause for the current battle (design
+    /// decision 4a, `combat-agency`): with autobattling on, combat otherwise
+    /// resolves automatically, and the pause is the player's between-rounds
+    /// access to the belt. A no-op while a pause already waits.
+    pub const fn request_belt_pause(&mut self) {
+        if !self.awaiting_step() {
+            self.pending_pause = true;
+        }
+    }
+
+    /// Resolves the battle's next round after a between-rounds pause (design
+    /// decisions 1/4a, `combat-agency`): the player's designation and queued
+    /// potion are already on the battle, so the round this resolves is the
+    /// one they color.
+    pub fn resume_step(&mut self) {
+        if self.awaiting_step() {
+            self.resolve_next_round();
+        }
+    }
+
+    /// Designates the standing enemy at formation position `index` (0-based)
+    /// as the volley's target during a stepping pause (design decision 2,
+    /// `combat-agency`): the designation persists until the enemy falls, and
+    /// the display volley follows it while its view stands.
+    pub fn step_designate(&mut self, index: usize) {
+        if !self.awaiting_step() || self.run.autobattle {
+            return;
+        }
+        let Some((id, name)) = self
+            .battle
+            .as_ref()
+            .and_then(|battle| battle.enemies.get(index))
+            .map(|foe| (foe.id, foe.entry.name))
+        else {
+            self.step_notice = String::from("no enemy standing there");
+            self.refresh_step_banner();
+            return;
+        };
+        if let Some(battle) = &mut self.battle {
+            battle.designate(id);
+        }
+        self.designation = Some(id);
+        self.step_notice = format!("designated {name}");
+        self.refresh_step_banner();
+    }
+
+    /// Queues the belt potion at `index` (0-based) during an autobattling
+    /// pause (design decision 4a, `combat-agency`): the potion applies at
+    /// the start of the character's next turn, and the single slot refuses a
+    /// second queue.
+    pub fn step_queue(&mut self, index: usize) {
+        if !self.awaiting_step() || !self.run.autobattle {
+            return;
+        }
+        let queued = self
+            .battle
+            .as_mut()
+            .is_some_and(|battle| battle.queue_potion(index));
+        self.step_notice = if queued {
+            "potion queued — it applies at the start of your next turn".to_owned()
+        } else if self
+            .battle
+            .as_ref()
+            .is_some_and(|battle| battle.queued_potion.is_some())
+        {
+            "a potion is already queued — it applies next turn".to_owned()
+        } else {
+            "no potion on the belt there".to_owned()
+        };
+        self.refresh_step_banner();
+    }
+
+    /// Drinks the selected belt potion immediately during a stepping pause
+    /// (design decision 3, `combat-agency`): the effect lands on the battle
+    /// state now, and a heal lifts the Health bar with it.
+    pub fn drink_step_selected(&mut self) {
+        if !self.awaiting_step() || self.run.autobattle {
+            return;
+        }
+        let name = self
+            .battle
+            .as_ref()
+            .and_then(|battle| battle.player.potions.get(self.belt_selected))
+            .map_or("potion", |potion| {
+                potions::potion_definition(potion.id).name
+            });
+        let before = self
+            .battle
+            .as_ref()
+            .map_or(0, |battle| battle.player.combatant.health.current);
+        let drank = self
+            .battle
+            .as_mut()
+            .is_some_and(|battle| battle.drink(self.belt_selected));
+        if drank {
+            let after = self
+                .battle
+                .as_ref()
+                .map_or(0, |battle| battle.player.combatant.health.current);
+            let restored = after - before;
+            self.player_view.health += restored;
+            self.step_notice = if restored > 0 {
+                format!("you drink the {name} — +{restored} health (now {after})")
+            } else {
+                format!("you drink the {name} — the effect lands now")
+            };
+        } else {
+            self.step_notice = String::from("no potion on the belt there");
+        }
+        self.clamp_belt_selection();
+        self.refresh_step_banner();
+    }
+
+    /// Moves the between-rounds belt selection by `delta`, clamped to the
+    /// battle's belt.
+    pub fn move_belt_selection(&mut self, delta: i32) {
+        if !self.awaiting_step() {
+            return;
+        }
+        let len = self.battle_belt_len();
+        if len == 0 {
+            self.belt_selected = 0;
+            return;
+        }
+        let step = usize::try_from(delta.unsigned_abs()).unwrap_or_default();
+        self.belt_selected = if delta < 0 {
+            self.belt_selected.saturating_sub(step)
+        } else {
+            (self.belt_selected + step).min(len - 1)
+        };
+        self.refresh_step_banner();
+    }
+
     /// Enters the manage phase: swapping between the loadout and the pack,
     /// out of combat (design decision 2, `inventory-swap`). The clock is
     /// frozen like the reward phase's; `Enter` moves on.
@@ -453,6 +642,31 @@ impl Playback {
         self.header = stage_header(&self.stage, &self.run);
     }
 
+    /// The battle's belt length, for the between-rounds selection.
+    const fn battle_belt_len(&self) -> usize {
+        match &self.battle {
+            Some(battle) => battle.player.potions.len(),
+            None => 0,
+        }
+    }
+
+    /// Clamps the belt selection back into the belt after a drink shortened
+    /// it.
+    fn clamp_belt_selection(&mut self) {
+        let len = self.battle_belt_len();
+        self.belt_selected = if len == 0 {
+            0
+        } else {
+            self.belt_selected.min(len - 1)
+        };
+    }
+
+    /// Rebuilds the between-rounds banner so it reads the latest battle
+    /// state.
+    fn refresh_step_banner(&mut self) {
+        self.banner = step_banner(self);
+    }
+
     /// The current round's log, if the trace has one.
     fn current_round(&self) -> Option<&RoundLog> {
         self.battle
@@ -467,14 +681,22 @@ impl Playback {
             .cloned()
     }
 
-    /// Generates the current wave's encounter, resolves its battle, builds
-    /// fresh views, and starts the trace.
+    /// Generates the current wave's encounter, resolves its first round,
+    /// builds fresh views, and starts the trace.
+    ///
+    /// Both settings step the battle (design decision 1, `combat-agency`):
+    /// only the first round resolves now. With autobattling on the later
+    /// rounds resolve themselves at each boundary; with it off each waits
+    /// for the player's between-round actions.
     fn begin_battle(&mut self) {
         self.stage = run::stage_at(self.wave_index);
         self.pre_signature = self.run.stats.signature();
         let mut battle = Battle::new(run::player_combatant(&self.run), self.stage.foes.clone());
-        self.battle_result = battle::resolve_battle(&mut battle);
-        self.essence_gained = battle.player.stats.signature() - self.pre_signature;
+        self.step_outcome = battle::resolve_round(&mut battle);
+        self.designation = None;
+        self.belt_selected = 0;
+        self.pending_pause = false;
+        self.step_notice.clear();
         self.player_view = ViewStats::fresh(
             PLAYER_SOURCE,
             START_HEALTH,
@@ -512,12 +734,29 @@ impl Playback {
         if let Some(line) = self.current_round().map(round_header_line) {
             self.push_log(line);
         }
-        // An auto-drink fired mid-round in the resolved battle; revealing it
-        // at the round's start keeps the Health bar in step with the snapshot
-        // (design decision 5, `active-potion-use`). The drinks are cloned out
-        // first so the view can be updated while the trace stays borrowed.
-        if let Some(drinks) = self.current_round().map(|round| round.auto_drinks.clone()) {
-            for drink in drinks {
+        // Drinks the round applied to Health are revealed at the round's
+        // start so the Health bar stays in step with the snapshot: the
+        // queued potion (design decision 4a, `combat-agency`) landed before
+        // the strikes, the auto-drink (design decision 5,
+        // `active-potion-use`) after them. They are cloned out first so the
+        // view can be updated while the trace stays borrowed.
+        let drinks = self
+            .current_round()
+            .map(|round| (round.queued_drinks.clone(), round.auto_drinks.clone()));
+        if let Some((queued, auto)) = drinks {
+            for drink in queued {
+                self.player_view.health += drink.restored;
+                let definition = potions::potion_definition(drink.potion);
+                if drink.restored > 0 {
+                    self.push_log(format!(
+                        "you drink a {} — +{} health",
+                        definition.name, drink.restored
+                    ));
+                } else {
+                    self.push_log(format!("you drink a {}", definition.name));
+                }
+            }
+            for drink in auto {
                 self.player_view.health += drink.restored;
                 self.push_log(format!(
                     "you drink a healing potion — +{} health",
@@ -552,13 +791,24 @@ impl Playback {
     }
 
     /// Resolves who a strike lands on: poison hits its named target, the
-    /// player's volley hits the frontmost enemy, and enemy strikes hit you.
+    /// player's volley hits the designated enemy while its view stands or
+    /// the frontmost enemy otherwise, and enemy strikes hit you.
     fn target_view(&mut self, strike: &Strike) -> Option<&mut ViewStats> {
         if strike.damage_type == DamageType::Poison {
             return self.find_view(&strike.source);
         }
         if strike.source == PLAYER_SOURCE {
-            return self.foe_views.iter_mut().find(|view| view.alive());
+            // The designation drives the display volley (design decision 2):
+            // the designated enemy takes the hit while its view stands, and
+            // a kill carries the rest onto the frontmost survivor — the same
+            // carry the core's volley does.
+            let designated = self
+                .designation
+                .filter(|id| self.foe_views.get(*id).is_some_and(ViewStats::alive));
+            return match designated {
+                Some(id) => self.foe_views.get_mut(id),
+                None => self.foe_views.iter_mut().find(|view| view.alive()),
+            };
         }
         Some(&mut self.player_view)
     }
@@ -594,22 +844,59 @@ impl Playback {
         lines
     }
 
-    /// Moves to the next round, or to the battle result once the trace ends.
+    /// Moves to the next round, or to the battle result once the fight ends.
+    ///
+    /// The battle continues only while the last resolved round left it
+    /// standing (design decision 1, `combat-agency`): the next round
+    /// resolves now — automatically with autobattling on, or after the
+    /// player's between-round actions when it is off, and at a pause the
+    /// player armed (design decision 4a).
     fn close_round(&mut self) {
-        self.round_index += 1;
-        let more_rounds = self
-            .battle
-            .as_ref()
-            .is_some_and(|battle| self.round_index < battle.trace.len());
-        if more_rounds {
-            self.phase = Phase::RoundHeader;
-            self.clock = ROUND_HEADER_SECS;
+        if self.step_outcome == RoundOutcome::Ongoing {
+            if !self.run.autobattle || self.pending_pause {
+                self.pending_pause = false;
+                self.enter_step_wait();
+                return;
+            }
+            self.resolve_next_round();
             return;
+        }
+        // The battle is decided: fold the essence in — the stepping resolve
+        // only just finished — and show the result.
+        self.battle_result = self.step_outcome.into();
+        if let Some(battle) = &self.battle {
+            self.essence_gained = battle.player.stats.signature() - self.pre_signature;
         }
         self.push_log(result_line(self.battle_result));
         self.push_log(format!("essence gained: {}", self.essence_gained));
         self.phase = Phase::BattleEnd;
         self.clock = BATTLE_END_SECS;
+    }
+
+    /// Resolves the battle's next round and reveals it (design decision 1,
+    /// `combat-agency`). The player's designation and queued potion are
+    /// already on the battle, so the round this resolves is the one they
+    /// color.
+    fn resolve_next_round(&mut self) {
+        if let Some(battle) = &mut self.battle {
+            self.step_outcome = battle::resolve_round(battle);
+        }
+        self.round_index += 1;
+        self.phase = Phase::RoundHeader;
+        self.clock = ROUND_HEADER_SECS;
+    }
+
+    /// Enters the between-rounds pause: the clock freezes and the banner
+    /// opens the player's between-round menu (design decisions 1/4a,
+    /// `combat-agency`).
+    fn enter_step_wait(&mut self) {
+        self.belt_selected = 0;
+        self.step_notice.clear();
+        self.refresh_step_banner();
+        self.phase = Phase::StepWait;
+        // Frozen: the phase ends only on the player's `Enter`, so the clock
+        // never expires.
+        self.clock = f32::INFINITY;
     }
 
     /// Carries the outcome back into the run and reveals the reward offer or
@@ -666,7 +953,7 @@ impl Playback {
 }
 
 /// The manage phase's banner: all three lists with the selection marked, the
-/// last action or rejection, and the keybindings.
+/// autobattle setting, the last action or rejection, and the keybindings.
 fn manage_banner(playback: &Playback) -> String {
     let mut lines = vec!["=== MANAGE — out of combat ===".to_owned()];
     lines.push(manage_list(
@@ -682,13 +969,136 @@ fn manage_banner(playback: &Playback) -> String {
         playback.manage_selected,
     ));
     lines.push(belt_list(playback));
+    lines.push(run::autobattle_line(&playback.run));
     if !playback.manage_notice.is_empty() {
         lines.push(playback.manage_notice.clone());
     }
     lines.push(
-        "[tab switch · ↑/↓ select · u unequip · e equip · p drink · enter continue]".to_owned(),
+        "[tab switch · ↑/↓ select · u unequip · e equip · p drink · a autobattle · enter continue]"
+            .to_owned(),
     );
     lines.join("\n")
+}
+
+/// The between-rounds banner: the battle state, the formation with the
+/// designation marked (setting off), the belt, the queue slot (setting on),
+/// the last action, and the keybindings (design decisions 1/4a,
+/// `combat-agency`).
+fn step_banner(playback: &Playback) -> String {
+    let Some(battle) = playback.battle.as_ref() else {
+        return String::new();
+    };
+    let mut lines = vec![format!(
+        "=== {} — round {} resolves next ===",
+        if playback.run.autobattle {
+            "PAUSED"
+        } else {
+            "BETWEEN ROUNDS"
+        },
+        battle.round + 1
+    )];
+    lines.push(format!(
+        "you {}/{} hp · sig {} · state {:?}",
+        battle.player.combatant.health.current,
+        battle.player.combatant.health.max,
+        battle.player.stats.signature(),
+        battle.player.state
+    ));
+    lines.extend(step_formation_lines(playback, battle));
+    lines.extend(step_belt_lines(playback, battle));
+    lines.extend(step_status_lines(playback, battle));
+    if !playback.step_notice.is_empty() {
+        lines.push(playback.step_notice.clone());
+    }
+    lines.push(if playback.run.autobattle {
+        "[digit queue a potion · enter resume]".to_owned()
+    } else {
+        "[digit designate · ↑/↓ select · P drink · enter next round]".to_owned()
+    });
+    lines.join("\n")
+}
+
+/// The formation lines: numbered and designation-marked with the setting
+/// off, informational with it on — designations are ignored then (design
+/// decision 4, `combat-agency`).
+fn step_formation_lines(playback: &Playback, battle: &Battle) -> Vec<String> {
+    if playback.run.autobattle {
+        return battle
+            .enemies
+            .iter()
+            .map(|foe| format!("  {} — {}hp", foe.entry.name, foe.combatant.health.current))
+            .collect();
+    }
+    battle
+        .enemies
+        .iter()
+        .enumerate()
+        .map(|(index, foe)| {
+            let designated = if battle.designated_target == Some(foe.id) {
+                " ← designated"
+            } else {
+                ""
+            };
+            format!(
+                "  [{}] {} — {}hp{}",
+                index + 1,
+                foe.entry.name,
+                foe.combatant.health.current,
+                designated
+            )
+        })
+        .collect()
+}
+
+/// The belt lines: the capacity header, then each potion with the selection
+/// marked in the stepping mode — the queue mode's numbers map to the belt
+/// positions directly.
+fn step_belt_lines(playback: &Playback, battle: &Battle) -> Vec<String> {
+    let mut lines = vec![format!(
+        "belt ({}/{})",
+        battle.player.potions.len(),
+        balance::POTION_BELT_CAPACITY
+    )];
+    for (index, potion) in battle.player.potions.iter().enumerate() {
+        let definition = potions::potion_definition(potion.id);
+        let marker = if !playback.run.autobattle && index == playback.belt_selected {
+            ">"
+        } else {
+            " "
+        };
+        lines.push(format!(
+            "  {marker} [{index}] {} — {}",
+            definition.name, definition.blurb
+        ));
+    }
+    lines
+}
+
+/// The status line: the queue slot with the setting on (design decision 4a),
+/// the standing designation with it off (design decision 2,
+/// `combat-agency`).
+fn step_status_lines(playback: &Playback, battle: &Battle) -> Vec<String> {
+    if playback.run.autobattle {
+        // The queue slot: the pending potion and when it lands, or the
+        // empty slot.
+        return battle.queued_potion.map_or_else(
+            || vec![String::from("queue: empty")],
+            |potion| {
+                let definition = potions::potion_definition(potion.id);
+                vec![format!(
+                    "queued: {} — applies at the start of your next turn",
+                    definition.name
+                )]
+            },
+        );
+    }
+    // A standing designation by definition — the core clears it the moment
+    // its enemy falls.
+    let designated = battle
+        .designated_target
+        .and_then(|id| battle.enemies.iter().find(|foe| foe.id == id))
+        .map_or("none", |foe| foe.entry.name);
+    vec![format!("designated: {designated}")]
 }
 
 /// The belt's list lines: a header with its capacity, then each potion with

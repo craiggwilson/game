@@ -23,6 +23,14 @@
 //! Run it with `cargo run -p game --example gameplay`, or pass `--fast` to skip
 //! the pacing sleeps and watch the whole run resolve instantly. The spend menu
 //! reads stdin; EOF (a closed pipe) quits, so `--fast` runs are scriptable.
+//!
+//! The autobattle setting (`combat-agency`) is flipped in the spend menu with
+//! `a` and defaults to on: on means interactive battles step round by round
+//! with a between-round prompt that queues a potion (a number) for the start
+//! of the next turn; off opens the full agency layer — designate a target (a
+//! number), drink a potion immediately (`d` + a number), or continue.
+//! `--fast` keeps the full-auto resolve regardless, so the committed arc stays
+//! reproducible and the probe harness never stalls.
 
 use std::thread;
 use std::time::Duration;
@@ -87,8 +95,10 @@ struct Run {
     /// Names of every reward taken (items, innate abilities, and potions),
     /// in order, for the end-of-run summary.
     acquired: Vec<&'static str>,
-    /// The autobattle setting: gates the auto-drink policy (design decision
-    /// 6, `active-potion-use`); combat stays fully auto either way.
+    /// The autobattle setting: on means automatic rounds with the auto-drink
+    /// policy and pause-and-queue potion access; off means round-stepping
+    /// agency (designation + immediate between-round drinking) with the
+    /// policy suppressed (design decisions 4/4a, `combat-agency`).
     autobattle: bool,
     /// Current Health, carried from fight to fight; a fresh run starts at
     /// `START_HEALTH` and the sanctum resets it.
@@ -154,13 +164,18 @@ fn main() {
 
 /// The sanctum loop (design decision 11): run → defeat → summary (waves
 /// reached, shards earned) → spend menu → repeat until quit. Death resets
-/// the character; the save slot survives (design decision 1).
+/// the character; the save slot survives (design decision 1). The autobattle
+/// setting (`combat-agency`) is a sanctum-level choice carried into each
+/// run: on means automatic rounds with pause-and-queue potions, off means
+/// round-stepping agency.
 fn sanctum(fast: bool) {
     banner();
     let mut slot = load_slot();
     let mut chosen: Option<PerkId> = None;
+    let mut autobattle = true;
     loop {
         let mut run = begin_run(&mut slot, chosen);
+        run.autobattle = autobattle;
         let cleared = play_run(&mut run, fast);
         // The run's score is the waves it reached — the wave it fell on
         // counts, so the typical arc (falls at 12) earns the bootstrap.
@@ -168,7 +183,7 @@ fn sanctum(fast: bool) {
         slot.shards += earned;
         save_slot(&slot);
         epilogue(&run, cleared, earned, slot.shards);
-        if spend_menu(&mut slot, &mut chosen) == MenuExit::Quit {
+        if spend_menu(&mut slot, &mut chosen, &mut autobattle) == MenuExit::Quit {
             break;
         }
     }
@@ -354,12 +369,23 @@ fn print_result(result: BattleResult) {
 
 /// Resolves one battle, replays its trace, and folds the outcome back into the
 /// run. Returns the battle result.
+///
+/// `--fast` keeps today's full-auto resolve regardless of the autobattle
+/// setting: the probe harness must not stall on agency prompts, and the
+/// committed arc stays reproducible. Interactive runs step through
+/// [`fight_interactive`] instead.
 fn fight(run: &mut Run, stage: &Stage, fast: bool) -> BattleResult {
     let before = run.stats.signature();
     let mut battle = Battle::new(player_combatant(run), stage.foes.clone());
-    let result = battle::resolve_battle(&mut battle);
-    for round in &battle.trace {
-        print_round(round, fast);
+    let result = if fast {
+        battle::resolve_battle(&mut battle)
+    } else {
+        fight_interactive(&mut battle, run)
+    };
+    if fast {
+        for round in &battle.trace {
+            print_round(round, fast);
+        }
     }
     println!(
         "  essence gained: {}",
@@ -367,6 +393,155 @@ fn fight(run: &mut Run, stage: &Stage, fast: bool) -> BattleResult {
     );
     carry_back(run, battle);
     result
+}
+
+/// Plays one battle round by round with between-round agency
+/// (`combat-agency`): each round pauses before it resolves, and the player
+/// may act first. With autobattling **off**, a number designates a standing
+/// enemy as the volley's target and `d` + a number drinks a belt potion
+/// immediately; with it **on**, combat still auto-resolves but a number
+/// queues a belt potion for the start of the next turn. Enter (or an empty
+/// line) steps to the next round; on EOF the remaining rounds resolve
+/// without further prompts, so a closed pipe never wedges the loop.
+fn fight_interactive(battle: &mut Battle, run: &Run) -> BattleResult {
+    let mut outcome = battle::RoundOutcome::Ongoing;
+    while outcome == battle::RoundOutcome::Ongoing {
+        print_battle_state(battle, run);
+        if let Some(line) = prompt_line() {
+            act_between_rounds(battle, run, line.trim());
+        }
+        outcome = battle::resolve_round(battle);
+        if let Some(round) = battle.trace.last() {
+            print_round(round, false);
+        }
+    }
+    outcome.into()
+}
+
+/// Prints the between-round state: the upcoming round number, Health, the
+/// standing formation, the belt, the designation or queue, and the prompt's
+/// commands for the current setting.
+fn print_battle_state(battle: &Battle, run: &Run) {
+    println!(
+        "\n  -- round {} -- you {}/{} hp · sig {}",
+        battle.round + 1,
+        battle.player.combatant.health.current,
+        battle.player.combatant.health.max,
+        battle.player.stats.signature()
+    );
+    if run.autobattle {
+        // On: numbers queue belt potions, so the formation is informational
+        // and the belt carries the numbers.
+        for foe in &battle.enemies {
+            println!("  {} — {}hp", foe.entry.name, foe.combatant.health.current);
+        }
+        print_battle_belt(battle, "queue");
+        if let Some(potion) = battle.queued_potion {
+            println!(
+                "  queued: {} — applies at the start of your next turn",
+                potions::potion_definition(potion.id).name
+            );
+        }
+        println!("  [enter] next round · [number] queue a potion (applies next turn)");
+    } else {
+        // Off: numbers designate the standing formation (its position
+        // maps to the enemy's stable id); `d` + a number drinks.
+        for (index, foe) in battle.enemies.iter().enumerate() {
+            let designated = if battle.designated_target == Some(foe.id) {
+                " ← designated"
+            } else {
+                ""
+            };
+            println!(
+                "  [{}] {} — {}hp{}",
+                index + 1,
+                foe.entry.name,
+                foe.combatant.health.current,
+                designated
+            );
+        }
+        print_battle_belt(battle, "d");
+        println!("  [enter] next round · [number] designate a target · [d number] drink a potion");
+    }
+}
+
+/// Prints the belt's potions as numbered menu lines, each number prefixed
+/// with `prefix` (empty for a direct queue, `d` for a drink command).
+fn print_battle_belt(battle: &Battle, prefix: &str) {
+    for (index, potion) in battle.player.potions.iter().enumerate() {
+        let definition = potions::potion_definition(potion.id);
+        println!(
+            "  [{prefix}{index}] {} — {}",
+            definition.name, definition.blurb
+        );
+    }
+}
+
+/// Acts on a between-round prompt line: with autobattling on, a number
+/// queues the belt potion at that index; with it off, `d` + a number drinks
+/// immediately and a bare number designates the standing enemy at that
+/// position. An empty line continues to the next round.
+fn act_between_rounds(battle: &mut Battle, run: &Run, input: &str) {
+    if input.is_empty() {
+        return;
+    }
+    if run.autobattle {
+        match menu_number(input) {
+            Some(index) => queue_battle_potion(battle, index),
+            None => println!("  ? not a command"),
+        }
+        return;
+    }
+    if let Some(index) = drink_command(input) {
+        if battle.drink(index) {
+            println!("  you drink — the effect lands now");
+        } else {
+            println!("  ? no potion on the belt there");
+        }
+        return;
+    }
+    match menu_number(input) {
+        Some(index) => designate_battle_foe(battle, index),
+        None => println!("  ? not a command"),
+    }
+}
+
+/// Designates the standing enemy at menu position `index` (0-based) as the
+/// volley's target. The formation partitions on kills, so the displayed
+/// position maps to the enemy's stable [`game::battle::Enemy::id`].
+fn designate_battle_foe(battle: &mut Battle, index: usize) {
+    let Some(foe) = battle.enemies.get(index) else {
+        println!("  ? no enemy standing there");
+        return;
+    };
+    // Copied out so the designation can be set while the name prints.
+    let (id, name) = (foe.id, foe.entry.name);
+    battle.designate(id);
+    println!("  designated target: {name}");
+}
+
+/// Queues the belt potion at `index` (0-based) for the start of the next
+/// turn, reporting the refusal when the slot is occupied or the belt is
+/// bare (design decision 4a, `combat-agency`).
+fn queue_battle_potion(battle: &mut Battle, index: usize) {
+    if battle.queue_potion(index) {
+        println!("  potion queued — it applies at the start of your next turn");
+    } else if battle.queued_potion.is_some() {
+        println!("  a potion is already queued — it applies next turn");
+    } else {
+        println!("  ? no potion on the belt there");
+    }
+}
+
+/// The 1-based menu number a line carries as a 0-based index.
+fn menu_number(input: &str) -> Option<usize> {
+    input.parse::<usize>().ok()?.checked_sub(1)
+}
+
+/// The 0-based belt index of a `d N` drink command.
+fn drink_command(input: &str) -> Option<usize> {
+    let number = input.strip_prefix('d')?.trim().parse::<usize>().ok()?;
+    number.checked_sub(1)
 }
 
 /// Builds the player's battle state from the carried-over run.
@@ -653,6 +828,17 @@ fn print_round(round: &RoundLog, fast: bool) {
             drink.restored
         );
     }
+    for drink in &round.queued_drinks {
+        let definition = potions::potion_definition(drink.potion);
+        if drink.restored > 0 {
+            println!(
+                "     you drink a {} — +{} health",
+                definition.name, drink.restored
+            );
+        } else {
+            println!("     you drink a {}", definition.name);
+        }
+    }
     for strike in &round.strikes {
         print_strike(strike);
         pause(STRIKE_PAUSE_MS, fast);
@@ -922,15 +1108,27 @@ enum MenuExit {
 
 /// The spend menu: numbers buy (1–6 relics, 7–9 perks, 10–12 potions); an
 /// owned perk's number instead chooses it for the next run. `s` starts the
-/// next run, `q` quits; EOF on input quits, so `--fast` runs are scriptable.
-fn spend_menu(slot: &mut SaveSlot, chosen: &mut Option<PerkId>) -> MenuExit {
+/// next run, `q` quits, `a` toggles the autobattle setting the next run
+/// fights with; EOF on input quits, so `--fast` runs are scriptable.
+fn spend_menu(slot: &mut SaveSlot, chosen: &mut Option<PerkId>, autobattle: &mut bool) -> MenuExit {
     loop {
-        print_spend_menu(slot, *chosen);
+        print_spend_menu(slot, *chosen, *autobattle);
         let Some(line) = prompt_line() else {
             return MenuExit::Quit;
         };
         match line.trim() {
             "" => {}
+            "a" => {
+                *autobattle = !*autobattle;
+                println!(
+                    "  autobattle {}",
+                    if *autobattle {
+                        "on — combat resolves automatically"
+                    } else {
+                        "off — combat steps round by round"
+                    }
+                );
+            }
             "q" => return MenuExit::Quit,
             "s" => return MenuExit::NextRun,
             input => apply_purchase(slot, chosen, input),
@@ -939,8 +1137,9 @@ fn spend_menu(slot: &mut SaveSlot, chosen: &mut Option<PerkId>) -> MenuExit {
 }
 
 /// Prints the spend menu: the balance, the relic, perk, and potion catalogs
-/// with their costs and states, the potion carry, and the exits.
-fn print_spend_menu(slot: &SaveSlot, chosen: Option<PerkId>) {
+/// with their costs and states, the potion carry, the autobattle setting,
+/// and the exits.
+fn print_spend_menu(slot: &SaveSlot, chosen: Option<PerkId>, autobattle: bool) {
     println!("\n=== THE SANCTUM ===");
     println!("Artifact Shards: {}", slot.shards);
     println!("\nRelics — discovered era weapons; unlocked ones join the milestone offers:");
@@ -994,7 +1193,13 @@ fn print_spend_menu(slot: &SaveSlot, chosen: Option<PerkId>) {
         "\nCarry: {} potion(s) awaiting the next run's belt",
         slot.carried_potions.len()
     );
-    println!("\n[s] start the next run · [q] quit · a number buys (an owned perk is chosen)");
+    println!(
+        "\nAutobattle: {} — who acts in battle",
+        if autobattle { "on" } else { "off" }
+    );
+    println!(
+        "\n[s] start the next run · [q] quit · [a] toggle autobattle · a number buys (an owned perk is chosen)"
+    );
 }
 
 /// Reads one menu line; `None` on EOF or a read failure — the menu quits.
@@ -1402,5 +1607,77 @@ mod tests {
         // The kit's two potions plus one carried potion fill the belt.
         assert_eq!(run.potions.len(), balance::POTION_BELT_CAPACITY);
         assert_eq!(slot.carried_potions, vec![PotionId::Potency]);
+    }
+
+    // The combat-agency front layer (design decisions 2, 3, 4a): the
+    // between-round commands and the queue refusal.
+
+    /// A battle for the agency-command tests: the run's setting shapes the
+    /// command routing, and wave 3's formation gives two standing enemies.
+    fn agency_battle(autobattle: bool) -> (Run, Battle) {
+        let mut run = Run::new();
+        run.autobattle = autobattle;
+        let battle = Battle::new(player_combatant(&run), stage_at(3).foes.clone());
+        (run, battle)
+    }
+
+    #[test]
+    fn the_between_round_commands_parse() {
+        // A bare number is a 0-based menu index; `d` + a number is a belt
+        // index; anything else is not a command.
+        assert_eq!(menu_number("1"), Some(0));
+        assert_eq!(menu_number("12"), Some(11));
+        assert_eq!(menu_number("0"), None);
+        assert_eq!(menu_number("x"), None);
+        assert_eq!(drink_command("d2"), Some(1));
+        assert_eq!(drink_command("d 2"), Some(1));
+        assert_eq!(drink_command("2"), None);
+        assert_eq!(drink_command("dx"), None);
+    }
+
+    #[test]
+    fn with_agency_off_a_number_designates_and_a_drink_command_drinks() {
+        // The off-mode routing: a number designates the standing enemy at
+        // that position (by its stable id), and `d` + a number drinks the
+        // belt potion immediately.
+        let (run, mut battle) = agency_battle(false);
+        let second_id = battle.enemies.get(1).map_or(0, |foe| foe.id);
+        act_between_rounds(&mut battle, &run, "2");
+        assert_eq!(battle.designated_target, Some(second_id));
+
+        battle.player.potions = vec![Potion::new(PotionId::Healing)];
+        battle.player.combatant.health.current -= 30;
+        let hurt = battle.player.combatant.health.current;
+        act_between_rounds(&mut battle, &run, "d1");
+        assert_eq!(
+            battle.player.combatant.health.current,
+            hurt + balance::HEALING_POTION_RESTORE
+        );
+        assert!(battle.player.potions.is_empty());
+    }
+
+    #[test]
+    fn with_autobattle_on_a_number_queues_and_a_second_queue_is_refused() {
+        // The on-mode routing: a number queues the belt potion for the next
+        // turn, and queuing while the slot is occupied is refused with the
+        // belt unchanged.
+        let (run, mut battle) = agency_battle(true);
+        battle.player.potions = vec![
+            Potion::new(PotionId::Potency),
+            Potion::new(PotionId::Healing),
+        ];
+        act_between_rounds(&mut battle, &run, "1");
+        assert_eq!(
+            battle.queued_potion.map(|potion| potion.id),
+            Some(PotionId::Potency)
+        );
+        act_between_rounds(&mut battle, &run, "2");
+        // The refusal left the queue and the belt unchanged: only the first
+        // potion left it.
+        assert_eq!(
+            battle.queued_potion.map(|potion| potion.id),
+            Some(PotionId::Potency)
+        );
+        assert_eq!(battle.player.potions.len(), 1);
     }
 }

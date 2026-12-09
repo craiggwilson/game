@@ -62,8 +62,10 @@ pub struct Run {
     /// Names of every reward taken (items, innate abilities, and potions), in
     /// order, for the end-of-run summary.
     pub acquired: Vec<&'static str>,
-    /// The autobattle setting: gates the auto-drink policy (design decision
-    /// 6, `active-potion-use`); combat stays fully auto either way.
+    /// The autobattle setting: on means automatic rounds with the auto-drink
+    /// policy and pause-and-queue potion access; off means stepped playback
+    /// with in-combat designation and immediate drinking, and the policy
+    /// suppressed (design decisions 4/4a, `combat-agency`).
     pub autobattle: bool,
     /// Current Health, carried from fight to fight; a fresh run starts at
     /// `START_HEALTH`.
@@ -319,6 +321,29 @@ pub fn use_potion(run: &mut Run, index: usize) -> String {
             "you drink — the next fight strikes harder".to_owned()
         }
     }
+}
+
+/// The autobattle setting's one-line description: the setting and what it
+/// means for combat (design decision 4, `combat-agency`).
+pub fn autobattle_line(run: &Run) -> String {
+    format!(
+        "autobattle: {} — {}",
+        if run.autobattle { "on" } else { "off" },
+        if run.autobattle {
+            "combat resolves automatically"
+        } else {
+            "combat steps round by round"
+        }
+    )
+}
+
+/// Flips the autobattle setting and returns the log line describing the new
+/// mode (design decision 4, `combat-agency`): on means automatic rounds with
+/// pause-and-queue potions, off means stepped playback with in-combat
+/// designation and immediate drinking.
+pub fn toggle_autobattle(run: &mut Run) -> String {
+    run.autobattle = !run.autobattle;
+    autobattle_line(run)
 }
 
 /// A one-line description of an enemy: name, Health, and leading attack.

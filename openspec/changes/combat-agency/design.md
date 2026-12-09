@@ -126,3 +126,51 @@ then the prototype's stepped playback. The prototype's stepped playback is the
 heaviest piece and the natural candidate to cut to a minimum if the change
 balloons — report rather than cut silently.
 
+## Implementation addendum — judgment calls made while building (vetoable)
+
+Recorded 2026-12-09 against the shipped code; none of these revisits Decisions
+1–5, they are the open questions the decisions left to the implementation.
+
+1. **The prototype resolves rounds incrementally in *both* settings.** With
+   autobattling on, the battle used to resolve whole before its trace replayed —
+   a queued potion could not affect an already-resolved trace, so Decision 4a's
+   pause-and-queue is only realizable if the next round resolves *after* the
+   pause. "Resolved-trace playback stays the default shape" (task 2.3) is read
+   as the presentation shape: each round still resolves before it is revealed,
+   and with no pause taken the trace is byte-identical to the old whole-resolve
+   (the stepping-equivalence test proves it). The only observable difference is
+   the pause menu itself.
+2. **The prototype's pause key is `Space`, and during a battle it arms the
+   between-rounds belt pause instead of freezing the clock.** Decision 4a says
+   "the battle pauses between rounds" — the boundary pause *is* the pause.
+   Outside a battle `Space` still freezes the clock as before; the mid-round
+   freeze is gone (the speed keys remain).
+3. **The prototype keeps a display-only copy of the designation** (the enemy
+   id, which is its view's position). The core clears the designation the moment
+   its enemy falls — mid-round, when a kill lands — but the round's strikes are
+   revealed *after* the round resolves, so the display copy persists until the
+   enemy's view dies. That is what makes the revealed volley show the same
+   kill-carry onto the next survivor the core computed, instead of losing the
+   designation before the round is shown.
+4. **Between-round drinking in the prototype derives the restored amount from
+   the Health delta** rather than a new core return type (`Battle::drink` stays
+   a boolean), and the notice is generic for the non-heal effects.
+5. **The text example steps in *both* settings** (task 2.2's wording): with the
+   setting on, interactive battles still prompt between rounds — a number
+   queues, Enter/EOF continues — because the queue is only realizable if the
+   next round resolves after the prompt. `--fast` keeps today's whole-resolve
+   and trace replay untouched; the committed arc stays byte-stable (verified:
+   17 waves cleared, fall at 18).
+6. **The prototype's banner numbers the standing formation** (positions shift
+   as enemies fall, so a digit maps to the current formation, resolved to the
+   enemy's stable id), while the scene's foe cards keep their starting
+   positions and grey out when fallen — a pre-existing display quirk, unchanged.
+7. **`RoundOutcome` converts to `BattleResult` via `From`** in the core, so both
+   frontends map a finished round's outcome without duplicating the match;
+   `Ongoing` maps to `Stalemate` only as the loop wrapper's cap-bound end.
+8. **Queued drinks are revealed at the round's start** in the prototype's
+   replay, the same display approximation the auto-drink already uses (the bar
+   tracks the end-of-round snapshot).
+9. **The prototype ships without tests** (it had none before this change — a
+   Bevy window app); the stepping guarantee it relies on is the core's
+   equivalence test, and the prototype's step wiring is glue over that seam.

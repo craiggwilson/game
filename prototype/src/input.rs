@@ -1,10 +1,11 @@
-//! Keyboard input: reward picking, manage-phase swapping, playback speed,
-//! and pause.
+//! Keyboard input: reward picking, manage-phase swapping, between-rounds
+//! agency, playback speed, and pause.
 //!
 //! During the reward phase `1`/`2`/`3` pick the offered reward; otherwise
-//! they set 0.5×/1×/2× playback speed. `Space` toggles pause at any time.
-//! The pacing clock multiplies by the speed factor, so this only writes the
-//! resource the playback reads.
+//! they set 0.5×/1×/2× playback speed. `Space` toggles pause at any time —
+//! and during a battle it arms the between-rounds belt pause instead (design
+//! decision 4a, `combat-agency`): the next round boundary opens the belt
+//! menu rather than advancing.
 //!
 //! During the out-of-combat manage phase (`inventory-swap`,
 //! `active-potion-use`) the keys are: `Tab` switches the focused list between
@@ -12,8 +13,15 @@
 //! `U` unequips the selected loadout item into the pack, `E` equips the
 //! selected pack item into the loadout (rejection reasons — slot full, pack
 //! full, overweight — show in the banner), `P` drinks the selected belt
-//! potion, and `Enter` continues to the next wave. Digits and `Space` are
-//! inert while managing, since the phase's clock is frozen.
+//! potion, `A` flips the autobattle setting the next battle fights with, and
+//! `Enter` continues to the next wave. Digits and `Space` are inert while
+//! managing, since the phase's clock is frozen.
+//!
+//! During the between-rounds pause (`combat-agency`) the keys are: digits
+//! designate a standing enemy as the volley's target with the setting off, or
+//! queue the belt potion at that position with it on; `↑`/`↓` move the belt
+//! selection; `P` drinks the selected belt potion immediately (setting off);
+//! and `Enter` resolves the next round.
 
 // Bevy system parameters are always owned by the schedule; the lint's
 // by-reference suggestion cannot be expressed in a system signature.
@@ -30,10 +38,14 @@ use crate::playback::Playback;
 const SPEEDS: [f32; 3] = [0.5, 1.0, 2.0];
 
 /// Applies the digit and pause keys to the playback resource, or the
-/// manage-phase keys while the manage phase waits.
+/// manage-phase or between-rounds keys while those phases wait.
 pub fn handle_input(keys: Res<ButtonInput<KeyCode>>, mut playback: ResMut<Playback>) {
     if playback.in_manage() {
         handle_manage_input(&keys, &mut playback);
+        return;
+    }
+    if playback.awaiting_step() {
+        handle_step_input(&keys, &mut playback);
         return;
     }
     let digit = if keys.just_pressed(KeyCode::Digit1) {
@@ -53,12 +65,20 @@ pub fn handle_input(keys: Res<ButtonInput<KeyCode>>, mut playback: ResMut<Playba
         }
     }
     if keys.just_pressed(KeyCode::Space) {
-        playback.paused = !playback.paused;
+        if playback.has_battle() && !playback.done {
+            // During a battle the pause is the between-rounds belt pause
+            // (design decision 4a, `combat-agency`); outside one it freezes
+            // the clock.
+            playback.request_belt_pause();
+        } else {
+            playback.paused = !playback.paused;
+        }
     }
 }
 
 /// The manage-phase keybindings: `Tab` switch, `↑`/`↓` select, `U`
-/// unequip, `E` equip, `P` drink, `Enter` continue (see the module docs).
+/// unequip, `E` equip, `P` drink, `A` autobattle, `Enter` continue (see the
+/// module docs).
 fn handle_manage_input(keys: &ButtonInput<KeyCode>, playback: &mut Playback) {
     if keys.just_pressed(KeyCode::Tab) {
         playback.switch_manage_focus();
@@ -78,7 +98,41 @@ fn handle_manage_input(keys: &ButtonInput<KeyCode>, playback: &mut Playback) {
     if keys.just_pressed(KeyCode::KeyP) {
         playback.drink_selected();
     }
+    if keys.just_pressed(KeyCode::KeyA) {
+        playback.toggle_autobattle();
+    }
     if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
         playback.finish_manage();
+    }
+}
+
+/// The between-rounds keybindings: digits designate (setting off) or queue
+/// (setting on), `↑`/`↓` select, `P` drinks (setting off), `Enter` resolves
+/// the next round (see the module docs).
+fn handle_step_input(keys: &ButtonInput<KeyCode>, playback: &mut Playback) {
+    for (key, index) in [
+        (KeyCode::Digit1, 0usize),
+        (KeyCode::Digit2, 1),
+        (KeyCode::Digit3, 2),
+    ] {
+        if keys.just_pressed(key) {
+            if playback.autobattle() {
+                playback.step_queue(index);
+            } else {
+                playback.step_designate(index);
+            }
+        }
+    }
+    if keys.just_pressed(KeyCode::ArrowUp) {
+        playback.move_belt_selection(-1);
+    }
+    if keys.just_pressed(KeyCode::ArrowDown) {
+        playback.move_belt_selection(1);
+    }
+    if keys.just_pressed(KeyCode::KeyP) {
+        playback.drink_step_selected();
+    }
+    if keys.just_pressed(KeyCode::Enter) || keys.just_pressed(KeyCode::NumpadEnter) {
+        playback.resume_step();
     }
 }

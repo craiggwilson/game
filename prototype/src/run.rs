@@ -84,6 +84,11 @@ pub struct Run {
     /// The potion belt: carried consumables, capped by the balance capacity
     /// (design decision 2, `active-potion-use`).
     pub potions: Vec<Potion>,
+    /// Whether the run's retreat is spent (design decision 2, `retreat`):
+    /// once used between rounds it is refused for the rest of the run. The
+    /// bound rides the run, not the core — the core stays presentation-
+    /// agnostic.
+    pub retreat_spent: bool,
     /// Lifecycle state carried between fights.
     pub state: UniquenessState,
     /// Accrued energy and base stability.
@@ -104,6 +109,7 @@ impl Run {
             pack: Vec::new(),
             potency_buff: 0,
             potions: potions::starting_kit(),
+            retreat_spent: false,
             state: UniquenessState::Blank,
             stats: CharacterStats::new(0, 0, BASE_STABILITY),
         }

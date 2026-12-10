@@ -28,9 +28,11 @@
 //! `a` and defaults to on: on means interactive battles step round by round
 //! with a between-round prompt that queues a potion (a number) for the start
 //! of the next turn; off opens the full agency layer — designate a target (a
-//! number), drink a potion immediately (`d` + a number), or continue.
-//! `--fast` keeps the full-auto resolve regardless, so the committed arc stays
-//! reproducible and the probe harness never stalls.
+//! number), drink a potion immediately (`d` + a number), or continue. Either
+//! setting retreats between rounds with `r`, once per run (`retreat`).
+//! `--fast` keeps the full-auto resolve regardless — no retreat is reachable
+//! in it — so the committed arc stays reproducible and the probe harness
+//! never stalls.
 
 use std::thread;
 use std::time::Duration;
@@ -117,6 +119,11 @@ struct Run {
     /// The potion belt: carried consumables, capped by the balance capacity
     /// (design decision 2, `active-potion-use`).
     potions: Vec<Potion>,
+    /// Whether the run's retreat is spent (design decision 2, `retreat`):
+    /// once used between rounds it is refused for the rest of the run. The
+    /// bound rides the run, not the core — the core stays presentation-
+    /// agnostic.
+    retreat_spent: bool,
     /// Lifecycle state carried between fights.
     state: UniquenessState,
     /// Accrued energy and base stability.
@@ -150,6 +157,7 @@ impl Run {
             pack: Vec::new(),
             potency_buff: 0,
             potions: Vec::new(),
+            retreat_spent: false,
             state: UniquenessState::Blank,
             stats: CharacterStats::new(0, 0, BASE_STABILITY),
             unlocked_relics: Vec::new(),
@@ -340,8 +348,9 @@ fn use_potion(run: &mut Run, input: &str) {
     }
 }
 
-/// Plays one encounter, presents the post-victory reward choice, and returns
-/// whether the player won it.
+/// Plays one encounter and returns whether the run continues. A victory is
+/// followed by the reward choice; a retreat continues the run without it
+/// (design decision 1, `retreat`); anything else ends the run.
 fn play_stage(run: &mut Run, stage: &Stage, index: i32, fast: bool) -> bool {
     print_stage_header(stage, run);
     if meta::is_shard_drop(index) {
@@ -351,11 +360,25 @@ fn play_stage(run: &mut Run, stage: &Stage, index: i32, fast: bool) -> bool {
     }
     let result = fight(run, stage, fast);
     print_result(result);
-    if result != BattleResult::Victory {
+    if !run_continues(result) {
         return false;
     }
-    take_reward(run, index);
+    // The reward is victory-gated, so a retreated wave carries none
+    // (design decision 1, `retreat`).
+    if result == BattleResult::Victory {
+        take_reward(run, index);
+    }
     true
+}
+
+/// Whether a battle result keeps the run alive (design decision 1, `retreat`):
+/// only defeat and stalemate end it — a retreat continues the run without the
+/// wave's reward, and a victory continues with the reward choice.
+const fn run_continues(result: BattleResult) -> bool {
+    match result {
+        BattleResult::Defeat | BattleResult::Stalemate => false,
+        BattleResult::Retreated | BattleResult::Victory => true,
+    }
 }
 
 /// Prints how the battle ended.
@@ -363,6 +386,9 @@ fn print_result(result: BattleResult) {
     match result {
         BattleResult::Victory => println!("  ** Victory **"),
         BattleResult::Defeat => println!("  ** Defeat ** — the run ends here."),
+        BattleResult::Retreated => {
+            println!("  ** Retreat ** — the wave's reward is forfeit; the run goes on.");
+        }
         BattleResult::Stalemate => println!("  ** Stalemate ** — both sides still stand."),
     }
 }
@@ -400,15 +426,23 @@ fn fight(run: &mut Run, stage: &Stage, fast: bool) -> BattleResult {
 /// may act first. With autobattling **off**, a number designates a standing
 /// enemy as the volley's target and `d` + a number drinks a belt potion
 /// immediately; with it **on**, combat still auto-resolves but a number
-/// queues a belt potion for the start of the next turn. Enter (or an empty
-/// line) steps to the next round; on EOF the remaining rounds resolve
-/// without further prompts, so a closed pipe never wedges the loop.
-fn fight_interactive(battle: &mut Battle, run: &Run) -> BattleResult {
+/// queues a belt potion for the start of the next turn. In either setting
+/// `r` retreats the battle (design decision 1, `retreat`) — the loop stops
+/// and reports the retreat ending. Enter (or an empty line) steps to the
+/// next round; on EOF the remaining rounds resolve without further prompts,
+/// so a closed pipe never wedges the loop — and a retreat is never reachable.
+fn fight_interactive(battle: &mut Battle, run: &mut Run) -> BattleResult {
     let mut outcome = battle::RoundOutcome::Ongoing;
     while outcome == battle::RoundOutcome::Ongoing {
         print_battle_state(battle, run);
         if let Some(line) = prompt_line() {
             act_between_rounds(battle, run, line.trim());
+        }
+        // The retreat ends the fight between rounds: no further round
+        // resolves, and the result is the retreat ending (design decision 4,
+        // `retreat`).
+        if battle.ended {
+            return BattleResult::Retreated;
         }
         outcome = battle::resolve_round(battle);
         if let Some(round) = battle.trace.last() {
@@ -442,7 +476,9 @@ fn print_battle_state(battle: &Battle, run: &Run) {
                 potions::potion_definition(potion.id).name
             );
         }
-        println!("  [enter] next round · [number] queue a potion (applies next turn)");
+        println!(
+            "  [enter] next round · [number] queue a potion (applies next turn) · [r] retreat"
+        );
     } else {
         // Off: numbers designate the standing formation (its position
         // maps to the enemy's stable id); `d` + a number drinks.
@@ -461,7 +497,9 @@ fn print_battle_state(battle: &Battle, run: &Run) {
             );
         }
         print_battle_belt(battle, "d");
-        println!("  [enter] next round · [number] designate a target · [d number] drink a potion");
+        println!(
+            "  [enter] next round · [number] designate a target · [d number] drink a potion · [r] retreat"
+        );
     }
 }
 
@@ -477,12 +515,17 @@ fn print_battle_belt(battle: &Battle, prefix: &str) {
     }
 }
 
-/// Acts on a between-round prompt line: with autobattling on, a number
+/// Acts on a between-round prompt line: `r` retreats the battle in either
+/// setting (design decision 1, `retreat`); with autobattling on, a number
 /// queues the belt potion at that index; with it off, `d` + a number drinks
 /// immediately and a bare number designates the standing enemy at that
 /// position. An empty line continues to the next round.
-fn act_between_rounds(battle: &mut Battle, run: &Run, input: &str) {
+fn act_between_rounds(battle: &mut Battle, run: &mut Run, input: &str) {
     if input.is_empty() {
+        return;
+    }
+    if input == "r" {
+        retreat_from_battle(battle, run);
         return;
     }
     if run.autobattle {
@@ -504,6 +547,20 @@ fn act_between_rounds(battle: &mut Battle, run: &Run, input: &str) {
         Some(index) => designate_battle_foe(battle, index),
         None => println!("  ? not a command"),
     }
+}
+
+/// Retreats the battle between rounds (design decisions 1/2, `retreat`): the
+/// run's once-per-run retreat ends the fight — attrition and earned essence
+/// carry as-is, the wave's reward is forfeit, and the run goes on — and a
+/// spent retreat is refused, leaving the battle and the run unchanged.
+fn retreat_from_battle(battle: &mut Battle, run: &mut Run) {
+    if run.retreat_spent {
+        println!("  the retreat is spent — this run has no retreat left");
+        return;
+    }
+    run.retreat_spent = true;
+    battle.retreat();
+    println!("  you retreat — the wave's reward is forfeit; the run goes on");
 }
 
 /// Designates the standing enemy at menu position `index` (0-based) as the
@@ -1640,15 +1697,15 @@ mod tests {
         // The off-mode routing: a number designates the standing enemy at
         // that position (by its stable id), and `d` + a number drinks the
         // belt potion immediately.
-        let (run, mut battle) = agency_battle(false);
+        let (mut run, mut battle) = agency_battle(false);
         let second_id = battle.enemies.get(1).map_or(0, |foe| foe.id);
-        act_between_rounds(&mut battle, &run, "2");
+        act_between_rounds(&mut battle, &mut run, "2");
         assert_eq!(battle.designated_target, Some(second_id));
 
         battle.player.potions = vec![Potion::new(PotionId::Healing)];
         battle.player.combatant.health.current -= 30;
         let hurt = battle.player.combatant.health.current;
-        act_between_rounds(&mut battle, &run, "d1");
+        act_between_rounds(&mut battle, &mut run, "d1");
         assert_eq!(
             battle.player.combatant.health.current,
             hurt + balance::HEALING_POTION_RESTORE
@@ -1661,17 +1718,17 @@ mod tests {
         // The on-mode routing: a number queues the belt potion for the next
         // turn, and queuing while the slot is occupied is refused with the
         // belt unchanged.
-        let (run, mut battle) = agency_battle(true);
+        let (mut run, mut battle) = agency_battle(true);
         battle.player.potions = vec![
             Potion::new(PotionId::Potency),
             Potion::new(PotionId::Healing),
         ];
-        act_between_rounds(&mut battle, &run, "1");
+        act_between_rounds(&mut battle, &mut run, "1");
         assert_eq!(
             battle.queued_potion.map(|potion| potion.id),
             Some(PotionId::Potency)
         );
-        act_between_rounds(&mut battle, &run, "2");
+        act_between_rounds(&mut battle, &mut run, "2");
         // The refusal left the queue and the belt unchanged: only the first
         // potion left it.
         assert_eq!(
@@ -1679,5 +1736,84 @@ mod tests {
             Some(PotionId::Potency)
         );
         assert_eq!(battle.player.potions.len(), 1);
+    }
+
+    // The retreat layer (design decisions 1/2, `retreat`): the between-round
+    // command in both settings, the once-per-run bound, the carried attrition
+    // and essence, and the routing that keeps the run alive.
+
+    #[test]
+    fn a_retreat_spends_the_runs_retreat_and_a_second_is_refused() {
+        // Both settings reach the retreat through the between-round prompt:
+        // the first `r` ends the battle mid-fight and spends the run's
+        // retreat, and a second attempt is refused with the battle and the
+        // run unchanged.
+        for autobattle in [false, true] {
+            let (mut run, mut battle) = agency_battle(autobattle);
+            let round = battle.round;
+            let trace_len = battle.trace.len();
+
+            act_between_rounds(&mut battle, &mut run, "r");
+
+            // The battle ends as retreated: neither side eliminated, and the
+            // trace stays exactly as the resolved rounds left it.
+            assert!(battle.ended);
+            assert!(!battle.enemies.is_empty());
+            assert!(battle.player.combatant.health.current > 0);
+            assert_eq!(battle.trace.len(), trace_len);
+            assert!(run.retreat_spent);
+
+            // The refusal leaves the battle and the run unchanged.
+            act_between_rounds(&mut battle, &mut run, "r");
+            assert_eq!(battle.round, round);
+            assert_eq!(battle.trace.len(), trace_len);
+            assert!(run.retreat_spent);
+        }
+    }
+
+    #[test]
+    fn a_retreat_keeps_the_attrition_and_the_earned_essence() {
+        // Arrange: a mid-fight run between rounds — resolved until the first
+        // kill lands its essence, Health attrited, the formation still
+        // standing.
+        let mut run = Run::new();
+        let mut battle = Battle::new(player_combatant(&run), stage_at(3).foes.clone());
+        let mut rounds = 0;
+        while battle.player.stats.solar == 0 && rounds < balance::MAX_BATTLE_ROUNDS {
+            assert_eq!(
+                battle::resolve_round(&mut battle),
+                battle::RoundOutcome::Ongoing
+            );
+            rounds += 1;
+        }
+        assert!(
+            rounds < balance::MAX_BATTLE_ROUNDS,
+            "the first kill lands well inside the round cap"
+        );
+        let (health, essence) = (
+            battle.player.combatant.health.current,
+            battle.player.stats.solar,
+        );
+
+        // Act: the player retreats, and the fight carries back into the run.
+        act_between_rounds(&mut battle, &mut run, "r");
+        carry_back(&mut run, battle);
+
+        // Assert: the attrition carries as-is and the earned essence is kept.
+        assert_eq!(run.health, health);
+        assert_eq!(run.stats.solar, essence);
+        assert!(run.retreat_spent);
+    }
+
+    #[test]
+    fn only_defeat_and_stalemate_end_the_run() {
+        // The routing the run loop applies (design decision 1, `retreat`): a
+        // retreat continues the run — advancing the wave — while the reward
+        // stays victory-gated in `play_stage`, so a retreated wave carries
+        // none; only defeat and stalemate end the run.
+        assert!(run_continues(BattleResult::Victory));
+        assert!(run_continues(BattleResult::Retreated));
+        assert!(!run_continues(BattleResult::Defeat));
+        assert!(!run_continues(BattleResult::Stalemate));
     }
 }

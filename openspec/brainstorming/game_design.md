@@ -62,7 +62,7 @@
 ### Phase 2: Core Loop & Combat
 - [ ] Basic 2D rendering and input handling. ← **next** (`visual-battle-prototype` change)
 - [x] Auto-battler combat system (entities, health, damage). (round-based combat, damage types, shields — archived)
-- [x] Human combat agency: steppable rounds, target designation, between-round potion use, pause-and-queue. (`combat-agency` change; retreating and auto-throwing remain deferred)
+- [x] Human combat agency: steppable rounds, target designation, between-round potion use, pause-and-queue, retreating. (`combat-agency` + `retreat` changes; auto-throwing remains deferred)
 - [ ] Simple enemy spawning and wave progression. (EnemyEntry formations exist; the gameplay POC runs scripted stages — no encounter generation yet)
 
 ### Phase 3: Inventory & Itemization
@@ -193,3 +193,27 @@ To support multiple presentation layers (Text, TUI, Visual) without performance 
   consumables** (no settled policy; "use/toss" is read as consuming a belt
   potion). Making carried trigger items actively usable stays in the same
   deferred layer.
+
+### 2026-12-09: Retreat — the agency layer is complete
+
+- **Retreating shipped** (`retreat` change, hanging from the seam above): the
+  deferred flee-semantics decision is made — retreating ends the **wave, not
+  the run**. Between rounds, in **both** autobattle settings, the player may
+  withdraw: attrition carries as-is (Health after the last resolved round),
+  essence earned so far is kept, the wave's reward choice is forfeit, the wave
+  counter advances, and the run continues. The core gains
+  `BattleResult::Retreated` and a pure seam — `Battle::retreat` drops the
+  designation and queued potion, marks the battle ended, and leaves the trace
+  ending mid-fight; `resolve_round`/`resolve_battle` never produce the
+  retreat on their own.
+- **Once per run is the exploit bound**: the spent flag rides each frontend's
+  `Run` (the core stays presentation-agnostic) and a second attempt is
+  refused. The text example takes `r` at the between-round prompt in both
+  settings; the prototype takes `R` during `StepWait`, its banner showing
+  whether the retreat is spent. `--fast` never retreats, so the committed arc
+  stays byte-stable. Judgment calls the decisions did not pin down — the
+  manage phase after retreat, score semantics, keybinding placement, prompt
+  wording — are recorded vetoable in the change's design addendum.
+- **The agency layer is now complete**: **auto-throwing offensive
+  consumables** (no settled policy) and making carried trigger items actively
+  usable remain the deferred remainder.

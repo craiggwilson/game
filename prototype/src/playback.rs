@@ -72,8 +72,8 @@ pub enum Phase {
     /// The between-rounds pause of the stepping agency layer
     /// (`combat-agency`): one round has been revealed and the next waits on
     /// the player — digits designate a target (setting off) or queue a
-    /// potion (setting on), `P` drinks, `Enter` resolves the next round.
-    /// The clock is frozen.
+    /// potion (setting on), `P` drinks, `R` retreats (once per run,
+    /// `retreat`), `Enter` resolves the next round. The clock is frozen.
     StepWait,
     /// Showing the end-of-run summary.
     Epilogue,
@@ -539,6 +539,29 @@ impl Playback {
         self.refresh_step_banner();
     }
 
+    /// Retreats the battle during a stepping pause (design decisions 1/2/4,
+    /// `retreat`): the run's once-per-run retreat ends the fight between
+    /// rounds — attrition and earned essence carry as-is, the wave's reward
+    /// is forfeit, and the run goes on — and a spent retreat is refused,
+    /// leaving the battle and the run unchanged.
+    pub fn step_retreat(&mut self) {
+        if !self.awaiting_step() {
+            return;
+        }
+        if self.run.retreat_spent {
+            self.step_notice = String::from("the retreat is spent — this run has no retreat left");
+            self.refresh_step_banner();
+            return;
+        }
+        self.run.retreat_spent = true;
+        if let Some(battle) = self.battle.as_mut() {
+            battle.retreat();
+        }
+        // A retreat is an ending, never a resolved one (design decision 4):
+        // the trace ends mid-fight exactly as the rounds left it.
+        self.decide_battle(BattleResult::Retreated);
+    }
+
     /// Drinks the selected belt potion immediately during a stepping pause
     /// (design decision 3, `combat-agency`): the effect lands on the battle
     /// state now, and a heal lifts the Health bar with it.
@@ -863,7 +886,16 @@ impl Playback {
         }
         // The battle is decided: fold the essence in — the stepping resolve
         // only just finished — and show the result.
-        self.battle_result = self.step_outcome.into();
+        let result: BattleResult = self.step_outcome.into();
+        self.decide_battle(result);
+    }
+
+    /// Records how the battle ended, folds the essence gained in the fight
+    /// into the run's totals for display, logs the result, and moves to the
+    /// battle-end phase. Shared by the resolved endings and the retreat
+    /// ending (design decision 4, `retreat`).
+    fn decide_battle(&mut self, result: BattleResult) {
+        self.battle_result = result;
         if let Some(battle) = &self.battle {
             self.essence_gained = battle.player.stats.signature() - self.pre_signature;
         }
@@ -900,13 +932,20 @@ impl Playback {
     }
 
     /// Carries the outcome back into the run and reveals the reward offer or
-    /// the end.
+    /// the end. A retreat continues the run without the wave's reward
+    /// (design decision 1, `retreat`); only defeat and stalemate end it.
     fn finish_battle(&mut self) {
         let Some(battle) = self.battle.take() else {
             self.enter_epilogue();
             return;
         };
         run::carry_back(&mut self.run, battle);
+        if self.battle_result == BattleResult::Retreated {
+            // The wave's reward is forfeit, but the run goes on: advance to
+            // the next wave.
+            self.advance_stage();
+            return;
+        }
         if self.battle_result != BattleResult::Victory {
             self.push_log("the run ends here.".to_owned());
             self.enter_epilogue();
@@ -982,8 +1021,8 @@ fn manage_banner(playback: &Playback) -> String {
 
 /// The between-rounds banner: the battle state, the formation with the
 /// designation marked (setting off), the belt, the queue slot (setting on),
-/// the last action, and the keybindings (design decisions 1/4a,
-/// `combat-agency`).
+/// the retreat's spent state (design decision 2, `retreat`), the last
+/// action, and the keybindings (design decisions 1/4a, `combat-agency`).
 fn step_banner(playback: &Playback) -> String {
     let Some(battle) = playback.battle.as_ref() else {
         return String::new();
@@ -1007,13 +1046,20 @@ fn step_banner(playback: &Playback) -> String {
     lines.extend(step_formation_lines(playback, battle));
     lines.extend(step_belt_lines(playback, battle));
     lines.extend(step_status_lines(playback, battle));
+    // The retreat's state rides the run (design decision 2, `retreat`), so
+    // the banner shows whether pressing `R` would land or be refused.
+    lines.push(if playback.run.retreat_spent {
+        "retreat: spent for this run".to_owned()
+    } else {
+        "retreat: available".to_owned()
+    });
     if !playback.step_notice.is_empty() {
         lines.push(playback.step_notice.clone());
     }
     lines.push(if playback.run.autobattle {
-        "[digit queue a potion · enter resume]".to_owned()
+        "[digit queue a potion · R retreat · enter resume]".to_owned()
     } else {
-        "[digit designate · ↑/↓ select · P drink · enter next round]".to_owned()
+        "[digit designate · ↑/↓ select · P drink · R retreat · enter next round]".to_owned()
     });
     lines.join("\n")
 }
@@ -1206,6 +1252,7 @@ fn result_line(result: BattleResult) -> String {
     match result {
         BattleResult::Victory => "** Victory **".to_owned(),
         BattleResult::Defeat => "** Defeat **".to_owned(),
+        BattleResult::Retreated => "** Retreat ** — the wave's reward is forfeit".to_owned(),
         BattleResult::Stalemate => "** Stalemate **".to_owned(),
     }
 }

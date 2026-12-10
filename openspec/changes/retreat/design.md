@@ -78,3 +78,48 @@ cleared, fall at 18) stays byte-stable. Retreating is unreachable in
 `--fast`, exactly as designation and between-round drinking are.
 
 *(Not vetoable — it is the established probe contract.)*
+
+## Implementation addendum — judgment calls made while building
+
+Calls the decisions above did not pin down, made during implementation and
+recorded for veto.
+
+### The seam's exact shape
+
+The core seam is `Battle::retreat(&mut self)`, a method beside `designate` /
+`drink` / `queue_potion`: it drops the designation and the queued potion, sets
+a new `Battle::ended` flag, and leaves the trace untouched. `ended` is the
+only state the seam adds, and resolution does not read it: under Decision 4
+the resolution functions cannot return `Retreated`, so a guard there would
+have to report a resolved ending (Stalemate at worst) for a retreated battle —
+a lie. Decision 4's own words carry the other half: resolution is unchanged.
+The flag is the contract instead — "no further rounds resolve" is enforced by
+the steppers reading `ended` and stopping (both frontends do; `--fast` never
+retreats, so it never meets an ended battle). `RoundOutcome` gains no variant
+(the retreat ending is not a round outcome), and `BattleResult::Retreated` is
+reachable only through the seam.
+
+### The manage phase after retreat
+
+The text example runs the between-waves manage step after a retreated wave
+like any continued wave (its loop is victory-or-continue, and the step is
+unconditional); the prototype skips it, because there the manage phase hangs
+off the reward pick and a retreated wave forfeits the reward. Each frontend
+keeps its existing structure rather than inventing a shared rule.
+
+### Score semantics
+
+A retreated wave counts toward the cleared score (the text example's
+`play_run` returns the waves before the fall; the prototype's epilogue uses
+`wave_index - 1`): the score is depth reached, Decision 1 advances the depth,
+and only the wave's reward is forfeit — no score bookkeeping was added.
+
+### Keybinding placement and prompt wording
+
+The text example takes `r` at the between-round prompt in both settings, with
+the prompt lines extended `· [r] retreat` and the refusal reading "the retreat
+is spent — this run has no retreat left". The prototype takes `R` during
+`StepWait` in both settings; the banner gains a persistent retreat state line
+("retreat: available" / "retreat: spent for this run") and the keybinding
+lines gain `R retreat`, with the same refusal notice as the banner's action
+line.

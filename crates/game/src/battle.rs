@@ -449,6 +449,11 @@ pub struct Battle {
     pub designated_target: Option<usize>,
     /// Enemies still standing, frontmost first.
     pub enemies: Vec<Enemy>,
+    /// Whether the battle has ended by retreat (design decision 4,
+    /// `retreat`): a retreated battle resolves no further rounds and its
+    /// trace ends mid-fight. Always false until [`Battle::retreat`] ends it —
+    /// resolution never sets it.
+    pub ended: bool,
     /// The player.
     pub player: PlayerCombatant,
     /// The one queue slot (design decision 4a, `combat-agency`): a potion
@@ -497,6 +502,7 @@ impl Battle {
                     }
                 })
                 .collect(),
+            ended: false,
             player,
             queued_potion: None,
             round: 0,
@@ -549,6 +555,19 @@ impl Battle {
         self.queued_potion = Some(potion);
         true
     }
+
+    /// Ends the battle as retreated (design decisions 1/4, `retreat`): the
+    /// player withdrew between rounds, so the designation and the queued
+    /// potion are dropped, the battle is marked ended — no further rounds
+    /// resolve — and the trace stays as-is, ending mid-fight. Resolution
+    /// never produces the retreat itself; the stepper reads [`Battle::ended`]
+    /// and stops. The once-per-run bound is the run's to track (design
+    /// decision 2), so the seam always accepts.
+    pub const fn retreat(&mut self) {
+        self.designated_target = None;
+        self.queued_potion = None;
+        self.ended = true;
+    }
 }
 
 /// How a round-based battle ended.
@@ -556,6 +575,10 @@ impl Battle {
 pub enum BattleResult {
     /// The player's Health reached zero.
     Defeat,
+    /// The player withdrew between rounds; neither side eliminated (design
+    /// decision 1, `retreat`). Resolution alone never produces this ending —
+    /// only the retreat seam ([`Battle::retreat`]) does (design decision 4).
+    Retreated,
     /// The round cap was reached with both sides still standing.
     ///
     /// Only reachable when neither side can damage the other — both immune
@@ -2815,5 +2838,60 @@ mod tests {
             (result, battle.round, battle.trace.clone())
         };
         assert_eq!(first, second);
+    }
+
+    // The retreat layer (design decisions 1/2/4, `retreat`): the seam's
+    // ending, the dropped between-round state, and the never-resolved rule.
+
+    #[test]
+    fn a_retreat_ends_the_battle_mid_fight_and_drops_the_designation_and_queue() {
+        // Between rounds — one round resolved, the Bat still standing — the
+        // player designates and queues, then retreats.
+        let mut battle = Battle::new(
+            player(500, 0, 0, 80),
+            vec![EnemyEntry::new("Rat", 4, 1), EnemyEntry::new("Bat", 800, 1)],
+        );
+        battle.player.potions = vec![Potion::new(PotionId::Potency)];
+        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        battle.designate(1);
+        assert!(battle.queue_potion(0));
+        let trace_len = battle.trace.len();
+
+        battle.retreat();
+
+        // The battle is ended: no further rounds resolve, and the trace ends
+        // mid-fight exactly as the rounds left it.
+        assert!(battle.ended);
+        assert_eq!(battle.trace.len(), trace_len);
+        assert_eq!(battle.round, 1);
+        // Neither side was eliminated.
+        assert!(!battle.enemies.is_empty());
+        assert!(battle.player.combatant.health.current > 0);
+        // The between-round state is dropped with the fight.
+        assert_eq!(battle.designated_target, None);
+        assert!(battle.queued_potion.is_none());
+    }
+
+    #[test]
+    fn resolution_alone_never_yields_a_retreat() {
+        // Design decision 4: the retreat ending is reachable only through the
+        // explicit seam. Every round outcome maps to a resolved ending, and
+        // no resolution path produces `Retreated`.
+        for outcome in [
+            RoundOutcome::Defeat,
+            RoundOutcome::Ongoing,
+            RoundOutcome::Stalemate,
+            RoundOutcome::Victory,
+        ] {
+            assert_ne!(BattleResult::from(outcome), BattleResult::Retreated);
+        }
+        // The resolved endings of a real fight stay resolved: the same
+        // formation resolves the same way with no retreat involved.
+        let mut battle = Battle::new(
+            player(100, 0, 0, 80),
+            vec![EnemyEntry::new("Rat", 4, 1), EnemyEntry::new("Bat", 4, 1)],
+        );
+        assert_eq!(resolve_battle(&mut battle), BattleResult::Victory);
+        assert!(!battle.ended);
     }
 }

@@ -6,12 +6,20 @@
 //! Stand-in visuals only — rectangles for combatants, bars for Health and
 //! shields, cards for the offer, text for the header, log, and epilogue.
 
+// Bevy system parameters are always owned by the schedule; the lint's
+// by-reference suggestion cannot be expressed in a system signature.
+#![allow(
+    clippy::needless_pass_by_value,
+    reason = "Bevy system parameters must be owned"
+)]
+
 mod input;
 mod playback;
 mod run;
 mod scene;
 
 use bevy::prelude::*;
+use bevy::render::view::screenshot::{Screenshot, save_to_disk};
 use game::GamePlugin;
 
 fn main() {
@@ -32,8 +40,104 @@ fn main() {
                 scene::update_foes,
                 scene::update_bars,
                 scene::update_text,
+                screenshot_on_key,
+                auto_screenshot,
+                playback_logger,
             )
                 .chain(),
         )
         .run();
+}
+
+/// Saves a GPU-side screenshot when F12 is pressed, to `PROTO_SHOT` if set
+/// or `prototype-shot.png` otherwise. Compositor-independent verification:
+/// screen capture under Wayland/XWayland can return stale or black frames,
+/// but the renderer's own output is always the truth of what the scene drew.
+fn screenshot_on_key(keys: Res<ButtonInput<KeyCode>>, mut commands: Commands) {
+    if keys.just_pressed(KeyCode::F12) {
+        take_screenshot(&mut commands);
+    }
+}
+
+/// Schedules one screenshot capture to the `PROTO_SHOT` path (or the default
+/// `prototype-shot.png`).
+fn take_screenshot(commands: &mut Commands) {
+    let path = std::env::var("PROTO_SHOT").unwrap_or_else(|_| String::from("prototype-shot.png"));
+    commands
+        .spawn(Screenshot::primary_window())
+        .observe(save_to_disk(path));
+}
+
+/// Auto-captures the scene at fixed seconds after startup when
+/// `PROTO_SHOT_AUTO` lists comma-separated seconds (e.g. `2,8,20`), saving to
+/// `PROTO_SHOT` with a numeric suffix before the extension. Deterministic
+/// verification without keyboard focus: the window's own clock drives the
+/// captures, so no compositor focus is needed.
+fn auto_screenshot(
+    time: Res<Time>,
+    mut commands: Commands,
+    mut auto: Local<Option<Vec<(f32, bool)>>>,
+) {
+    if auto.is_none() {
+        *auto = build_auto_schedule();
+    }
+    let Some(schedule) = auto.as_mut() else {
+        return;
+    };
+    let now = time.elapsed_secs();
+    for (index, entry) in schedule.iter_mut().enumerate() {
+        if !entry.1 && now >= entry.0 {
+            entry.1 = true;
+            if let Some(path) = shot_path_with_suffix(index) {
+                commands
+                    .spawn(Screenshot::primary_window())
+                    .observe(save_to_disk(path));
+            }
+        }
+    }
+}
+
+/// The `PROTO_SHOT` path with a numeric suffix before the extension, for the
+/// auto-capture schedule; falls back to the default path when unset.
+fn shot_path_with_suffix(index: usize) -> Option<String> {
+    let base = std::env::var("PROTO_SHOT").ok()?;
+    let (stem, ext) = base.rsplit_once('.').unwrap_or((&base, ""));
+    Some(format!(
+        "{stem}-{index}{}",
+        if ext.is_empty() {
+            String::new()
+        } else {
+            format!(".{ext}")
+        }
+    ))
+}
+
+/// Parses `PROTO_SHOT_AUTO` into `(second, taken)` pairs.
+fn build_auto_schedule() -> Option<Vec<(f32, bool)>> {
+    let raw = std::env::var("PROTO_SHOT_AUTO").ok()?;
+    let schedule = raw
+        .split(',')
+        .filter_map(|part| part.trim().parse::<f32>().ok())
+        .map(|at| (at, false))
+        .collect::<Vec<_>>();
+    (!schedule.is_empty()).then_some(schedule)
+}
+
+/// Prints the playback phase once per second when `PROTO_LOG` is set, to
+/// diagnose a frozen scene: which phase the state machine is in, the wave,
+/// and whether the clock is advancing.
+fn playback_logger(
+    time: Res<Time>,
+    playback: Res<playback::Playback>,
+    mut log: Local<Option<f32>>,
+) {
+    if std::env::var("PROTO_LOG").is_err() {
+        return;
+    }
+    let now = time.elapsed_secs();
+    if log.is_some_and(|last| now - last < 1.0) {
+        return;
+    }
+    *log = Some(now);
+    println!("t={now:.1} {}", playback.debug_summary());
 }

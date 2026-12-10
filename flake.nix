@@ -51,6 +51,10 @@
               pkgs.vulkan-loader
               pkgs.libxkbcommon
               pkgs.wayland
+              pkgs.libx11
+              pkgs.libxcursor
+              pkgs.libxi
+              pkgs.libxrandr
             ];
             
             # Bevy often needs these env vars on Nix
@@ -61,6 +65,10 @@
               pkgs.vulkan-loader
               pkgs.libxkbcommon
               pkgs.wayland
+              pkgs.libx11
+              pkgs.libxcursor
+              pkgs.libxi
+              pkgs.libxrandr
             ];
           };
         }

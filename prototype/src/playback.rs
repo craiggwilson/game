@@ -253,6 +253,14 @@ pub struct Playback {
 }
 
 impl Playback {
+    /// A one-line state summary for diagnostics (the `PROTO_LOG` logger):
+    /// phase, wave, speed, and pause state.
+    pub fn debug_summary(&self) -> String {
+        format!(
+            "phase={:?} wave={} speed={} paused={} header={:?} banner={:?}",
+            self.phase, self.wave_index, self.speed, self.paused, self.header, self.banner
+        )
+    }
     /// A fresh playback of the generated run, starting at wave 1.
     pub fn new() -> Self {
         let run = Run::new();

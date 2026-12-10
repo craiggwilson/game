@@ -20,11 +20,24 @@ mod scene;
 
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::window::WindowResolution;
 use game::GamePlugin;
 
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins)
+        .add_plugins(DefaultPlugins.set(WindowPlugin {
+            primary_window: Some(Window {
+                // Winit mis-guesses a 1.5 scale factor on this XWayland/Hyprland
+                // box, so Camera2d would cover only the logical size and render
+                // the fixed world-space layout 1.5x oversized, clipping the
+                // header, log, and speed panels off the edges. Force 1:1 so
+                // physical pixels map straight to world units; 1280x720 frames
+                // the layout's ±620x±345 extent.
+                resolution: WindowResolution::new(1280, 720).with_scale_factor_override(1.0),
+                ..default()
+            }),
+            ..default()
+        }))
         // Harmless here: the core's ECS systems query components the
         // prototype never spawns, so they idle (design decision 7).
         .add_plugins(GamePlugin)

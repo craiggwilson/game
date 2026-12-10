@@ -1,6 +1,12 @@
-//! Stand-in rendering: rectangles for combatants, bars for Health and
-//! shields, cards for the reward offer, and text for the header, log, banner,
-//! and speed indicator.
+//! Stand-in rendering: a five-panel layout tiling the window —
+//!
+//! - **top**: the wave title and the playback speed/pause indicator;
+//! - **left**: the player's name, Health/physical/magical bars (each labeled
+//!   with its current and starting amounts), and the carried inventory;
+//! - **center**: the battle's combatants, or the reward offer, or the
+//!   manage/agency banner as an opaque overlay;
+//! - **right**: each enemy's name and labeled bars;
+//! - **bottom**: the battle log.
 //!
 //! The scene reads the [`Playback`] resource every frame and pushes values
 //! into Bevy entities; all logic lives in playback, none here.
@@ -12,48 +18,81 @@
     reason = "Bevy system parameters must be owned"
 )]
 
+use bevy::camera::ScalingMode;
 use bevy::prelude::*;
 use bevy::sprite::Anchor;
 
 use crate::playback::{Layer, Playback, ViewStats};
 use crate::run;
 
-/// How many log lines stay visible.
-const LOG_LINES: usize = 12;
-/// Bar height in pixels.
-const BAR_HEIGHT: f32 = 10.0;
-/// Gap between stacked bars, in pixels.
-const BAR_GAP: f32 = 16.0;
-/// Combatant sprite width, in pixels.
+// ===== design space =====
+// The layout is authored in a fixed 1280x720 world extent (x -640..640,
+// y -360..360). The window manager tiles and resizes the window to whatever
+// size its layout dictates, so the camera pins this extent and stretches it
+// to fill the window; a fixed world-space layout otherwise sits centered with
+// margins (or clips) as the window grows.
+const DESIGN_WIDTH: f32 = 1280.0;
+const DESIGN_HEIGHT: f32 = 720.0;
+
+// ===== panel geometry =====
+// Each panel is a (center_x, center_y, width, height) rectangle; the five
+// tile the design extent (x -640..640, y -360..360).
+const TOP_PANEL: (f32, f32, f32, f32) = (0.0, 336.0, 1280.0, 48.0);
+const BOTTOM_PANEL: (f32, f32, f32, f32) = (0.0, -285.0, 1280.0, 150.0);
+const LEFT_PANEL: (f32, f32, f32, f32) = (-515.0, 51.0, 250.0, 522.0);
+const RIGHT_PANEL: (f32, f32, f32, f32) = (515.0, 51.0, 250.0, 522.0);
+const CENTER_PANEL: (f32, f32, f32, f32) = (0.0, 51.0, 780.0, 522.0);
+
+// ===== colors =====
+// The frame is a distinct near-black so a layout that fails to fill the
+// window shows margins; the panels sit above it and the center stage above
+// those, each a clearly different shade.
+const CLEAR_COLOR: Color = Color::srgb(0.04, 0.04, 0.05);
+const PANEL_COLOR: Color = Color::srgb(0.11, 0.12, 0.14);
+const STAGE_COLOR: Color = Color::srgb(0.16, 0.17, 0.2);
+const OVERLAY_COLOR: Color = Color::srgb(0.07, 0.08, 0.1);
+const PLAYER_COLOR: Color = Color::srgb(0.3, 0.7, 0.35);
+const FOE_COLOR: Color = Color::srgb(0.75, 0.25, 0.25);
+const FALLEN_COLOR: Color = Color::srgb(0.35, 0.35, 0.35);
+const BAR_BACKDROP: Color = Color::srgb(0.12, 0.12, 0.14);
+const TEXT_MAIN: Color = Color::srgb(0.95, 0.95, 0.9);
+const TEXT_DIM: Color = Color::srgb(0.6, 0.65, 0.7);
+const TEXT_LOG: Color = Color::srgb(0.8, 0.85, 0.9);
+const TEXT_INVENTORY: Color = Color::srgb(0.85, 0.87, 0.8);
+const TEXT_OVERLAY: Color = Color::srgb(0.95, 0.9, 0.7);
+
+// ===== combatants =====
 const SPRITE_WIDTH: f32 = 90.0;
-/// Combatant sprite height, in pixels.
 const SPRITE_HEIGHT: f32 = 140.0;
-/// Player sprite x position, in pixels.
-const PLAYER_X: f32 = -430.0;
-/// First enemy sprite x position, in pixels.
-const FOE_X0: f32 = 60.0;
-/// Horizontal spacing between enemies, in pixels.
-const FOE_STEP: f32 = 160.0;
-/// Combatant sprite y position, in pixels.
-const UNIT_Y: f32 = 60.0;
-/// Top bar (Health) y position, in pixels.
-const BAR_TOP: f32 = -45.0;
-/// The stage header text's position.
-const HEADER_POS: (f32, f32) = (-620.0, 345.0);
-/// The reward/result/epilogue banner's position.
-const BANNER_POS: (f32, f32) = (0.0, 250.0);
-/// The battle log text's position.
-const LOG_POS: (f32, f32) = (-620.0, -345.0);
-/// The speed/pause indicator's position.
-const SPEED_POS: (f32, f32) = (620.0, 345.0);
-/// Offer card width, in pixels.
-const CARD_WIDTH: f32 = 300.0;
-/// Offer card height, in pixels.
+const UNIT_Y: f32 = 20.0;
+const PLAYER_X: f32 = -300.0;
+/// The enemy area's x extent within the center stage, across which the
+/// enemies are spread evenly.
+const FOE_AREA_X0: f32 = -40.0;
+const FOE_AREA_X1: f32 = 380.0;
+
+// ===== side-panel bars =====
+const BAR_HEIGHT: f32 = 10.0;
+const SIDE_BAR_WIDTH: f32 = 200.0;
+const LEFT_NAME_X: f32 = -628.0;
+const LEFT_NAME_Y: f32 = 292.0;
+const LEFT_BAR_X: f32 = -628.0;
+const LEFT_HP_Y: f32 = 258.0;
+const LEFT_PHY_Y: f32 = 224.0;
+const LEFT_MAG_Y: f32 = 190.0;
+const LEFT_INVENTORY_Y: f32 = 158.0;
+const RIGHT_NAME_X: f32 = 402.0;
+const RIGHT_BAR_X: f32 = 402.0;
+const RIGHT_FIRST_Y: f32 = 288.0;
+const RIGHT_BLOCK: f32 = 100.0;
+
+// ===== log and rewards =====
+/// How many log lines stay visible.
+const LOG_LINES: usize = 9;
+const CARD_WIDTH: f32 = 700.0;
 const CARD_HEIGHT: f32 = 120.0;
-/// Offer card row y position, in pixels.
-const CARD_Y: f32 = -170.0;
-/// Horizontal spacing between offer cards, in pixels.
-const CARD_STEP: f32 = 320.0;
+const CARD_FIRST_Y: f32 = 150.0;
+const CARD_STEP: f32 = 140.0;
 
 /// Marks the root entities of the current battle's visuals.
 #[derive(Component)]
@@ -70,20 +109,13 @@ pub struct FoeSprite {
     index: usize,
 }
 
-/// Which combatant a bar reads.
+/// Which combatant a bar or label reads.
 #[derive(Component, Clone, Copy)]
 pub enum Owner {
     /// The player.
     Player,
     /// The enemy at this index.
     Foe(usize),
-}
-
-impl Owner {
-    /// The owner for a combatant at `foe_index`, or the player when `None`.
-    fn of(foe_index: Option<usize>) -> Self {
-        foe_index.map_or(Self::Player, Self::Foe)
-    }
 }
 
 /// A bar's fill, sized and slid by the playback each frame.
@@ -99,31 +131,117 @@ pub struct BarFill {
     width: f32,
 }
 
+/// A bar's numeric label ("HP 12/15"), refreshed from the playback.
+#[derive(Component)]
+pub struct BarLabel {
+    /// Which pool the label shows.
+    layer: Layer,
+    /// Which combatant the label reads.
+    owner: Owner,
+}
+
 /// Which persistent text panel an entity is.
 #[derive(Component)]
-pub enum Panel {
-    /// The stage header.
-    Header,
-    /// The reward/result/epilogue banner.
-    Banner,
-    /// The battle log.
-    Log,
-    /// The speed/pause indicator.
-    Speed,
+pub enum PanelText {
+    /// The top panel's wave title.
+    TopTitle,
+    /// The top panel's speed/pause indicator.
+    TopSpeed,
+    /// The bottom panel's battle log.
+    BottomLog,
+    /// The left panel's inventory.
+    LeftInventory,
 }
 
-/// Spawns the camera and the persistent text entities.
+/// Marks the center overlay's opaque backdrop (the manage/agency banner).
+#[derive(Component)]
+pub struct Overlay;
+
+/// Marks the overlay's text label specifically.
+#[derive(Component)]
+pub struct OverlayLabel;
+
+/// Spawns the camera and the persistent panel chrome.
 pub fn setup(mut commands: Commands) {
-    commands.spawn(Camera2d);
-    spawn_panel(&mut commands, Panel::Header, HEADER_POS);
-    spawn_panel(&mut commands, Panel::Banner, BANNER_POS);
-    spawn_panel(&mut commands, Panel::Log, LOG_POS);
-    spawn_panel(&mut commands, Panel::Speed, SPEED_POS);
+    // A near-black distinct from every panel, so any margin left by the layout
+    // not filling the window shows up as a frame in captures.
+    commands.insert_resource(ClearColor(CLEAR_COLOR));
+    // Pin the orthographic extent to the design resolution and stretch it to
+    // the window, so the fixed panel layout fills whatever size the window
+    // manager gives; supplying the `Projection` here overrides the default
+    // `Camera2d` requires (which scales to the window and would leave margins).
+    commands.spawn((
+        Camera2d,
+        Projection::Orthographic(OrthographicProjection {
+            scaling_mode: ScalingMode::Fixed {
+                width: DESIGN_WIDTH,
+                height: DESIGN_HEIGHT,
+            },
+            ..OrthographicProjection::default_2d()
+        }),
+    ));
+    spawn_panel_bg(&mut commands, TOP_PANEL, PANEL_COLOR);
+    spawn_panel_bg(&mut commands, BOTTOM_PANEL, PANEL_COLOR);
+    spawn_panel_bg(&mut commands, LEFT_PANEL, PANEL_COLOR);
+    spawn_panel_bg(&mut commands, RIGHT_PANEL, PANEL_COLOR);
+    spawn_panel_bg(&mut commands, CENTER_PANEL, STAGE_COLOR);
+    spawn_panel_text(
+        &mut commands,
+        PanelText::TopTitle,
+        (-625.0, 336.0),
+        PanelTextStyle {
+            anchor: Anchor::CENTER_LEFT,
+            size: 20.0,
+            color: TEXT_MAIN,
+        },
+    );
+    spawn_panel_text(
+        &mut commands,
+        PanelText::TopSpeed,
+        (625.0, 336.0),
+        PanelTextStyle {
+            anchor: Anchor::CENTER_RIGHT,
+            size: 14.0,
+            color: TEXT_DIM,
+        },
+    );
+    spawn_panel_text(
+        &mut commands,
+        PanelText::BottomLog,
+        (-625.0, -218.0),
+        PanelTextStyle {
+            anchor: Anchor::TOP_LEFT,
+            size: 12.0,
+            color: TEXT_LOG,
+        },
+    );
+    spawn_panel_text(
+        &mut commands,
+        PanelText::LeftInventory,
+        (LEFT_BAR_X, LEFT_INVENTORY_Y),
+        PanelTextStyle {
+            anchor: Anchor::TOP_LEFT,
+            size: 12.0,
+            color: TEXT_INVENTORY,
+        },
+    );
 }
 
-/// A text panel's fixed presentation.
-struct PanelStyle {
-    /// Where the panel's transform sits relative to its text.
+/// Spawns one panel's background rectangle.
+fn spawn_panel_bg(commands: &mut Commands, rect: (f32, f32, f32, f32), color: Color) {
+    commands.spawn((
+        Sprite {
+            color,
+            custom_size: Some(Vec2::new(rect.2, rect.3)),
+            ..default()
+        },
+        Transform::from_xyz(rect.0, rect.1, -10.0),
+    ));
+}
+
+/// The presentation of a persistent text panel.
+struct PanelTextStyle {
+    /// Where the text's transform sits relative to its content.
     anchor: Anchor,
     /// Font size in pixels.
     size: f32,
@@ -131,35 +249,13 @@ struct PanelStyle {
     color: Color,
 }
 
-/// The presentation each panel gets.
-const fn panel_style(panel: &Panel) -> PanelStyle {
-    match panel {
-        Panel::Header => PanelStyle {
-            anchor: Anchor::TOP_LEFT,
-            size: 20.0,
-            color: Color::srgb(0.95, 0.95, 0.9),
-        },
-        Panel::Banner => PanelStyle {
-            anchor: Anchor::TOP_CENTER,
-            size: 20.0,
-            color: Color::srgb(0.98, 0.85, 0.4),
-        },
-        Panel::Log => PanelStyle {
-            anchor: Anchor::BOTTOM_LEFT,
-            size: 15.0,
-            color: Color::srgb(0.8, 0.85, 0.9),
-        },
-        Panel::Speed => PanelStyle {
-            anchor: Anchor::TOP_RIGHT,
-            size: 15.0,
-            color: Color::srgb(0.6, 0.65, 0.7),
-        },
-    }
-}
-
 /// Spawns one persistent text panel.
-fn spawn_panel(commands: &mut Commands, panel: Panel, pos: (f32, f32)) {
-    let style = panel_style(&panel);
+fn spawn_panel_text(
+    commands: &mut Commands,
+    panel: PanelText,
+    pos: (f32, f32),
+    style: PanelTextStyle,
+) {
     commands.spawn((
         panel,
         Text2d(String::new()),
@@ -168,7 +264,7 @@ fn spawn_panel(commands: &mut Commands, panel: Panel, pos: (f32, f32)) {
             ..default()
         },
         TextColor(style.color),
-        Anchor(style.anchor.as_vec()),
+        style.anchor,
         Transform::from_xyz(pos.0, pos.1, 1.0),
     ));
 }
@@ -193,7 +289,8 @@ pub fn sync_visuals(
 }
 
 /// Rebuilds the reward offer cards whenever the playback bumps its offers
-/// generation: three cards while the reward phase waits, none otherwise.
+/// generation: the prompt and three stacked cards while the reward phase
+/// waits, none otherwise.
 pub fn sync_offer_cards(
     mut commands: Commands,
     playback: Res<Playback>,
@@ -208,8 +305,35 @@ pub fn sync_offer_cards(
         commands.entity(entity).despawn();
     }
     if playback.awaiting_reward() {
-        for (index, offer) in playback.offers.iter().enumerate() {
-            spawn_offer_card(&mut commands, index, offer);
+        spawn_reward(&mut commands, &playback);
+    }
+}
+
+/// Shows the center overlay (the manage/agency banner) while the phase wants
+/// it and keeps its text current; the opaque backdrop hides the combatants.
+pub fn sync_overlay(
+    mut commands: Commands,
+    playback: Res<Playback>,
+    overlay: Query<Entity, With<Overlay>>,
+    mut labels: Query<&mut Text2d, With<OverlayLabel>>,
+    mut shown: Local<bool>,
+) {
+    let want = playback.in_manage() || playback.awaiting_step() || playback.done;
+    if want != *shown {
+        *shown = want;
+        for entity in &overlay {
+            commands.entity(entity).despawn();
+        }
+        if want {
+            spawn_overlay(&mut commands, &playback);
+        }
+    } else if want {
+        let banner = &playback.banner;
+        for mut label in &mut labels {
+            if label.0 != *banner {
+                label.0.clear();
+                label.0.push_str(banner);
+            }
         }
     }
 }
@@ -221,11 +345,7 @@ pub fn update_foes(mut sprites: Query<(&FoeSprite, &mut Sprite)>, playback: Res<
             .foe_views
             .get(foe.index)
             .is_some_and(|view| !view.alive());
-        sprite.color = if fallen {
-            Color::srgb(0.35, 0.35, 0.35)
-        } else {
-            Color::srgb(0.75, 0.25, 0.25)
-        };
+        sprite.color = if fallen { FALLEN_COLOR } else { FOE_COLOR };
     }
 }
 
@@ -241,18 +361,34 @@ pub fn update_bars(mut fills: Query<(&BarFill, &mut Transform)>, playback: Res<P
     }
 }
 
-/// Pushes the playback's strings into the text panels, only on change.
-pub fn update_text(mut texts: Query<(&mut Text2d, &Panel)>, playback: Res<Playback>) {
-    let log = visible_log(&playback);
-    let speed = speed_label(&playback);
-    for (mut node, panel) in &mut texts {
-        let next = match panel {
-            Panel::Header => &playback.header,
-            Panel::Banner => &playback.banner,
-            Panel::Log => &log,
-            Panel::Speed => &speed,
+/// Refreshes each bar's numeric label from the playback's current values.
+pub fn update_bar_labels(mut labels: Query<(&BarLabel, &mut Text2d)>, playback: Res<Playback>) {
+    for (label, mut text) in &mut labels {
+        let Some(view) = playback.view_for(&label.owner) else {
+            continue;
         };
-        if node.0 != *next {
+        let next = bar_label_text(view, label.layer);
+        if text.0 != next {
+            text.0.clear();
+            text.0.push_str(&next);
+        }
+    }
+}
+
+/// Pushes the playback's strings into the text panels, only on change.
+pub fn update_text(mut texts: Query<(&mut Text2d, &PanelText)>, playback: Res<Playback>) {
+    let title = playback.wave_title();
+    let speed = speed_label(&playback);
+    let log = visible_log(&playback);
+    let inventory = playback.inventory_panel();
+    for (mut node, panel) in &mut texts {
+        let next: &str = match panel {
+            PanelText::TopTitle => &title,
+            PanelText::TopSpeed => &speed,
+            PanelText::BottomLog => &log,
+            PanelText::LeftInventory => &inventory,
+        };
+        if node.0 != next {
             node.0.clear();
             node.0.push_str(next);
         }
@@ -290,35 +426,216 @@ fn speed_label(playback: &Playback) -> String {
     )
 }
 
+/// The numeric label for a bar: its abbreviation and current/starting amounts.
+fn bar_label_text(view: &ViewStats, layer: Layer) -> String {
+    let (current, max) = view.values(layer);
+    let name = match layer {
+        Layer::Health => "HP",
+        Layer::Physical => "Phy",
+        Layer::Magical => "Mag",
+    };
+    format!("{name} {current}/{max}")
+}
+
+/// The center x of the enemy at `index`, spread evenly across the enemy area.
+fn foe_x(index: usize, count: usize) -> f32 {
+    if count == 0 {
+        return FOE_AREA_X0;
+    }
+    let count = f32::from(u16::try_from(count).unwrap_or_default());
+    let index = f32::from(u16::try_from(index).unwrap_or_default());
+    let span = FOE_AREA_X1 - FOE_AREA_X0;
+    FOE_AREA_X0 + span * (index + 0.5) / count
+}
+
+/// Spawns the player, the enemies, and the side panels' bars and names.
+fn spawn_battlers(commands: &mut Commands, playback: &Playback) {
+    spawn_center_units(commands, playback);
+    spawn_player_side(commands);
+    spawn_foe_sides(commands, playback);
+}
+
+/// Spawns the player's and enemies' sprites in the center stage.
+fn spawn_center_units(commands: &mut Commands, playback: &Playback) {
+    spawn_unit_sprite(commands, PLAYER_X, PLAYER_COLOR, None);
+    let count = playback.foe_views.len();
+    for index in 0..count {
+        spawn_unit_sprite(commands, foe_x(index, count), FOE_COLOR, Some(index));
+    }
+}
+
+/// Spawns one combatant's sprite in the center stage.
+fn spawn_unit_sprite(commands: &mut Commands, x: f32, color: Color, foe_index: Option<usize>) {
+    let transform = Transform::from_xyz(x, UNIT_Y, 0.0);
+    if let Some(index) = foe_index {
+        commands.spawn((BattleRoot, FoeSprite { index }, sprite(color), transform));
+    } else {
+        commands.spawn((BattleRoot, sprite(color), transform));
+    }
+}
+
+/// A combatant's sprite body.
+fn sprite(color: Color) -> Sprite {
+    Sprite {
+        color,
+        custom_size: Some(Vec2::new(SPRITE_WIDTH, SPRITE_HEIGHT)),
+        ..default()
+    }
+}
+
+/// Spawns the player's name and bars in the left panel.
+fn spawn_player_side(commands: &mut Commands) {
+    spawn_side_name(commands, "You", LEFT_NAME_X, LEFT_NAME_Y, PLAYER_COLOR);
+    spawn_side_bar(
+        commands,
+        Owner::Player,
+        LEFT_BAR_X,
+        LEFT_HP_Y,
+        Layer::Health,
+    );
+    spawn_side_bar(
+        commands,
+        Owner::Player,
+        LEFT_BAR_X,
+        LEFT_PHY_Y,
+        Layer::Physical,
+    );
+    spawn_side_bar(
+        commands,
+        Owner::Player,
+        LEFT_BAR_X,
+        LEFT_MAG_Y,
+        Layer::Magical,
+    );
+}
+
+/// Spawns each enemy's name and bars in the right panel, stacked by index.
+fn spawn_foe_sides(commands: &mut Commands, playback: &Playback) {
+    for (index, view) in playback.foe_views.iter().enumerate() {
+        let offset = f32::from(u16::try_from(index).unwrap_or_default()) * RIGHT_BLOCK;
+        let y_base = RIGHT_FIRST_Y - offset;
+        let owner = Owner::Foe(index);
+        spawn_side_name(commands, &view.name, RIGHT_NAME_X, y_base, FOE_COLOR);
+        spawn_side_bar(commands, owner, RIGHT_BAR_X, y_base - 30.0, Layer::Health);
+        spawn_side_bar(commands, owner, RIGHT_BAR_X, y_base - 58.0, Layer::Physical);
+        spawn_side_bar(commands, owner, RIGHT_BAR_X, y_base - 86.0, Layer::Magical);
+    }
+}
+
+/// Spawns a side panel's combatant name label.
+fn spawn_side_name(commands: &mut Commands, name: &str, x: f32, y: f32, color: Color) {
+    commands.spawn((
+        BattleRoot,
+        Text2d(name.to_owned()),
+        TextFont {
+            font_size: FontSize::Px(14.0),
+            ..default()
+        },
+        TextColor(color),
+        Anchor::CENTER_LEFT,
+        Transform::from_xyz(x, y, 1.0),
+    ));
+}
+
+/// Spawns one side-panel bar: backdrop, fill, and numeric label.
+fn spawn_side_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: Layer) {
+    let center_x = x + SIDE_BAR_WIDTH / 2.0;
+    commands.spawn((
+        BattleRoot,
+        Sprite {
+            color: BAR_BACKDROP,
+            custom_size: Some(Vec2::new(SIDE_BAR_WIDTH, BAR_HEIGHT)),
+            ..default()
+        },
+        Transform::from_xyz(center_x, y, -5.0),
+    ));
+    commands.spawn((
+        BattleRoot,
+        BarFill {
+            base_x: center_x,
+            layer,
+            owner,
+            width: SIDE_BAR_WIDTH,
+        },
+        Sprite {
+            color: bar_color(layer),
+            custom_size: Some(Vec2::new(SIDE_BAR_WIDTH, BAR_HEIGHT)),
+            ..default()
+        },
+        Transform::from_xyz(center_x, y, -4.0),
+    ));
+    commands.spawn((
+        BattleRoot,
+        BarLabel { layer, owner },
+        Text2d(String::new()),
+        TextFont {
+            font_size: FontSize::Px(12.0),
+            ..default()
+        },
+        TextColor(TEXT_MAIN),
+        Anchor::CENTER_LEFT,
+        Transform::from_xyz(x, y + 15.0, 1.0),
+    ));
+}
+
+/// The bar fill color for a layer.
+const fn bar_color(layer: Layer) -> Color {
+    match layer {
+        Layer::Health => Color::srgb(0.3, 0.8, 0.3),
+        Layer::Physical => Color::srgb(0.4, 0.6, 0.9),
+        Layer::Magical => Color::srgb(0.7, 0.5, 0.9),
+    }
+}
+
+/// Spawns the reward offer: a prompt and three stacked rarity-tinted cards.
+fn spawn_reward(commands: &mut Commands, playback: &Playback) {
+    commands.spawn((
+        OfferCard,
+        Text2d(String::from("choose a reward — 1 / 2 / 3")),
+        TextFont {
+            font_size: FontSize::Px(18.0),
+            ..default()
+        },
+        TextColor(TEXT_OVERLAY),
+        Anchor::CENTER,
+        Transform::from_xyz(0.0, 270.0, 1.0),
+    ));
+    for (index, offer) in playback.offers.iter().enumerate() {
+        spawn_offer_card(commands, index, offer);
+    }
+}
+
 /// Spawns one offer card: a rarity-tinted backdrop plus its key, tier, name,
-/// and blurb.
+/// and blurb, left-aligned inside the card.
 fn spawn_offer_card(commands: &mut Commands, index: usize, offer: &game::reward::RewardChoice) {
-    let x = CARD_STEP * (f32::from(u16::try_from(index).unwrap_or_default()) - 1.0);
+    let offset = f32::from(u16::try_from(index).unwrap_or_default()) * CARD_STEP;
+    let y = CARD_FIRST_Y - offset;
+    let tier = run::tier_label(offer);
     commands.spawn((
         OfferCard,
         Sprite {
-            color: rarity_color(run::tier_label(offer)),
+            color: rarity_color(tier),
             custom_size: Some(Vec2::new(CARD_WIDTH, CARD_HEIGHT)),
             ..default()
         },
-        Transform::from_xyz(x, CARD_Y, -1.0),
+        Transform::from_xyz(0.0, y, -5.0),
     ));
     commands.spawn((
         OfferCard,
         Text2d(format!(
-            "[{}] {}\n{}\n{}",
+            "[{}] {} — {}\n{}",
             index + 1,
-            run::tier_label(offer),
+            tier,
             offer.name,
             offer.blurb,
         )),
         TextFont {
-            font_size: FontSize::Px(17.0),
+            font_size: FontSize::Px(15.0),
             ..default()
         },
         TextColor(Color::WHITE),
-        Anchor(Anchor::CENTER.as_vec()),
-        Transform::from_xyz(x, CARD_Y, 1.0),
+        Anchor::CENTER_LEFT,
+        Transform::from_xyz(-CARD_WIDTH / 2.0 + 24.0, y, 1.0),
     ));
 }
 
@@ -332,98 +649,29 @@ fn rarity_color(tier: &str) -> Color {
     }
 }
 
-/// Spawns the player, the enemies, and their bars for the current battle.
-fn spawn_battlers(commands: &mut Commands, playback: &Playback) {
-    spawn_unit(commands, PLAYER_X, Color::srgb(0.3, 0.7, 0.35), "You", None);
-    for index in 0..playback.foe_views.len() {
-        let offset = f32::from(u16::try_from(index).unwrap_or(0)) * FOE_STEP;
-        let name = playback
-            .foe_views
-            .get(index)
-            .map_or("Foe", |view| view.name.as_str());
-        spawn_unit(
-            commands,
-            FOE_X0 + offset,
-            Color::srgb(0.75, 0.25, 0.25),
-            name,
-            Some(index),
-        );
-    }
-}
-
-/// Spawns one combatant: sprite, name label, and Health/physical/magical bars.
-fn spawn_unit(commands: &mut Commands, x: f32, color: Color, name: &str, foe_index: Option<usize>) {
-    let sprite = Sprite {
-        color,
-        custom_size: Some(Vec2::new(SPRITE_WIDTH, SPRITE_HEIGHT)),
-        ..default()
-    };
-    let transform = Transform::from_xyz(x, UNIT_Y, 0.0);
-    if let Some(index) = foe_index {
-        commands.spawn((BattleRoot, FoeSprite { index }, sprite, transform));
-    } else {
-        commands.spawn((BattleRoot, sprite, transform));
-    }
+/// Spawns the center overlay: an opaque backdrop and the banner text.
+fn spawn_overlay(commands: &mut Commands, playback: &Playback) {
+    let (cx, cy, width, height) = CENTER_PANEL;
     commands.spawn((
-        BattleRoot,
-        Text2d(name.to_owned()),
+        Overlay,
+        Sprite {
+            color: OVERLAY_COLOR,
+            custom_size: Some(Vec2::new(width, height)),
+            ..default()
+        },
+        Transform::from_xyz(cx, cy, 10.0),
+    ));
+    commands.spawn((
+        Overlay,
+        OverlayLabel,
+        Text2d(playback.banner.clone()),
         TextFont {
-            font_size: FontSize::Px(15.0),
+            font_size: FontSize::Px(14.0),
             ..default()
         },
-        TextColor(Color::WHITE),
-        Anchor(Anchor::BOTTOM_CENTER.as_vec()),
-        Transform::from_xyz(x, UNIT_Y + SPRITE_HEIGHT / 2.0 + 6.0, 1.0),
-    ));
-    for layer in [Layer::Health, Layer::Physical, Layer::Magical] {
-        let y = BAR_TOP - layer_offset(layer);
-        spawn_bar(commands, Owner::of(foe_index), x, y, layer);
-    }
-}
-
-/// The vertical offset of a bar layer below the top bar.
-fn layer_offset(layer: Layer) -> f32 {
-    match layer {
-        Layer::Health => 0.0,
-        Layer::Physical => BAR_GAP,
-        Layer::Magical => BAR_GAP * 2.0,
-    }
-}
-
-/// The bar fill color for a layer.
-const fn bar_color(layer: Layer) -> Color {
-    match layer {
-        Layer::Health => Color::srgb(0.3, 0.8, 0.3),
-        Layer::Physical => Color::srgb(0.4, 0.6, 0.9),
-        Layer::Magical => Color::srgb(0.7, 0.5, 0.9),
-    }
-}
-
-/// Spawns one bar: a dark backdrop plus a colored fill sized by the playback.
-fn spawn_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: Layer) {
-    commands.spawn((
-        BattleRoot,
-        Sprite {
-            color: Color::srgb(0.12, 0.12, 0.14),
-            custom_size: Some(Vec2::new(SPRITE_WIDTH, BAR_HEIGHT)),
-            ..default()
-        },
-        Transform::from_xyz(x, y, -1.0),
-    ));
-    commands.spawn((
-        BattleRoot,
-        BarFill {
-            base_x: x,
-            layer,
-            owner,
-            width: SPRITE_WIDTH,
-        },
-        Sprite {
-            color: bar_color(layer),
-            custom_size: Some(Vec2::new(SPRITE_WIDTH, BAR_HEIGHT)),
-            ..default()
-        },
-        Transform::from_xyz(x, y, 0.0),
+        TextColor(TEXT_OVERLAY),
+        Anchor::TOP_LEFT,
+        Transform::from_xyz(cx - width / 2.0 + 24.0, cy + height / 2.0 - 20.0, 11.0),
     ));
 }
 

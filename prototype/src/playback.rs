@@ -140,13 +140,18 @@ impl ViewStats {
         self.health > 0
     }
 
-    /// The fraction of `layer` remaining, clamped to the bar's 0..1 range.
-    pub fn fraction(&self, layer: Layer) -> f32 {
-        let (current, max) = match layer {
+    /// The current and starting amounts of `layer`, for a bar's numeric label.
+    pub const fn values(&self, layer: Layer) -> (i32, i32) {
+        match layer {
             Layer::Health => (self.health, self.max_health),
             Layer::Physical => (self.physical_shield, self.max_physical_shield),
             Layer::Magical => (self.magical_shield, self.max_magical_shield),
-        };
+        }
+    }
+
+    /// The fraction of `layer` remaining, clamped to the bar's 0..1 range.
+    pub fn fraction(&self, layer: Layer) -> f32 {
+        let (current, max) = self.values(layer);
         if max <= 0 {
             return 0.0;
         }
@@ -987,6 +992,9 @@ impl Playback {
             self.step_outcome = battle::resolve_round(battle);
         }
         self.round_index += 1;
+        // The strike cursor is a per-round index into the trace, so it
+        // restarts with the round or every later round reveals no strikes.
+        self.strike_index = 0;
         self.phase = Phase::RoundHeader;
         self.clock = ROUND_HEADER_SECS;
     }
@@ -1013,6 +1021,11 @@ impl Playback {
             return;
         };
         run::carry_back(&mut self.run, battle);
+        // The fight is over and its trace is gone, so rebuild the visuals to
+        // clear the combatants and side bars: without this the reward phase
+        // (and a retreated wave's header) would keep drawing the finished
+        // fight's sprites. `begin_battle` bumps the same counter to spawn them.
+        self.views_generation += 1;
         if self.battle_result == BattleResult::Retreated {
             // The wave repeats, not skips (design decision 1, `retreat`):
             // the counter stays put and the same deterministic encounter is
@@ -1070,6 +1083,51 @@ impl Playback {
     /// Whether a battle's trace is loaded and its visuals should exist.
     pub const fn has_battle(&self) -> bool {
         self.battle.is_some()
+    }
+
+    /// The top panel's title line: the wave number and the stage's name.
+    pub fn wave_title(&self) -> String {
+        format!("Wave {} — {}", self.wave_index, self.stage.name)
+    }
+
+    /// The left panel's inventory section: the equipped loadout, the carried
+    /// pack, and the potion belt, each with its count and every entry.
+    pub fn inventory_panel(&self) -> String {
+        let mut lines = Vec::new();
+        inventory_section(
+            &mut lines,
+            "Loadout",
+            &self
+                .run
+                .items
+                .iter()
+                .map(run::item_line)
+                .collect::<Vec<_>>(),
+        );
+        inventory_section(
+            &mut lines,
+            "Pack",
+            &self.run.pack.iter().map(run::item_line).collect::<Vec<_>>(),
+        );
+        let belt = self
+            .run
+            .potions
+            .iter()
+            .map(|potion| String::from(potions::potion_definition(potion.id).name))
+            .collect::<Vec<_>>();
+        inventory_section(&mut lines, "Belt", &belt);
+        lines.join("\n")
+    }
+}
+
+/// Appends one inventory section (a counted header plus its entries, or an
+/// "(empty)" placeholder) to `lines`.
+fn inventory_section(lines: &mut Vec<String>, name: &str, entries: &[String]) {
+    lines.push(format!("{name} ({})", entries.len()));
+    if entries.is_empty() {
+        lines.push(String::from("  (empty)"));
+    } else {
+        lines.extend(entries.iter().map(|entry| format!("  {entry}")));
     }
 }
 

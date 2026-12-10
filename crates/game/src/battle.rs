@@ -568,6 +568,41 @@ impl Battle {
         self.queued_potion = None;
         self.ended = true;
     }
+
+    /// Fires the triggered effect(s) of the pack item at `index` between
+    /// rounds (design decisions 1/4, `active-trigger-use`): the effect
+    /// applies to the battle state now, with the effect's own targeting — a
+    /// poison application poisons the frontmost surviving enemy, and a
+    /// shield rebuild restores the player's targeted shield toward its
+    /// maximum. Reports whether a triggered effect was there to fire: false
+    /// for a missing index or an item whose effects are all passive.
+    /// Resolution never fires a pack trigger on its own — active use is an
+    /// external action like designation and drinking, so determinism is
+    /// preserved. The once-per-round bound is the between-round prompt's to
+    /// enforce (design decision 2), so the seam always accepts.
+    pub fn use_pack_item(&mut self, index: usize) -> bool {
+        let Some(item) = self.player.pack.get(index) else {
+            return false;
+        };
+        // The effect's condition does not gate active use: the player spends
+        // the round's action to fire now, so a gated trigger fires on command
+        // just as its ungated siblings do.
+        let firing: Vec<ItemEffect> = item
+            .effects
+            .iter()
+            .copied()
+            .filter(|effect| effect.kind.is_triggered())
+            .collect();
+        if firing.is_empty() {
+            return false;
+        }
+        // Copied out so the effects can be iterated while the player and the
+        // formation are mutated underneath them.
+        for effect in firing {
+            apply_triggered_effect(self, effect);
+        }
+        true
+    }
 }
 
 /// How a round-based battle ended.
@@ -881,43 +916,57 @@ fn item_effects(battle: &mut Battle, log: &mut RoundLog) {
         .filter(|effect| effect.kind.is_triggered() && effect.fires(combatant))
         .collect();
     for effect in firing {
-        match effect.kind {
-            EffectKind::RebuildShield { amount, which } => {
-                let shield = match which {
-                    ShieldKind::Magical => &mut battle.player.combatant.magical_shield,
-                    ShieldKind::Physical => &mut battle.player.combatant.physical_shield,
-                };
-                log.item_triggers.push(ItemTrigger {
-                    kind: effect.kind,
-                    restored: shield.rebuild(amount),
-                    target: PLAYER_NAME.to_owned(),
-                });
-            }
-            EffectKind::ApplyPoison(poison) => {
-                // The item poisons whatever the volley would strike: the
-                // frontmost survivor. A cleared formation has nobody left to
-                // poison, so the effect simply does not fire.
-                let Some(enemy) = battle.enemies.first_mut() else {
-                    continue;
-                };
-                let target = enemy.entry.name.to_owned();
-                enemy.combatant.apply_poison(poison);
-                log.item_triggers.push(ItemTrigger {
-                    kind: effect.kind,
-                    restored: 0,
-                    target,
-                });
-            }
-            // Passive kinds shape the combatant continuously and are folded
-            // into the resolution elsewhere, so there is nothing here to fire
-            // for them. Purify folds into state progression and Stability
-            // into the itemization fold, neither in the item phase.
-            EffectKind::GrantAttack(_)
-            | EffectKind::Potency(_)
-            | EffectKind::Purify
-            | EffectKind::Resistance { .. }
-            | EffectKind::Stability(_) => {}
+        if let Some(trigger) = apply_triggered_effect(battle, effect) {
+            log.item_triggers.push(trigger);
         }
+    }
+}
+
+/// Applies ONE triggered item effect to the battle state: a shield rebuild
+/// restores the player's targeted shield toward its maximum, and a poison
+/// application poisons the frontmost surviving enemy — a cleared formation
+/// has nobody left to poison, so the effect lands on nobody. Returns the
+/// [`ItemTrigger`] describing what the effect did, or `None` when there is
+/// nothing to fire for the effect's kind.
+///
+/// Shared by the round's item phase and the pack's active-use seam
+/// ([`Battle::use_pack_item`]), so an effect fired between rounds behaves
+/// exactly like the same effect firing from the equip phase.
+fn apply_triggered_effect(battle: &mut Battle, effect: ItemEffect) -> Option<ItemTrigger> {
+    match effect.kind {
+        EffectKind::RebuildShield { amount, which } => {
+            let shield = match which {
+                ShieldKind::Magical => &mut battle.player.combatant.magical_shield,
+                ShieldKind::Physical => &mut battle.player.combatant.physical_shield,
+            };
+            Some(ItemTrigger {
+                kind: effect.kind,
+                restored: shield.rebuild(amount),
+                target: PLAYER_NAME.to_owned(),
+            })
+        }
+        EffectKind::ApplyPoison(poison) => {
+            // The item poisons whatever the volley would strike: the
+            // frontmost survivor. A cleared formation has nobody left to
+            // poison, so the effect simply does not fire.
+            let enemy = battle.enemies.first_mut()?;
+            let target = enemy.entry.name.to_owned();
+            enemy.combatant.apply_poison(poison);
+            Some(ItemTrigger {
+                kind: effect.kind,
+                restored: 0,
+                target,
+            })
+        }
+        // Passive kinds shape the combatant continuously and are folded
+        // into the resolution elsewhere, so there is nothing here to fire
+        // for them. Purify folds into state progression and Stability
+        // into the itemization fold, neither in the item phase.
+        EffectKind::GrantAttack(_)
+        | EffectKind::Potency(_)
+        | EffectKind::Purify
+        | EffectKind::Resistance { .. }
+        | EffectKind::Stability(_) => None,
     }
 }
 
@@ -1858,6 +1907,15 @@ mod tests {
         }
     }
 
+    /// The same focused player, additionally carrying `packed` in the pack —
+    /// the active-use tests vary the pack and nothing else.
+    fn carrying_pack(items: Vec<Item>, packed: Vec<Item>) -> PlayerCombatant {
+        PlayerCombatant {
+            pack: packed,
+            ..carrying(items)
+        }
+    }
+
     /// A tanky foe with no shields and no attack of its own, so every point of
     /// power the player brings lands on Health and nothing else moves.
     fn dummy() -> EnemyEntry {
@@ -2341,6 +2399,119 @@ mod tests {
         assert_eq!(ticks, 1);
         let foe = battle.enemies.first().expect("the Dummy survived");
         assert!(foe.combatant.poison.is_some());
+    }
+
+    // The active-use layer (design decisions 1/4, `active-trigger-use`): the
+    // pack's fire seam lands a carried trigger now with the effect's own
+    // targeting, while resolution keeps the pack dormant.
+
+    #[test]
+    fn firing_a_carried_poison_poisons_the_frontmost_survivor() {
+        // Arrange: a poison item in the pack, and a formation whose frontmost
+        // enemy falls in the first round — the volley strikes the front, so
+        // the foe behind becomes the frontmost survivor.
+        let mut runt = EnemyEntry::new("Runt", 5, 0);
+        runt.magical_shield = 0;
+        runt.physical_shield = 0;
+        let mut battle = Battle::new(
+            carrying_pack(vec![], vec![item_with(EffectKind::ApplyPoison(poison()))]),
+            vec![runt, dummy()],
+        );
+        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.enemies.len(), 1, "the Runt fell to the volley");
+
+        // Act: fire the pack item between rounds.
+        assert!(battle.use_pack_item(0));
+
+        // Assert: the poison lands on the frontmost survivor.
+        let foe = battle.enemies.first().expect("the Dummy survived");
+        assert_eq!(foe.entry.name, "Dummy");
+        assert_eq!(foe.combatant.poison, Some(poison()));
+    }
+
+    #[test]
+    fn firing_a_carried_rebuild_restores_the_targeted_shield() {
+        // Arrange: a physical rebuild item in the pack — an amount past the
+        // shield's maximum, so the fire proves the restore and the cap in one
+        // pass — with the physical shield knocked down.
+        let mut battle = Battle::new(
+            carrying_pack(
+                vec![],
+                vec![item_with(EffectKind::RebuildShield {
+                    amount: 10,
+                    which: ShieldKind::Physical,
+                })],
+            ),
+            vec![dummy()],
+        );
+        battle.player.combatant.physical_shield.current = 2;
+
+        // Act: fire the pack item between rounds.
+        assert!(battle.use_pack_item(0));
+
+        // Assert: the targeted shield is restored toward its maximum — and
+        // never past it — while the other shield is untouched.
+        let shields = &battle.player.combatant;
+        assert_eq!(shields.physical_shield.current, shields.physical_shield.max);
+        assert_eq!(shields.magical_shield.current, shields.magical_shield.max);
+    }
+
+    #[test]
+    fn a_carried_item_with_no_trigger_is_refused() {
+        // Arrange: a pack carrying only a passive item, with a battle whose
+        // state a fired trigger would move.
+        let mut battle = Battle::new(
+            carrying_pack(vec![], vec![item_with(EffectKind::Potency(10))]),
+            vec![dummy()],
+        );
+        battle.player.combatant.physical_shield.current = 2;
+
+        // Act + Assert: a missing index and a passive item are both refused,
+        // and the battle state is unchanged.
+        assert!(!battle.use_pack_item(0));
+        assert!(!battle.use_pack_item(5));
+        assert_eq!(battle.player.combatant.physical_shield.current, 2);
+        assert_eq!(battle.round, 0);
+        assert_eq!(battle.trace.len(), 0);
+        let foe = battle.enemies.first().expect("the Dummy stands");
+        assert!(foe.combatant.poison.is_none());
+    }
+
+    #[test]
+    fn resolution_fires_equipped_triggers_but_never_pack_triggers() {
+        // Arrange: the same poison item, once equipped and once carried, with
+        // a foe that survives the round cap.
+        let mut carried = Battle::new(
+            carrying_pack(vec![], vec![item_with(EffectKind::ApplyPoison(poison()))]),
+            vec![dummy()],
+        );
+        let mut equipped = Battle::new(
+            carrying(vec![item_with(EffectKind::ApplyPoison(poison()))]),
+            vec![dummy()],
+        );
+
+        // Act: resolve both battles to their ending.
+        assert_eq!(resolve_battle(&mut carried), BattleResult::Stalemate);
+        assert_eq!(resolve_battle(&mut equipped), BattleResult::Stalemate);
+
+        // Assert: the equipped trigger fires every round as always, while the
+        // pack stays dormant — only the fire seam lands a carried trigger.
+        assert!(
+            carried
+                .trace
+                .iter()
+                .all(|round| round.item_triggers.is_empty())
+        );
+        let carried_foe = carried.enemies.first().expect("the Dummy survived");
+        assert!(carried_foe.combatant.poison.is_none());
+        assert!(
+            equipped
+                .trace
+                .iter()
+                .any(|round| !round.item_triggers.is_empty())
+        );
+        let equipped_foe = equipped.enemies.first().expect("the Dummy survived");
+        assert!(equipped_foe.combatant.poison.is_some());
     }
 
     #[test]

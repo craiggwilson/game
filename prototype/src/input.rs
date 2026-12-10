@@ -21,8 +21,10 @@
 //! designate a standing enemy as the volley's target with the setting off, or
 //! queue the belt potion at that position with it on; `↑`/`↓` move the belt
 //! selection; `P` drinks the selected belt potion immediately (setting off);
-//! `R` retreats the battle in either setting, once per run (`retreat`); and
-//! `Enter` resolves the next round.
+//! `Tab` cycles the pack's fire selection and `F` fires the selected carried
+//! item's triggered effect (setting off, `active-trigger-use`); `R` retreats
+//! the battle in either setting, once per run (`retreat`); and `Enter`
+//! resolves the next round.
 
 // Bevy system parameters are always owned by the schedule; the lint's
 // by-reference suggestion cannot be expressed in a system signature.
@@ -108,9 +110,10 @@ fn handle_manage_input(keys: &ButtonInput<KeyCode>, playback: &mut Playback) {
 }
 
 /// The between-rounds keybindings: digits designate (setting off) or queue
-/// (setting on), `↑`/`↓` select, `P` drinks (setting off), `R` retreats
-/// (either setting, once per run), `Enter` resolves the next round (see the
-/// module docs).
+/// (setting on), `↑`/`↓` select, `P` drinks (setting off), `Tab` cycles the
+/// pack's fire selection and `F` fires the selected carried trigger (setting
+/// off, `active-trigger-use`), `R` retreats (either setting, once per run),
+/// `Enter` resolves the next round (see the module docs).
 fn handle_step_input(keys: &ButtonInput<KeyCode>, playback: &mut Playback) {
     for (key, index) in [
         (KeyCode::Digit1, 0usize),
@@ -130,6 +133,12 @@ fn handle_step_input(keys: &ButtonInput<KeyCode>, playback: &mut Playback) {
     }
     if keys.just_pressed(KeyCode::ArrowDown) {
         playback.move_belt_selection(1);
+    }
+    if keys.just_pressed(KeyCode::Tab) {
+        playback.cycle_pack_selection();
+    }
+    if keys.just_pressed(KeyCode::KeyF) {
+        playback.step_fire();
     }
     if keys.just_pressed(KeyCode::KeyP) {
         playback.drink_step_selected();

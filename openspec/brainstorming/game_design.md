@@ -231,3 +231,43 @@ To support multiple presentation layers (Text, TUI, Visual) without performance 
 - **The agency layer is now complete**: **auto-throwing offensive
   consumables** (no settled policy) and making carried trigger items actively
   usable remain the deferred remainder.
+
+### 2026-12-09: Active trigger use — carried triggers are spendable reserves
+
+- **Active trigger use shipped** (`active-trigger-use` change, the agency
+  layer's last named item): a carried (pack) trigger item's effect is no
+  longer dormant. Between rounds, while the agency layer is active (the
+  autobattle setting **off**, design decision 3), the player may fire one
+  carried item's triggered effect: it applies **immediately** with the
+  effect's own targeting — a poison application poisons the frontmost
+  surviving enemy, a shield rebuild restores the player's targeted shield
+  toward its maximum. Equipped items' triggered effects keep resolving
+  automatically each round, unchanged. A trigger item carried in the pack is
+  now a **tactical reserve**: spend the round's action to land poison or
+  rebuild a shield at a moment of choosing, instead of committing an equip
+  slot to an effect that auto-fires whenever its condition holds.
+- **The bound is the round's action** (design decision 2): firing is just
+  another option in the one-action-per-round between-round prompt, competing
+  with designating and drinking — no new tracking. Firing never spends the
+  item; the reserve survives to fire again. The core seam is
+  `Battle::use_pack_item(index)` beside `drink`/`designate`/`retreat`, and
+  the triggered-effect application is factored into a shared helper the
+  round's item phase and the seam both use, so the two can never diverge.
+  Resolution never fires a pack trigger on its own — active use is an
+  external action like designation and drinking, so determinism is
+  preserved.
+- **The frontends**: the text example fires with `f` + a number at the
+  between-round prompt (agency setting), the prompt listing the fireable
+  carried items — items carry no name of their own, so the trigger effect is
+  the item's identity. The prototype fires with `F` during `StepWait`
+  (agency setting), `Tab` cycling the pack's fire selection, the banner
+  showing the fireable carried items or that none are carried. `--fast`
+  never fires, so the committed arc stays byte-stable. Judgment calls the
+  decisions did not pin down — the effect's condition not gating active
+  use, between-round application skipping the round log (matching `drink`,
+  the frontends print the notice), and the keybinding wording — are
+  recorded vetoable in the change's design addendum.
+- **The deferred remainder shrinks**: **auto-throwing offensive
+  consumables** (no settled policy) and **active use while autobattling**
+  (firing through the pause — a vetoable follow-up if Craig wants reserves
+  spendable in the hands-off mode) are what remains.

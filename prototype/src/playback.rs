@@ -72,8 +72,10 @@ pub enum Phase {
     /// The between-rounds pause of the stepping agency layer
     /// (`combat-agency`): one round has been revealed and the next waits on
     /// the player — digits designate a target (setting off) or queue a
-    /// potion (setting on), `P` drinks, `R` retreats (once per run,
-    /// `retreat`), `Enter` resolves the next round. The clock is frozen.
+    /// potion (setting on), `P` drinks, `Tab` cycles the pack's fire
+    /// selection and `F` fires a carried trigger (setting off,
+    /// `active-trigger-use`), `R` retreats (once per run, `retreat`),
+    /// `Enter` resolves the next round. The clock is frozen.
     StepWait,
     /// Showing the end-of-run summary.
     Epilogue,
@@ -213,6 +215,9 @@ pub struct Playback {
     pub offers: Vec<RewardChoice>,
     /// Bumped whenever the offer cards must be rebuilt or cleared.
     pub offers_generation: u32,
+    /// The pack item the between-rounds pause selects for firing (design
+    /// decision 1, `active-trigger-use`); `Tab` cycles it, `F` fires.
+    pack_selected: usize,
     /// Whether playback is paused.
     pub paused: bool,
     /// The pause key was pressed during an automatic battle: the next round
@@ -270,6 +275,7 @@ impl Playback {
             manage_selected: 0,
             offers: Vec::new(),
             offers_generation: 0,
+            pack_selected: 0,
             paused: false,
             pending_pause: false,
             phase: Phase::StageIntro,
@@ -562,6 +568,53 @@ impl Playback {
         self.decide_battle(BattleResult::Retreated);
     }
 
+    /// Cycles the between-rounds pack fire selection to the next carried
+    /// item (design decision 1, `active-trigger-use`): the selection wraps
+    /// through the pack, and firing is agency-only (design decision 3), so
+    /// the cycle is inert while autobattling.
+    pub fn cycle_pack_selection(&mut self) {
+        if !self.awaiting_step() || self.run.autobattle {
+            return;
+        }
+        let len = self.battle_pack_len();
+        if len > 0 {
+            self.pack_selected = (self.pack_selected + 1) % len;
+        }
+        self.refresh_step_banner();
+    }
+
+    /// Fires the selected pack item's triggered effect during a stepping
+    /// pause (design decisions 1/3, `active-trigger-use`): the effect
+    /// applies to the battle state now with the effect's own targeting, and
+    /// a missing or non-triggered carried item is refused, leaving the
+    /// battle unchanged. Firing never spends the item — the once-per-round
+    /// bound is the pause's action (design decision 2), so the reserve
+    /// survives to fire again.
+    pub fn step_fire(&mut self) {
+        if !self.awaiting_step() || self.run.autobattle {
+            return;
+        }
+        let fired = self
+            .battle
+            .as_mut()
+            .is_some_and(|battle| battle.use_pack_item(self.pack_selected));
+        if fired {
+            // A rebuild fire restores a shield the view draws, and poison
+            // leaves the shields alone — syncing both from the battle state
+            // covers either effect.
+            if let Some(battle) = &self.battle {
+                self.player_view.physical_shield = battle.player.combatant.physical_shield.current;
+                self.player_view.magical_shield = battle.player.combatant.magical_shield.current;
+            }
+            self.step_notice = String::from("you fire the carried item — the effect lands now");
+        } else if self.battle_pack_len() == 0 {
+            self.step_notice = String::from("no carried item there");
+        } else {
+            self.step_notice = String::from("that carried item has no trigger to fire");
+        }
+        self.refresh_step_banner();
+    }
+
     /// Drinks the selected belt potion immediately during a stepping pause
     /// (design decision 3, `combat-agency`): the effect lands on the battle
     /// state now, and a heal lifts the Health bar with it.
@@ -673,6 +726,14 @@ impl Playback {
         }
     }
 
+    /// The battle's pack length, for the between-rounds fire selection.
+    const fn battle_pack_len(&self) -> usize {
+        match &self.battle {
+            Some(battle) => battle.player.pack.len(),
+            None => 0,
+        }
+    }
+
     /// Clamps the belt selection back into the belt after a drink shortened
     /// it.
     fn clamp_belt_selection(&mut self) {
@@ -718,6 +779,10 @@ impl Playback {
         self.step_outcome = battle::resolve_round(&mut battle);
         self.designation = None;
         self.belt_selected = 0;
+        // The pack selection rides the battle, not the pause: the pack is
+        // stable within a fight, but manage-phase swapping between fights
+        // changes it, so a fresh battle starts the fire selection at zero.
+        self.pack_selected = 0;
         self.pending_pause = false;
         self.step_notice.clear();
         self.player_view = ViewStats::fresh(
@@ -1029,9 +1094,11 @@ fn manage_banner(playback: &Playback) -> String {
 }
 
 /// The between-rounds banner: the battle state, the formation with the
-/// designation marked (setting off), the belt, the queue slot (setting on),
-/// the retreat's spent state (design decision 2, `retreat`), the last
-/// action, and the keybindings (design decisions 1/4a, `combat-agency`).
+/// designation marked (setting off), the belt, the pack's fireable items
+/// (setting off, design decision 1, `active-trigger-use`), the queue slot
+/// (setting on), the retreat's spent state (design decision 2, `retreat`),
+/// the last action, and the keybindings (design decisions 1/4a,
+/// `combat-agency`).
 fn step_banner(playback: &Playback) -> String {
     let Some(battle) = playback.battle.as_ref() else {
         return String::new();
@@ -1054,6 +1121,7 @@ fn step_banner(playback: &Playback) -> String {
     ));
     lines.extend(step_formation_lines(playback, battle));
     lines.extend(step_belt_lines(playback, battle));
+    lines.extend(step_pack_lines(playback, battle));
     lines.extend(step_status_lines(playback, battle));
     // The retreat's state rides the run (design decision 2, `retreat`), so
     // the banner shows whether pressing `R` would land or be refused.
@@ -1068,7 +1136,8 @@ fn step_banner(playback: &Playback) -> String {
     lines.push(if playback.run.autobattle {
         "[digit queue a potion · R retreat · enter resume]".to_owned()
     } else {
-        "[digit designate · ↑/↓ select · P drink · R retreat · enter next round]".to_owned()
+        "[digit designate · ↑/↓ belt · Tab pack · F fire · P drink · R retreat · enter next round]"
+            .to_owned()
     });
     lines.join("\n")
 }
@@ -1127,6 +1196,46 @@ fn step_belt_lines(playback: &Playback, battle: &Battle) -> Vec<String> {
         ));
     }
     lines
+}
+
+/// The pack's fire lines (design decision 1, `active-trigger-use`): each
+/// carried item with the fire selection marked and its triggered effect
+/// described — items carry no name of their own, so the effect is the
+/// identity. Firing is agency-only (design decision 3), so the lines only
+/// appear with the setting off.
+fn step_pack_lines(playback: &Playback, battle: &Battle) -> Vec<String> {
+    if playback.run.autobattle {
+        return Vec::new();
+    }
+    if battle.player.pack.is_empty() {
+        return vec![String::from("pack: nothing carried")];
+    }
+    let mut lines = vec![format!(
+        "pack ({}/{})",
+        battle.player.pack.len(),
+        balance::pack_capacity()
+    )];
+    for (index, item) in battle.player.pack.iter().enumerate() {
+        let marker = if index == playback.pack_selected {
+            ">"
+        } else {
+            " "
+        };
+        let description = trigger_description(item).unwrap_or_else(|| String::from("no trigger"));
+        lines.push(format!("  {marker} [{index}] {description}"));
+    }
+    lines
+}
+
+/// A one-line description of a pack item's fireable trigger (design
+/// decision 1, `active-trigger-use`): what its triggered effect does, or
+/// `None` for an item with no triggered effect to fire.
+fn trigger_description(item: &Item) -> Option<String> {
+    item.effects.iter().find_map(|effect| match effect.kind {
+        EffectKind::ApplyPoison(_) => Some(String::from("poisons the frontmost enemy")),
+        EffectKind::RebuildShield { which, .. } => Some(format!("rebuilds the {which:?} shield")),
+        _ => None,
+    })
 }
 
 /// The status line: the queue slot with the setting on (design decision 4a),

@@ -28,11 +28,12 @@
 //! `a` and defaults to on: on means interactive battles step round by round
 //! with a between-round prompt that queues a potion (a number) for the start
 //! of the next turn; off opens the full agency layer — designate a target (a
-//! number), drink a potion immediately (`d` + a number), or continue. Either
-//! setting retreats between rounds with `r`, once per run (`retreat`).
-//! `--fast` keeps the full-auto resolve regardless — no retreat is reachable
-//! in it — so the committed arc stays reproducible and the probe harness
-//! never stalls.
+//! number), drink a potion immediately (`d` + a number), fire a carried
+//! item's triggered effect (`f` + a number, `active-trigger-use`), or
+//! continue. Either setting retreats between rounds with `r`, once per run
+//! (`retreat`). `--fast` keeps the full-auto resolve regardless — no retreat
+//! and no fired trigger are reachable in it — so the committed arc stays
+//! reproducible and the probe harness never stalls.
 
 use std::thread;
 use std::time::Duration;
@@ -439,13 +440,15 @@ fn fight(run: &mut Run, stage: &Stage, fast: bool) -> BattleResult {
 /// Plays one battle round by round with between-round agency
 /// (`combat-agency`): each round pauses before it resolves, and the player
 /// may act first. With autobattling **off**, a number designates a standing
-/// enemy as the volley's target and `d` + a number drinks a belt potion
-/// immediately; with it **on**, combat still auto-resolves but a number
-/// queues a belt potion for the start of the next turn. In either setting
-/// `r` retreats the battle (design decision 1, `retreat`) — the loop stops
-/// and reports the retreat ending. Enter (or an empty line) steps to the
-/// next round; on EOF the remaining rounds resolve without further prompts,
-/// so a closed pipe never wedges the loop — and a retreat is never reachable.
+/// enemy as the volley's target, `d` + a number drinks a belt potion
+/// immediately, and `f` + a number fires a carried item's triggered effect
+/// (`active-trigger-use`); with it **on**, combat still auto-resolves but a
+/// number queues a belt potion for the start of the next turn. In either
+/// setting `r` retreats the battle (design decision 1, `retreat`) — the loop
+/// stops and reports the retreat ending. Enter (or an empty line) steps to
+/// the next round; on EOF the remaining rounds resolve without further
+/// prompts, so a closed pipe never wedges the loop — and a retreat is never
+/// reachable.
 fn fight_interactive(battle: &mut Battle, run: &mut Run) -> BattleResult {
     let mut outcome = battle::RoundOutcome::Ongoing;
     while outcome == battle::RoundOutcome::Ongoing {
@@ -468,8 +471,9 @@ fn fight_interactive(battle: &mut Battle, run: &mut Run) -> BattleResult {
 }
 
 /// Prints the between-round state: the upcoming round number, Health, the
-/// standing formation, the belt, the designation or queue, and the prompt's
-/// commands for the current setting.
+/// standing formation, the belt, the fireable carried items (setting off),
+/// the designation or queue, and the prompt's commands for the current
+/// setting.
 fn print_battle_state(battle: &Battle, run: &Run) {
     println!(
         "\n  -- round {} -- you {}/{} hp · sig {}",
@@ -496,7 +500,8 @@ fn print_battle_state(battle: &Battle, run: &Run) {
         );
     } else {
         // Off: numbers designate the standing formation (its position
-        // maps to the enemy's stable id); `d` + a number drinks.
+        // maps to the enemy's stable id); `d` + a number drinks;
+        // `f` + a number fires a carried item's trigger.
         for (index, foe) in battle.enemies.iter().enumerate() {
             let designated = if battle.designated_target == Some(foe.id) {
                 " ← designated"
@@ -512,8 +517,9 @@ fn print_battle_state(battle: &Battle, run: &Run) {
             );
         }
         print_battle_belt(battle, "d");
+        print_pack_triggers(battle);
         println!(
-            "  [enter] next round · [number] designate a target · [d number] drink a potion · [r] retreat"
+            "  [enter] next round · [number] designate a target · [d number] drink a potion · [f number] fire a carried item · [r] retreat"
         );
     }
 }
@@ -530,11 +536,37 @@ fn print_battle_belt(battle: &Battle, prefix: &str) {
     }
 }
 
+/// Prints the pack's fireable items as numbered `f` menu lines (design
+/// decision 1, `active-trigger-use`): the 1-based number matches the `f`
+/// command's, and items carry no name of their own, so each line describes
+/// the triggered effect it holds. Items with no triggered effect are not
+/// listed — firing one is refused.
+fn print_pack_triggers(battle: &Battle) {
+    for (index, item) in battle.player.pack.iter().enumerate() {
+        if let Some(description) = trigger_description(item) {
+            println!("  [f{}] {description}", index + 1);
+        }
+    }
+}
+
+/// A one-line description of a pack item's fireable trigger (design
+/// decision 1, `active-trigger-use`): what its triggered effect does, or
+/// `None` for an item with no triggered effect to fire.
+fn trigger_description(item: &Item) -> Option<String> {
+    item.effects.iter().find_map(|effect| match effect.kind {
+        EffectKind::ApplyPoison(_) => Some(String::from("poisons the frontmost enemy")),
+        EffectKind::RebuildShield { which, .. } => Some(format!("rebuilds the {which:?} shield")),
+        _ => None,
+    })
+}
+
 /// Acts on a between-round prompt line: `r` retreats the battle in either
 /// setting (design decision 1, `retreat`); with autobattling on, a number
 /// queues the belt potion at that index; with it off, `d` + a number drinks
-/// immediately and a bare number designates the standing enemy at that
-/// position. An empty line continues to the next round.
+/// immediately, `f` + a number fires the carried item's triggered effect
+/// (design decision 1, `active-trigger-use`), and a bare number designates
+/// the standing enemy at that position. An empty line continues to the next
+/// round.
 fn act_between_rounds(battle: &mut Battle, run: &mut Run, input: &str) {
     if input.is_empty() {
         return;
@@ -556,6 +588,10 @@ fn act_between_rounds(battle: &mut Battle, run: &mut Run, input: &str) {
         } else {
             println!("  ? no potion on the belt there");
         }
+        return;
+    }
+    if let Some(index) = fire_command(input) {
+        fire_pack_item(battle, index);
         return;
     }
     match menu_number(input) {
@@ -605,6 +641,22 @@ fn queue_battle_potion(battle: &mut Battle, index: usize) {
     }
 }
 
+/// Fires the pack item at `index` (0-based) between rounds (design decision
+/// 1, `active-trigger-use`): its triggered effect lands on the battle state
+/// now with the effect's own targeting, and a missing or non-triggered
+/// carried item is refused, leaving the battle unchanged. Firing never
+/// spends the item — the once-per-round bound is this round's action
+/// (design decision 2), so the reserve survives to fire again.
+fn fire_pack_item(battle: &mut Battle, index: usize) {
+    if battle.use_pack_item(index) {
+        println!("  you fire the carried item — the effect lands now");
+    } else if battle.player.pack.get(index).is_none() {
+        println!("  ? no carried item there");
+    } else {
+        println!("  ? that carried item has no trigger to fire");
+    }
+}
+
 /// The 1-based menu number a line carries as a 0-based index.
 fn menu_number(input: &str) -> Option<usize> {
     input.parse::<usize>().ok()?.checked_sub(1)
@@ -613,6 +665,13 @@ fn menu_number(input: &str) -> Option<usize> {
 /// The 0-based belt index of a `d N` drink command.
 fn drink_command(input: &str) -> Option<usize> {
     let number = input.strip_prefix('d')?.trim().parse::<usize>().ok()?;
+    number.checked_sub(1)
+}
+
+/// The 0-based pack index of an `f N` fire command (design decision 1,
+/// `active-trigger-use`).
+fn fire_command(input: &str) -> Option<usize> {
+    let number = input.strip_prefix('f')?.trim().parse::<usize>().ok()?;
     number.checked_sub(1)
 }
 
@@ -1429,6 +1488,7 @@ fn stage_at(index: i32) -> Stage {
 mod tests {
     use super::*;
     use game::components::{ItemArchetype, SetId, Slot};
+    use game::items::{ItemEffect, ShieldKind};
 
     /// An item offer wearing `slot` in the given set.
     fn offer(name: &'static str, set: SetId, slot: Slot) -> RewardChoice {
@@ -1695,8 +1755,9 @@ mod tests {
 
     #[test]
     fn the_between_round_commands_parse() {
-        // A bare number is a 0-based menu index; `d` + a number is a belt
-        // index; anything else is not a command.
+        // A bare number is a 1-based menu index; `d` + a number is a belt
+        // index; `f` + a number is a pack index (design decision 1,
+        // `active-trigger-use`); anything else is not a command.
         assert_eq!(menu_number("1"), Some(0));
         assert_eq!(menu_number("12"), Some(11));
         assert_eq!(menu_number("0"), None);
@@ -1705,6 +1766,10 @@ mod tests {
         assert_eq!(drink_command("d 2"), Some(1));
         assert_eq!(drink_command("2"), None);
         assert_eq!(drink_command("dx"), None);
+        assert_eq!(fire_command("f2"), Some(1));
+        assert_eq!(fire_command("f 2"), Some(1));
+        assert_eq!(fire_command("2"), None);
+        assert_eq!(fire_command("fx"), None);
     }
 
     #[test]
@@ -1751,6 +1816,80 @@ mod tests {
             Some(PotionId::Potency)
         );
         assert_eq!(battle.player.potions.len(), 1);
+    }
+
+    // The active-use layer (design decisions 1/2/3, `active-trigger-use`):
+    // the agency setting's fire command, its refusals, and the autobattle
+    // gate.
+
+    /// A carried item with one physical rebuild of `amount` — the test's
+    /// trigger, built inline since items carry no name of their own.
+    fn pack_rebuild(amount: i32) -> Item {
+        let mut item = Item::new(0, ItemArchetype::Physical, SetId::Singularity, None);
+        item.effects.push(ItemEffect {
+            kind: EffectKind::RebuildShield {
+                amount,
+                which: ShieldKind::Physical,
+            },
+            when: None,
+        });
+        item
+    }
+
+    #[test]
+    fn a_fire_command_fires_a_carried_trigger() {
+        // The agency setting's fire routing (design decision 1,
+        // `active-trigger-use`): `f` + a number fires the pack item's
+        // triggered effect now — a rebuild restores the targeted shield
+        // toward its maximum — and firing never spends the item, so the
+        // reserve survives to fire again.
+        let (mut run, mut battle) = agency_battle(false);
+        battle.player.pack = vec![pack_rebuild(3)];
+        battle.player.combatant.physical_shield.current = 2;
+
+        act_between_rounds(&mut battle, &mut run, "f1");
+
+        assert_eq!(battle.player.combatant.physical_shield.current, 5);
+        assert_eq!(battle.player.pack.len(), 1, "firing never spends the item");
+    }
+
+    #[test]
+    fn a_fire_command_refuses_a_missing_or_non_triggered_item() {
+        // The refusals leave the battle unchanged: a missing position has no
+        // carried item, and an item with no triggered effect has nothing to
+        // fire.
+        let (mut run, mut battle) = agency_battle(false);
+        battle.player.pack = vec![Item::new(
+            0,
+            ItemArchetype::Physical,
+            SetId::Singularity,
+            None,
+        )];
+        battle.player.combatant.physical_shield.current = 2;
+        let before = battle.player.combatant.physical_shield.current;
+
+        act_between_rounds(&mut battle, &mut run, "f1");
+        act_between_rounds(&mut battle, &mut run, "f9");
+
+        assert_eq!(battle.player.combatant.physical_shield.current, before);
+        assert_eq!(battle.player.pack.len(), 1);
+    }
+
+    #[test]
+    fn firing_is_not_offered_while_autobattling() {
+        // Design decision 3 gates firing with the rest of the agency layer:
+        // while autobattling, `f` + a number is not a command, and the
+        // carried trigger stays dormant.
+        let (mut run, mut battle) = agency_battle(true);
+        battle.player.pack = vec![pack_rebuild(3)];
+        battle.player.combatant.physical_shield.current = 2;
+
+        act_between_rounds(&mut battle, &mut run, "f1");
+
+        assert_eq!(
+            battle.player.combatant.physical_shield.current, 2,
+            "the trigger stays dormant while autobattling"
+        );
     }
 
     // The retreat layer (design decisions 1/2, `retreat`): the between-round

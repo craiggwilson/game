@@ -25,13 +25,13 @@ until the frontends, tests, and docs match.
 
 - [x] 2.1 Run state: each frontend's `Run` tracks the retreat as spent (once
   per run, design decision 2); the spent state rides the run, not the core.
-- [ ] 2.2 Text example: `r` in the between-round prompt (both settings — the
+- [x] 2.2 Text example: `r` in the between-round prompt (both settings — the
   prompt exists in both already); retreat prints the outcome, the run loop
   treats `Retreated` as continue-without-reward (the wave repeats — the same
   encounter is re-fought, no wave-counter advance); a spent retreat is refused
   with a message; `--fast` never retreats and the committed arc stays
   byte-stable.
-- [ ] 2.3 Prototype: `R` during `StepWait` retreats (both settings); the
+- [x] 2.3 Prototype: `R` during `StepWait` retreats (both settings); the
   banner shows whether the retreat is spent; the run re-fights the same wave
   without a reward. Keep the resolved-trace playback as the default shape.
 
@@ -39,7 +39,7 @@ until the frontends, tests, and docs match.
 
 - [x] 3.1 Core: retreat ends the battle (no further rounds resolve);
   designation/queue dropped; resolution alone never yields `Retreated`.
-- [ ] 3.2 Example run-continuation: a retreat repeats the wave with no reward
+- [x] 3.2 Example run-continuation: a retreat repeats the wave with no reward
   choice (same encounter re-fought, no wave-counter advance), keeps Health and
   pre-retreat essence, and a second retreat is refused; the existing committed
   arc stays green.
@@ -48,7 +48,7 @@ until the frontends, tests, and docs match.
 
 ## 4. Docs
 
-- [ ] 4.1 Update `openspec/brainstorming/game_design.md` (the agency layer is
+- [x] 4.1 Update `openspec/brainstorming/game_design.md` (the agency layer is
   complete: retreating shipped — the wave repeats, not advances; auto-throwing
   and trigger-item active use remain deferred; the scouting consideration is
   recorded) to reflect the shipped layer.

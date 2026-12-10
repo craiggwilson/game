@@ -111,10 +111,26 @@ reachable only through the seam.
 ### The manage phase after retreat
 
 The text example runs the between-waves manage step after a retreated wave
-like any continued wave (its loop is victory-or-continue, and the step is
-unconditional); the prototype skips it, because there the manage phase hangs
-off the reward pick and a retreated wave forfeits the reward. Each frontend
-keeps its existing structure rather than inventing a shared rule.
+like any continued wave; under the repeat semantics that step sits between
+the retreat and the re-fight — exactly the scouting loop (retreat, re-equip
+for the encounter, return). The prototype skips it, because there the manage
+phase hangs off the reward pick and a retreated wave forfeits the reward.
+Each frontend keeps its existing structure rather than inventing a shared
+rule.
+
+### Re-fighting the retreated wave
+
+The repeat needs no new state: both frontends regenerate the encounter from
+the unchanged wave index, and generation is a pure function of the index (the
+core's determinism guarantee), so the repeat is the same formation with the
+carried run state. The one thing to get right is the essence baseline — each
+frontend re-measures essence gained against the post-retreat signature (the
+prototype's `pre_signature`, the text example's per-fight `before`), so
+essence earned before the retreat is kept exactly once and the re-fight's
+kills count anew on top. The cleared score stays coherent for free: the text
+example's `index - 1` and the prototype's `wave_index - 1` count only waves
+won, so a retreated wave enters the score only if the repeat is won — and
+then once, at its own index.
 
 ### Score semantics
 

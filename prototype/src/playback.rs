@@ -542,7 +542,7 @@ impl Playback {
     /// Retreats the battle during a stepping pause (design decisions 1/2/4,
     /// `retreat`): the run's once-per-run retreat ends the fight between
     /// rounds — attrition and earned essence carry as-is, the wave's reward
-    /// is forfeit, and the run goes on — and a spent retreat is refused,
+    /// is forfeit, and the wave repeats — and a spent retreat is refused,
     /// leaving the battle and the run unchanged.
     pub fn step_retreat(&mut self) {
         if !self.awaiting_step() {
@@ -932,8 +932,8 @@ impl Playback {
     }
 
     /// Carries the outcome back into the run and reveals the reward offer or
-    /// the end. A retreat continues the run without the wave's reward
-    /// (design decision 1, `retreat`); only defeat and stalemate end it.
+    /// the end. A retreat repeats the wave without the reward (design
+    /// decision 1, `retreat`); only defeat and stalemate end the run.
     fn finish_battle(&mut self) {
         let Some(battle) = self.battle.take() else {
             self.enter_epilogue();
@@ -941,9 +941,10 @@ impl Playback {
         };
         run::carry_back(&mut self.run, battle);
         if self.battle_result == BattleResult::Retreated {
-            // The wave's reward is forfeit, but the run goes on: advance to
-            // the next wave.
-            self.advance_stage();
+            // The wave repeats, not skips (design decision 1, `retreat`):
+            // the counter stays put and the same deterministic encounter is
+            // re-fought with the attrition it carried out.
+            self.begin_wave();
             return;
         }
         if self.battle_result != BattleResult::Victory {
@@ -964,6 +965,14 @@ impl Playback {
     /// Generates the next wave and shows its header.
     fn advance_stage(&mut self) {
         self.wave_index += 1;
+        self.begin_wave();
+    }
+
+    /// Generates the current wave's encounter and shows its header. A
+    /// retreated wave re-enters through it (design decision 1, `retreat`):
+    /// the index stays put — generation is deterministic from the index, so
+    /// the same encounter is re-fought with the attrition it carried out.
+    fn begin_wave(&mut self) {
         self.banner.clear();
         self.stage = run::stage_at(self.wave_index);
         self.header = stage_header(&self.stage, &self.run);
@@ -1252,7 +1261,9 @@ fn result_line(result: BattleResult) -> String {
     match result {
         BattleResult::Victory => "** Victory **".to_owned(),
         BattleResult::Defeat => "** Defeat **".to_owned(),
-        BattleResult::Retreated => "** Retreat ** — the wave's reward is forfeit".to_owned(),
+        BattleResult::Retreated => {
+            "** Retreat ** — the wave's reward is forfeit; the wave repeats".to_owned()
+        }
         BattleResult::Stalemate => "** Stalemate **".to_owned(),
     }
 }

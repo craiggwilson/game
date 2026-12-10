@@ -197,23 +197,30 @@ To support multiple presentation layers (Text, TUI, Visual) without performance 
 ### 2026-12-09: Retreat — the agency layer is complete
 
 - **Retreating shipped** (`retreat` change, hanging from the seam above): the
-  deferred flee-semantics decision is made — retreating ends the **wave, not
-  the run**. Between rounds, in **both** autobattle settings, the player may
-  withdraw: attrition carries as-is (Health after the last resolved round),
-  essence earned so far is kept, the wave's reward choice is forfeit, the wave
-  counter advances, and the run continues. The core gains
+  deferred flee-semantics decision is made — retreating ends the **fight, and
+  the wave repeats**. Between rounds, in **both** autobattle settings, the
+  player may withdraw: attrition carries as-is (Health after the last resolved
+  round), essence earned so far is kept, the wave's reward choice is forfeit,
+  the wave counter does **not** advance, and the run re-fights the **same
+  encounter** — generation is deterministic from the index, so the repeat is
+  the same fight entered with the attrition it carried out. Craig (2026-12-09,
+  revising the first grounding): retreat "shouldn't mean 'skip the wave.' The
+  wave that was retreated from has to be repeated." The core gains
   `BattleResult::Retreated` and a pure seam — `Battle::retreat` drops the
   designation and queued potion, marks the battle ended, and leaves the trace
-  ending mid-fight; `resolve_round`/`resolve_battle` never produce the
-  retreat on their own.
-- **Once per run is the exploit bound**: the spent flag rides each frontend's
-  `Run` (the core stays presentation-agnostic) and a second attempt is
-  refused. The text example takes `r` at the between-round prompt in both
-  settings; the prototype takes `R` during `StepWait`, its banner showing
-  whether the retreat is spent. `--fast` never retreats, so the committed arc
-  stays byte-stable. Judgment calls the decisions did not pin down — the
-  manage phase after retreat, score semantics, keybinding placement, prompt
-  wording — are recorded vetoable in the change's design addendum.
+  ending mid-fight; `resolve_round`/`resolve_battle` never produce the retreat
+  on their own.
+- **Once per run is the bound** (Craig: "let's leave it as 1 per run for
+  now"): the spent flag rides each frontend's `Run` (the core stays
+  presentation-agnostic) and a second attempt is refused. Under the repeat
+  semantics the bound also keeps the acknowledged **scouting loop** bounded —
+  retreat to make the encounter visible, re-equip, and return is a real
+  one-time lever, not a farm. The text example takes `r` at the between-round
+  prompt in both settings; the prototype takes `R` during `StepWait`, its
+  banner showing whether the retreat is spent. `--fast` never retreats, so the
+  committed arc stays byte-stable. Judgment calls the decisions did not pin
+  down — the manage phase after retreat, score semantics, keybinding placement,
+  prompt wording — are recorded vetoable in the change's design addendum.
 - **The agency layer is now complete**: **auto-throwing offensive
   consumables** (no settled policy) and making carried trigger items actively
   usable remain the deferred remainder.

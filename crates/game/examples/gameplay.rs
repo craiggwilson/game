@@ -231,18 +231,25 @@ fn begin_run(slot: &mut SaveSlot, chosen: Option<PerkId>) -> Run {
     run
 }
 
-/// Plays wave after wave until a non-victory (defeat or stalemate) ends the
-/// run. Returns the number of waves cleared — the run's score.
+/// Plays wave after wave until a defeat or stalemate ends the run. A retreat
+/// repeats the wave instead of advancing it (design decision 1, `retreat`),
+/// so the cleared count — the run's score — counts only waves won.
 fn play_run(run: &mut Run, fast: bool) -> i32 {
     let mut index = 1;
     loop {
         pause(ROUND_PAUSE_MS, fast);
         let stage = stage_at(index);
-        if !play_stage(run, &stage, index, fast) {
+        let result = play_stage(run, &stage, index, fast);
+        if !run_continues(result) {
             return index - 1;
         }
         manage_between_waves(run);
-        index += 1;
+        // A retreated wave repeats: the counter stays put, so the same
+        // deterministic encounter is re-fought with the attrition it
+        // carried out (design decision 1, `retreat`).
+        if wave_advances(result) {
+            index += 1;
+        }
     }
 }
 
@@ -348,10 +355,11 @@ fn use_potion(run: &mut Run, input: &str) {
     }
 }
 
-/// Plays one encounter and returns whether the run continues. A victory is
-/// followed by the reward choice; a retreat continues the run without it
-/// (design decision 1, `retreat`); anything else ends the run.
-fn play_stage(run: &mut Run, stage: &Stage, index: i32, fast: bool) -> bool {
+/// Plays one encounter and returns how it ended. The reward is victory-gated,
+/// so a retreated wave carries none (design decision 1, `retreat`); the run
+/// loop routes the result — only a victory advances the wave, a retreat
+/// repeats it, and a defeat or stalemate ends the run.
+fn play_stage(run: &mut Run, stage: &Stage, index: i32, fast: bool) -> BattleResult {
     print_stage_header(stage, run);
     if meta::is_shard_drop(index) {
         println!(
@@ -360,24 +368,31 @@ fn play_stage(run: &mut Run, stage: &Stage, index: i32, fast: bool) -> bool {
     }
     let result = fight(run, stage, fast);
     print_result(result);
-    if !run_continues(result) {
-        return false;
-    }
-    // The reward is victory-gated, so a retreated wave carries none
-    // (design decision 1, `retreat`).
     if result == BattleResult::Victory {
         take_reward(run, index);
     }
-    true
+    result
 }
 
 /// Whether a battle result keeps the run alive (design decision 1, `retreat`):
 /// only defeat and stalemate end it — a retreat continues the run without the
-/// wave's reward, and a victory continues with the reward choice.
+/// wave's reward, repeating the wave, and a victory continues with the reward
+/// choice.
 const fn run_continues(result: BattleResult) -> bool {
     match result {
         BattleResult::Defeat | BattleResult::Stalemate => false,
         BattleResult::Retreated | BattleResult::Victory => true,
+    }
+}
+
+/// Whether a battle result advances the wave counter (design decision 1,
+/// `retreat`): only a victory does — a retreated wave repeats, re-fought from
+/// the same index, and a defeat or stalemate ends the run before the counter
+/// matters.
+const fn wave_advances(result: BattleResult) -> bool {
+    match result {
+        BattleResult::Victory => true,
+        BattleResult::Retreated | BattleResult::Defeat | BattleResult::Stalemate => false,
     }
 }
 
@@ -387,7 +402,7 @@ fn print_result(result: BattleResult) {
         BattleResult::Victory => println!("  ** Victory **"),
         BattleResult::Defeat => println!("  ** Defeat ** — the run ends here."),
         BattleResult::Retreated => {
-            println!("  ** Retreat ** — the wave's reward is forfeit; the run goes on.");
+            println!("  ** Retreat ** — the wave's reward is forfeit; the wave repeats.");
         }
         BattleResult::Stalemate => println!("  ** Stalemate ** — both sides still stand."),
     }
@@ -551,7 +566,7 @@ fn act_between_rounds(battle: &mut Battle, run: &mut Run, input: &str) {
 
 /// Retreats the battle between rounds (design decisions 1/2, `retreat`): the
 /// run's once-per-run retreat ends the fight — attrition and earned essence
-/// carry as-is, the wave's reward is forfeit, and the run goes on — and a
+/// carry as-is, the wave's reward is forfeit, and the wave repeats — and a
 /// spent retreat is refused, leaving the battle and the run unchanged.
 fn retreat_from_battle(battle: &mut Battle, run: &mut Run) {
     if run.retreat_spent {
@@ -560,7 +575,7 @@ fn retreat_from_battle(battle: &mut Battle, run: &mut Run) {
     }
     run.retreat_spent = true;
     battle.retreat();
-    println!("  you retreat — the wave's reward is forfeit; the run goes on");
+    println!("  you retreat — the wave's reward is forfeit; the wave repeats");
 }
 
 /// Designates the standing enemy at menu position `index` (0-based) as the
@@ -1740,7 +1755,8 @@ mod tests {
 
     // The retreat layer (design decisions 1/2, `retreat`): the between-round
     // command in both settings, the once-per-run bound, the carried attrition
-    // and essence, and the routing that keeps the run alive.
+    // and essence, and the routing that keeps the run alive while repeating
+    // the retreated wave.
 
     #[test]
     fn a_retreat_spends_the_runs_retreat_and_a_second_is_refused() {
@@ -1808,12 +1824,25 @@ mod tests {
     #[test]
     fn only_defeat_and_stalemate_end_the_run() {
         // The routing the run loop applies (design decision 1, `retreat`): a
-        // retreat continues the run — advancing the wave — while the reward
+        // retreat continues the run — repeating its wave — while the reward
         // stays victory-gated in `play_stage`, so a retreated wave carries
         // none; only defeat and stalemate end the run.
         assert!(run_continues(BattleResult::Victory));
         assert!(run_continues(BattleResult::Retreated));
         assert!(!run_continues(BattleResult::Defeat));
         assert!(!run_continues(BattleResult::Stalemate));
+    }
+
+    #[test]
+    fn a_retreat_repeats_the_wave_only_a_victory_advances_it() {
+        // The repeat routing (design decision 1, `retreat`): a retreated wave
+        // does not advance the counter — the same index re-fights the same
+        // deterministic encounter with the attrition it carried out — while
+        // only a victory advances; a defeat or stalemate ends the run before
+        // the counter matters.
+        assert!(!wave_advances(BattleResult::Retreated));
+        assert!(wave_advances(BattleResult::Victory));
+        assert!(!wave_advances(BattleResult::Defeat));
+        assert!(!wave_advances(BattleResult::Stalemate));
     }
 }

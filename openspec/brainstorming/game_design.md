@@ -60,23 +60,30 @@
 - [x] Linting/Formatting: Clippy and rustfmt configured and passing.
 
 ### Phase 2: Core Loop & Combat
-- [ ] Basic 2D rendering and input handling. ← **next** (`visual-battle-prototype` change)
+- [x] Basic 2D rendering and input handling. (`visual-battle-prototype` archived — the Bevy prototype exists; graphical issues Craig reported are parked)
 - [x] Auto-battler combat system (entities, health, damage). (round-based combat, damage types, shields — archived)
 - [x] Human combat agency: steppable rounds, target designation, between-round potion use, pause-and-queue, retreating. (`combat-agency` + `retreat` changes; auto-throwing remains deferred)
-- [ ] Simple enemy spawning and wave progression. (EnemyEntry formations exist; the gameplay POC runs scripted stages — no encounter generation yet)
+- [x] Simple enemy spawning and wave progression. (`wave-progression` archived — deterministic `generate_wave` from the wave index, difficulty scaling, the committed arc)
 
 ### Phase 3: Inventory & Itemization
 - [x] Inventory system (slots, weight limits). (weight limits + affinity + body-part slots + backpack + inventory swap shipped)
 - [x] Item data model (physical/magic, attributes, synergies). (archetype, effects, potency, affinity)
-- [ ] Loot acquisition and reward selection. (gameplay POC has scripted drops; real selection is future work)
+- [x] Loot acquisition and reward selection. (`reward-choice` archived — seeded 1-of-3 offers, milestone tiers, innate abilities)
 
 ### Phase 4: Progression & Polish
 - [x] Set bonuses and complex synergies. (Balanced Alignment affinity applied in combat)
+- [x] Meta-progression — the sanctum loop. (`meta-progression` + `persistent-health` + `active-potion-use` archived — shards, save slot, unlocks, run attrition, the potion belt)
 - [ ] Story/lore integration (optional).
 - [ ] UI/UX polish and balance tuning.
 
-> Status refreshed 2026-12-07 after the text gameplay POC
-> (`crates/game/examples/gameplay.rs`, archived change `2026-12-07-gameplay-poc`).
+> Status refreshed 2026-12-09 after `retreat` — the agency layer is complete
+> and every named roadmap item through Phase 3 has shipped. The deferred
+> remainder: combat RNG (Craig deferred), auto-throwing offensive consumables
+> (no settled policy, no offensive consumables exist yet), actively usable
+> trigger items (trigger effects exist and ship — Venom Vial, Aegis of Embers,
+> Era4Fang — but fire only automatically while equipped; manual activation,
+> including from the pack, is deferred), and the parked prototype graphical
+> issues.
 
 ## Architecture: Core vs Presentation
 

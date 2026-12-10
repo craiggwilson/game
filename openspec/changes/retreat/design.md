@@ -4,41 +4,50 @@ Decisions recorded for Craig's veto. The flee semantics Craig deferred when
 he parked retreating ("semantics can follow later") are decided here. Builds
 on `combat-agency` — the between-round seam retreating hangs from.
 
-## Decision 1 — Retreating ends the wave, not the run
+## Decision 1 — Retreating ends the fight; the wave repeats
 
 Between rounds the player may withdraw from the fight: the battle ends as
 **retreated**, attrition carries as-is (Health after the last resolved round),
 essence earned so far is kept (it is granted on kill by the existing
 round-based-combat rule — retracting it retroactively would contradict that
 spec), the wave's reward choice is forfeit (offers are victory-gated, so the
-reward-choice spec needs no change), the wave counter advances, and the run
-continues to the next wave.
+reward-choice spec needs no change), the wave counter does not advance, and the
+run re-fights the same encounter — generation is deterministic from the index,
+so the repeat is the same fight, entered with the attrition it carried out.
 
-Why: the two naive readings are both broken. A **run-ending** retreat is
-mechanically identical to losing the fight — shards bank at run end as a pure
-function of depth reached and defeat is always available (just lose), so it
-adds no decision, only flavor. An **unbounded wave-ending** retreat is a shard
-farm: flee to any depth without fighting, then die once to bank the shards for
-it (shards are depth-based and bank at run end). Ending the wave keeps
-retreating a real lever — escape a fight you cannot win or will not survive —
-while the once-per-run bound (Decision 2) closes the farm.
+Why: Craig (2026-12-09): retreat "shouldn't mean 'skip the wave.' The wave
+that was retreated from has to be repeated." A **run-ending** retreat was
+already rejected — mechanically identical to losing the fight (shards bank at
+run end as a pure function of depth reached, and death is always available, so
+it adds no decision). The first grounding chose to advance the wave counter;
+that reading lets a retreat skip a fight and still move the ladder, and Craig
+rejected it. Repeating the wave keeps retreat a real escape lever — you leave
+a fight you cannot win or will not survive, and you face it again carrying the
+attrition it cost you. The bound (Decision 2) also keeps the repeat from
+stalling: one retreat per run means at most one re-fight, after which the wave
+must be won or lost.
 
-*Alternative considered:* a cost-based retreat (essence cost, damage, or a
-scaling cost per flee) with no usage bound. Rejected for now — more moving
-parts for the same containment; the once-per-run bound is the smallest thing
-that works. *(Vetoable.)*
+*Alternative considered:* advancing the wave counter (the first grounding's
+reading). Rejected by Craig 2026-12-09 — a retreat that skips the wave is not
+a retreat from it. *(Settled by Craig.)*
 
-## Decision 2 — Once per run
+## Decision 2 — Once per run (Craig, 2026-12-09)
 
-The run tracks whether its retreat is spent; a second attempt is refused. This
-is the exploit bound: one skipped wave can shift depth by a single wave (at
-most crossing one shard threshold), where unbounded retreating decouples depth
-from fighting entirely. The spent state lives with the run (frontend-side,
-next to the other run state) — the core stays presentation-agnostic.
+The run tracks whether its retreat is spent; a second attempt is refused. The
+spent state lives with the run (frontend-side, next to the other run state) —
+the core stays presentation-agnostic.
 
-*Alternative considered:* no bound plus a shard rule change (count waves
-cleared, not reached). Rejected — it rewrites shipped meta-progression
-semantics for a problem the bound already solves. *(Vetoable.)*
+Under Decision 1's repeat semantics the shard exploit is closed structurally —
+a retreated wave does not advance depth, so retreating cannot farm
+depth-based shards. Craig still chose to keep the bound for now, and it bounds
+the acknowledged scouting loop: retreating makes the encounter visible, and
+re-entering with fresh equipment is a real advantage; once per run keeps that
+a one-time lever.
+
+*Alternative considered:* unbounded retreat. Craig (2026-12-09): "let's leave
+it as 1 per run for now" — the scouting use (enter, see the opposition,
+retreat, equip, return) is acknowledged and deferred; revisit if unbounded
+retreat is ever considered. *(Settled by Craig.)*
 
 ## Decision 3 — A human decision in both settings, never automatic
 
@@ -109,10 +118,11 @@ keeps its existing structure rather than inventing a shared rule.
 
 ### Score semantics
 
-A retreated wave counts toward the cleared score (the text example's
-`play_run` returns the waves before the fall; the prototype's epilogue uses
-`wave_index - 1`): the score is depth reached, Decision 1 advances the depth,
-and only the wave's reward is forfeit — no score bookkeeping was added.
+Under Decision 1's repeat semantics a retreated wave does not advance depth:
+the score is depth reached and the wave the run fell on counts, so retreating
+and then falling on the same wave counts that wave once. The first grounding's
+advance-the-wave reading is superseded (Craig, 2026-12-09); no score
+bookkeeping was added.
 
 ### Keybinding placement and prompt wording
 

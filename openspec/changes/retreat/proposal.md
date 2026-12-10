@@ -8,23 +8,28 @@ flee semantics itself ("semantics can follow later", Craig). The semantics are
 decided here, recorded vetoable in design.md.
 
 The reconstraining facts: shards bank at run end as a pure function of depth
-reached, and defeat is the only run-ending action today. That kills both naive
-readings — a run-ending retreat is mechanically identical to losing the fight
-(death is always available, so it adds no decision), and an unbounded
-wave-ending retreat lets a player flee to any depth without fighting and bank
-the shards for it. The settled semantics bound the exploit and keep the
-decision real.
+reached, and defeat is the only run-ending action today. A run-ending retreat
+is mechanically identical to losing the fight (death is always available, so
+it adds no decision) and was rejected. The first grounding advanced the wave
+counter on retreat; Craig revised that (2026-12-09): retreat "shouldn't mean
+'skip the wave.' The wave that was retreated from has to be repeated." Under
+the repeated-wave semantics a retreat never advances depth — the shard farm
+closes structurally — and Craig chose to keep the once-per-run bound for now.
 
 ## What Changes
 
-- **Retreating ends the wave, not the run**: between rounds the player may
-  withdraw from the fight. Attrition carries as-is (Health after the last
+- **Retreating ends the fight; the wave repeats**: between rounds the player
+  may withdraw from the fight. Attrition carries as-is (Health after the last
   resolved round), essence earned so far is kept (it is granted on kill
   anyway), the wave's reward choice is forfeit — reward offers are
-  victory-gated, so nothing changes there — the wave counter advances, and the
-  run continues to the next wave.
-- **Once per run**: the bound that keeps a wave-advancing retreat from farming
-  depth-based shards. A second attempt is refused.
+  victory-gated, so nothing changes there — the wave counter does not advance,
+  and the run re-fights the same encounter: generation is deterministic from
+  the index, so the repeat is the same fight, entered with the attrition it
+  carried out.
+- **Once per run** (Craig, 2026-12-09): a second attempt is refused. Repeat
+  semantics already close the depth farm — a retreated wave does not advance
+  depth — and the bound keeps the acknowledged scouting loop (enter, read the
+  opposition, retreat, re-equip, return) to a single use per run.
 - **A new battle ending**: `BattleResult::Retreated` — the run loop treats it
   as "continue without a reward", not as a run end. The core exposes a pure
   retreat seam; the stepper stops and no further rounds resolve.
@@ -48,3 +53,7 @@ decision real.
   agency in this layer; finer seams stay deferred.
 - **Auto-throwing offensive consumables** and **carried trigger items becoming
   actively usable** — still deferred in the same layer.
+- **Unbounded retreat / repeated scouting** — repeat semantics make retreat
+  usable as scouting (retreat, re-equip for the encounter, return); Craig
+  acknowledged this and chose to keep the once-per-run bound for now. Revisit
+  if unbounded retreat is ever considered.

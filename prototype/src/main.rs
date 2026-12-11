@@ -1,8 +1,9 @@
 //! The visual presentation layer for the game.
 //!
 //! A windowed port of the text POC (`crates/game/examples/gameplay.rs`): a run
-//! of generated waves, each battle resolved by the pure rules and replayed on
-//! screen with paced timing, and a 1-of-3 reward choice between waves.
+//! of generated waves, each battle stepped exchange by exchange on a paced
+//! clock with the scene reading the live battle directly (design decision 5,
+//! `incremental-battle-stepping`), and a 1-of-3 reward choice between waves.
 //! Stand-in visuals only — rectangles for combatants, bars for Health and
 //! shields, cards for the offer, text for the header, log, and epilogue.
 
@@ -48,7 +49,9 @@ fn main() {
             (
                 input::handle_input,
                 playback::advance_playback,
+                auto_play,
                 scene::sync_visuals,
+                scene::despawn_collected_foes,
                 scene::sync_offer_cards,
                 scene::sync_overlay,
                 scene::update_foes,
@@ -136,6 +139,23 @@ fn build_auto_schedule() -> Option<Vec<(f32, bool)>> {
         .map(|at| (at, false))
         .collect::<Vec<_>>();
     (!schedule.is_empty()).then_some(schedule)
+}
+
+/// Advances past the input-waiting phases when `PROTO_AUTOPLAY` is set: the
+/// reward phase picks the first offer, and the manage phase continues to the
+/// next wave. A capture run then reaches later waves without keyboard input —
+/// deterministic verification, same family as `PROTO_LOG` and `PROTO_SHOT`.
+/// Everything else runs as a player would leave it: battles, round pacing,
+/// and the between-rounds agency.
+fn auto_play(mut playback: ResMut<playback::Playback>) {
+    if std::env::var("PROTO_AUTOPLAY").is_err() {
+        return;
+    }
+    if playback.awaiting_reward() {
+        playback.pick_reward(0);
+    } else if playback.in_manage() {
+        playback.finish_manage();
+    }
 }
 
 /// Prints the playback phase once per second when `PROTO_LOG` is set, to

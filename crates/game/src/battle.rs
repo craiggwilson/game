@@ -462,6 +462,10 @@ pub struct Battle {
     pub queued_potion: Option<Potion>,
     /// Rounds resolved so far.
     pub round: u32,
+    /// The step machine's state for the round in progress, absent between
+    /// rounds and after [`Battle::new`]: the next [`Battle::step`] opens the
+    /// round (design decision 1, `incremental-battle-stepping`).
+    stepping: Option<Stepping>,
     /// One entry per resolved round, in order, for the simulation harness
     /// and a future presentation layer.
     pub trace: Vec<RoundLog>,
@@ -506,6 +510,7 @@ impl Battle {
             player,
             queued_potion: None,
             round: 0,
+            stepping: None,
             trace: Vec::new(),
         }
     }
@@ -603,6 +608,424 @@ impl Battle {
         }
         true
     }
+
+    /// Advances the battle by a single exchange — one poison tick, one
+    /// triggered item effect, the queued potion, one volley attack, the
+    /// auto-drink, or one enemy attack — applied to the live model in the
+    /// round's exact phase order (design decision 1,
+    /// `incremental-battle-stepping`).
+    ///
+    /// The round's phase script runs poison ticks, the equipped items'
+    /// triggered effects, the queued potion's turn-start application, the
+    /// player's volley, the autobattle's auto-drink (before the enemy phase,
+    /// when the formation still stands), a counterattack from every survivor,
+    /// and one energy and lifecycle tick — in that order. Each phase is a
+    /// small helper that records at most one exchange and writes the next
+    /// position; a position that records no exchange is advanced past within
+    /// the same call, so every `Exchange` is a real recorded exchange. When
+    /// the round closes the step returns `RoundComplete`, carrying the same
+    /// [`RoundOutcome`] the per-round resolution reports; the caller pauses
+    /// for between-round agency on `Ongoing` and stops on the terminal
+    /// outcomes.
+    ///
+    /// [`Battle::resolve_round`] drives these steps to the round close and
+    /// [`Battle::resolve`] the rounds to the battle's end, so stepping per
+    /// exchange, per round, and resolving whole all produce the same trace
+    /// and result.
+    pub fn step(&mut self) -> StepOutcome {
+        let mut stepping = self.stepping.take().unwrap_or_else(|| self.open_round());
+        loop {
+            // Take the position out so each phase helper can mutate the
+            // battle and the accumulating log while it computes the next
+            // position. The placeholder is never observed: every helper
+            // overwrites it before the loop turns or returns.
+            let position = std::mem::replace(&mut stepping.position, Position::Close);
+            let event = match position {
+                Position::Close => return self.close_round(stepping.log),
+                Position::Poison { idx } => self.advance_poison(idx, &mut stepping),
+                Position::Item { effects, next } => self.advance_item(effects, next, &mut stepping),
+                Position::QueuedPotion => self.advance_queued_potion(&mut stepping),
+                Position::Volley(plan) => self.advance_volley(plan, &mut stepping),
+                Position::AutoDrink => self.advance_auto_drink(&mut stepping),
+                Position::Enemy { foe, strike } => self.advance_enemy(foe, strike, &mut stepping),
+            };
+            if let Some(event) = event {
+                self.stepping = Some(stepping);
+                return StepOutcome::Exchange(event);
+            }
+        }
+    }
+
+    /// Closes the round: the energy and lifecycle tick — skipped for a dead
+    /// player — the round-level snapshot, and the log push, then the outcome
+    /// the round left the fight on. Consumes the round's accumulating log.
+    fn close_round(&mut self, mut log: RoundLog) -> StepOutcome {
+        let cleared = self.enemies.is_empty();
+        let fallen = self.player.combatant.health.current <= 0;
+        // A dead player does not get a state tick.
+        if !fallen {
+            tick_state(&mut self.player);
+        }
+        snapshot(self, &mut log);
+        self.trace.push(log);
+        let outcome = if cleared {
+            RoundOutcome::Victory
+        } else if fallen {
+            RoundOutcome::Defeat
+        } else if self.round >= balance::MAX_BATTLE_ROUNDS {
+            RoundOutcome::Stalemate
+        } else {
+            RoundOutcome::Ongoing
+        };
+        StepOutcome::RoundComplete(outcome)
+    }
+
+    /// Advances the poison phase: ticks the poison on the combatant at `idx`
+    /// — the player at `0`, an enemy at `1..=enemies.len()` — recording a
+    /// strike when it lands. Once every combatant is ticked, the phase drops
+    /// the fallen and hands off to the item phase. Writes the next position
+    /// to `stepping` and returns the recorded exchange, if any.
+    fn advance_poison(&mut self, idx: usize, stepping: &mut Stepping) -> Option<StepEvent> {
+        if idx > self.enemies.len() {
+            // The poison phase is spent: drop the fallen, then the item
+            // phase snapshots its firing list.
+            collect_the_fallen(self);
+            stepping.position = self.item_position();
+            return None;
+        }
+        stepping.position = Position::Poison { idx: idx + 1 };
+        self.step_poison(idx, &mut stepping.log)
+    }
+
+    /// Advances the item phase: fires the `next`-th triggered effect whose
+    /// condition holds, recording what it did. Once the list is spent, the
+    /// phase hands off to the queued potion. Writes the next position to
+    /// `stepping` and returns the recorded exchange, if any.
+    fn advance_item(
+        &mut self,
+        effects: Vec<ItemEffect>,
+        next: usize,
+        stepping: &mut Stepping,
+    ) -> Option<StepEvent> {
+        let Some(effect) = effects.get(next).copied() else {
+            // The item phase is spent.
+            stepping.position = Position::QueuedPotion;
+            return None;
+        };
+        stepping.position = Position::Item {
+            effects,
+            next: next + 1,
+        };
+        if let Some(trigger) = apply_triggered_effect(self, effect) {
+            stepping.log.item_triggers.push(trigger.clone());
+            return Some(StepEvent::ItemTrigger(trigger));
+        }
+        None
+    }
+
+    /// Advances the queued-potion phase: applies the queued potion at the
+    /// start of the character's turn, or hands off to the volley when the
+    /// slot is empty. The volley's position is computed after the application
+    /// so a readied potency buff colors that turn's volley. Writes the next
+    /// position to `stepping` and returns the recorded exchange, if any.
+    fn advance_queued_potion(&mut self, stepping: &mut Stepping) -> Option<StepEvent> {
+        let Some(potion) = self.queued_potion.take() else {
+            stepping.position = self.volley_position();
+            return None;
+        };
+        let drink = apply_potion(&mut self.player, potion);
+        stepping.log.queued_drinks.push(drink);
+        stepping.position = self.volley_position();
+        Some(StepEvent::QueuedDrink(drink))
+    }
+
+    /// Advances the volley: fires the plan's `next`-th attack at the
+    /// designated — else frontmost — enemy, recording the strike. When the
+    /// plan is spent or the formation is gone, the phase hands off to what
+    /// follows the volley. Writes the next position to `stepping` and returns
+    /// the recorded exchange, if any.
+    fn advance_volley(
+        &mut self,
+        mut plan: VolleyPlan,
+        stepping: &mut Stepping,
+    ) -> Option<StepEvent> {
+        let Some(attack) = plan.attacks.get(plan.next).copied() else {
+            // The volley is spent; the formation decides what follows.
+            stepping.position = self.after_volley();
+            return None;
+        };
+        let Some(target) = strike_target(self) else {
+            // The formation is gone; the rest of the volley ends.
+            stepping.position = self.after_volley();
+            return None;
+        };
+        let power = combat::effective_power_with_item_bonus(
+            attack.potency,
+            &plan.stats,
+            &plan.uniqueness,
+            plan.item_bonus,
+        );
+        let target_name;
+        let damage;
+        {
+            // Bound before the `let-else` so the foe borrow does not outlive
+            // the branch; `strike_target` indexes the live formation, so the
+            // lookup cannot miss, and the fallback keeps the volley
+            // resolvable regardless.
+            let foe = self.enemies.get_mut(target);
+            let Some(foe) = foe else {
+                stepping.position = self.after_volley();
+                return None;
+            };
+            target_name = foe.entry.name.to_owned();
+            damage = foe.combatant.apply_damage(attack.damage_type, power);
+        }
+        // The foe borrow ended; re-check the formation after every attack so
+        // a kill retargets the next one.
+        collect_the_fallen(self);
+        let strike = Strike {
+            damage,
+            damage_type: attack.damage_type,
+            source: PLAYER_NAME.to_owned(),
+            target: target_name,
+        };
+        stepping.log.strikes.push(strike.clone());
+        plan.next += 1;
+        stepping.position = if plan.next >= plan.attacks.len() {
+            self.after_volley()
+        } else {
+            Position::Volley(plan)
+        };
+        Some(StepEvent::Strike(strike))
+    }
+
+    /// Advances the auto-drink phase: the autobattler's defensive sip — a
+    /// near-death player carrying a healing potion drinks one — landing
+    /// before the enemy phase, when the formation still stands. Writes the
+    /// next position to `stepping` and returns the recorded exchange, if any.
+    fn advance_auto_drink(&mut self, stepping: &mut Stepping) -> Option<StepEvent> {
+        let mut drunk = None;
+        {
+            let player = &mut self.player;
+            if potions::should_auto_drink(
+                &player.combatant.health,
+                &player.potions,
+                player.autobattle,
+            ) {
+                // The policy already checked the belt carries a healing
+                // potion, so the lookup cannot miss; the fallback keeps the
+                // round resolvable regardless.
+                if let Some(index) = potions::find_healing(&player.potions) {
+                    let restored = potions::heal(
+                        &mut player.combatant.health,
+                        balance::HEALING_POTION_RESTORE,
+                    );
+                    potions::consume(&mut player.potions, index);
+                    drunk = Some(AutoDrink { restored });
+                }
+            }
+        }
+        stepping.position = Position::Enemy { foe: 0, strike: 0 };
+        if let Some(drink) = drunk {
+            stepping.log.auto_drinks.push(drink);
+            return Some(StepEvent::AutoDrink(drink));
+        }
+        None
+    }
+
+    /// Advances the enemy phase: foe `foe`'s `strike`-th attack counters the
+    /// player, recording the strike. A foe's innate poison lands with its
+    /// last strike — or, for a foe with no attacks, at its position — once
+    /// per foe however wide the loadout is. Writes the next position to
+    /// `stepping` and returns the recorded exchange, if any.
+    fn advance_enemy(
+        &mut self,
+        foe: usize,
+        strike: usize,
+        stepping: &mut Stepping,
+    ) -> Option<StepEvent> {
+        let Some(enemy) = self.enemies.get(foe) else {
+            // The formation is stable through the enemy phase, so the foe
+            // index cannot miss; the fallback simply ends the phase.
+            stepping.position = self.next_foe(foe);
+            return None;
+        };
+        let attack_count = enemy.combatant.attacks.len();
+        if let Some(attack) = enemy.combatant.attacks.get(strike).copied() {
+            let damage = self
+                .player
+                .combatant
+                .apply_damage(attack.damage_type, attack.potency);
+            let landed = Strike {
+                damage,
+                damage_type: attack.damage_type,
+                source: enemy.entry.name.to_owned(),
+                target: PLAYER_NAME.to_owned(),
+            };
+            stepping.log.strikes.push(landed.clone());
+            if strike + 1 == attack_count {
+                // An innate poison ability lands with the foe's last
+                // strike, once per foe however wide the loadout is.
+                if let Some(poison) = enemy.entry.innate_poison {
+                    self.player.combatant.apply_poison(poison);
+                }
+                stepping.position = self.next_foe(foe);
+            } else {
+                stepping.position = Position::Enemy {
+                    foe,
+                    strike: strike + 1,
+                };
+            }
+            return Some(StepEvent::Strike(landed));
+        }
+        // A foe with no attacks left still applies its innate poison at its
+        // position.
+        if let Some(poison) = enemy.entry.innate_poison {
+            self.player.combatant.apply_poison(poison);
+        }
+        stepping.position = self.next_foe(foe);
+        None
+    }
+
+    /// Resolves a single round of battle and reports how it left the fight
+    /// (design decision 1, `combat-agency`).
+    ///
+    /// One round runs poison ticks, the equipped items' triggered effects,
+    /// the queued potion's turn-start application, the player's strike, the
+    /// autobattle's auto-drink (before the enemy phase, when the formation
+    /// still stands), a counterattack from every survivor, and one energy and
+    /// lifecycle tick — in that order — landing the progression on
+    /// [`Battle::trace`]. It drives [`Battle::step`] to the round close, so
+    /// resolving a round whole produces the same exchanges as stepping it one
+    /// at a time.
+    pub fn resolve_round(&mut self) -> RoundOutcome {
+        loop {
+            match self.step() {
+                StepOutcome::Exchange(_) => {}
+                StepOutcome::RoundComplete(outcome) => return outcome,
+            }
+        }
+    }
+
+    /// Resolves a battle to its end: rounds until the formation is cleared or
+    /// the player falls.
+    ///
+    /// A loop wrapper over [`Battle::resolve_round`], capped by
+    /// [`balance::MAX_BATTLE_ROUNDS`] exactly as the inline round loop it
+    /// replaces: each round runs poison ticks, the equipped items' triggered
+    /// effects, the player's strike at the frontmost surviving enemy (or the
+    /// designated one), the autobattle's auto-drink (before the enemy phase,
+    /// when the formation still stands), a counterattack from every survivor,
+    /// and one energy and lifecycle tick — in that order. The whole
+    /// progression lands on [`Battle::trace`].
+    pub fn resolve(&mut self) -> BattleResult {
+        let mut outcome = RoundOutcome::Stalemate;
+        while self.round < balance::MAX_BATTLE_ROUNDS {
+            outcome = self.resolve_round();
+            if outcome != RoundOutcome::Ongoing {
+                break;
+            }
+        }
+        outcome.into()
+    }
+
+    /// The position after foe `foe` strikes: the next foe, or round close
+    /// when the last foe has struck.
+    const fn next_foe(&self, foe: usize) -> Position {
+        if foe + 1 < self.enemies.len() {
+            Position::Enemy {
+                foe: foe + 1,
+                strike: 0,
+            }
+        } else {
+            Position::Close
+        }
+    }
+
+    /// Opens the next round: bumps the round counter and starts the log from
+    /// the round-start snapshot, with the machine at the poison phase.
+    fn open_round(&mut self) -> Stepping {
+        self.round += 1;
+        Stepping {
+            log: round_log(self),
+            position: Position::Poison { idx: 0 },
+        }
+    }
+
+    /// The item phase's entry position: the phase-entry snapshot of the
+    /// equipped items' triggered effects whose conditions hold.
+    fn item_position(&self) -> Position {
+        let combatant = &self.player.combatant;
+        let effects: Vec<ItemEffect> = self
+            .player
+            .items
+            .iter()
+            .flat_map(|item| &item.effects)
+            .copied()
+            .filter(|effect| effect.kind.is_triggered() && effect.fires(combatant))
+            .collect();
+        Position::Item { effects, next: 0 }
+    }
+
+    /// Ticks the poison on the combatant at `idx` — the player at `0`, an
+    /// enemy at `1..=enemies.len()` — recording a strike when it lands.
+    fn step_poison(&mut self, idx: usize, log: &mut RoundLog) -> Option<StepEvent> {
+        if idx == 0 {
+            let report = self.player.combatant.tick_poison()?;
+            let strike = Strike {
+                damage: report,
+                damage_type: DamageType::Poison,
+                source: PLAYER_NAME.to_owned(),
+                target: PLAYER_NAME.to_owned(),
+            };
+            log.strikes.push(strike.clone());
+            return Some(StepEvent::Strike(strike));
+        }
+        // `advance_poison` only calls this while `idx - 1` is a live foe, so
+        // the lookup cannot miss; the `?` keeps it total regardless.
+        let foe = self.enemies.get_mut(idx - 1)?;
+        let name = foe.entry.name.to_owned();
+        let report = foe.combatant.tick_poison()?;
+        let strike = Strike {
+            damage: report,
+            damage_type: DamageType::Poison,
+            source: name.clone(),
+            target: name,
+        };
+        log.strikes.push(strike.clone());
+        Some(StepEvent::Strike(strike))
+    }
+
+    /// The position after the volley: round close when the formation is
+    /// cleared, else the auto-drink.
+    const fn after_volley(&self) -> Position {
+        if self.enemies.is_empty() {
+            Position::Close
+        } else {
+            Position::AutoDrink
+        }
+    }
+
+    /// The volley's entry position: the phase-entry snapshot of the effective
+    /// loadout and the potency modifiers the volley reads.
+    fn volley_position(&self) -> Position {
+        let attacks = effective_loadout(self);
+        let stats = self.player.stats;
+        let uniqueness = self.player.state.clone();
+        let item_bonus = items::potency_bonus(self.player.items.iter().chain(&self.player.pack))
+            + reward::innate_potency(&self.player.innates)
+            + itemization::affinity_bonus(&self.player.items)
+                .map_or(0, |bonus| bonus.potency_permilles)
+            + catalog::set_potency_bonus(&self.player.items)
+            + self.player.potency_buff;
+        Position::Volley(VolleyPlan {
+            attacks,
+            item_bonus,
+            next: 0,
+            stats,
+            uniqueness,
+        })
+    }
 }
 
 /// How a round-based battle ended.
@@ -626,18 +1049,23 @@ pub enum BattleResult {
 /// One attack or poison tick inside a round.
 ///
 /// A combatant with a multi-attack loadout produces one of these per attack,
-/// in loadout order, so a renderer can replay a round strike by strike.
+/// in loadout order, so a renderer can replay a round strike by strike. The
+/// target is recorded beside the source, so the trace is self-contained: a
+/// consumer reconstructs the fight from the log alone, without re-deriving
+/// which combatant each strike landed on (design decision 3,
+/// `incremental-battle-stepping`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Strike {
     /// What the strike did.
     pub damage: DamageReport,
     /// Damage type the strike carried.
     pub damage_type: DamageType,
-    /// Who struck, or — for a poison tick — who is poisoned. Every attack in
-    /// a loadout shares one source, so a renderer tracking the formation
-    /// resolves the target itself: each attack lands on the frontmost enemy
-    /// still standing when it fires.
+    /// Who struck, or — for a poison tick — who is poisoned.
     pub source: String,
+    /// Who the strike landed on: the enemy the volley hit, the player an
+    /// enemy counterattack struck, or — for a poison tick — the poisoned
+    /// combatant. A strike on the player is named `"player"`.
+    pub target: String,
 }
 
 /// One triggered item effect that fired in a round.
@@ -838,90 +1266,6 @@ fn strike_target(battle: &Battle) -> Option<usize> {
         .or_else(|| (!battle.enemies.is_empty()).then_some(0))
 }
 
-/// Fires the player's whole loadout at the formation.
-///
-/// Every attack lands in loadout order on the designated enemy while it
-/// stands, or on whatever is frontmost *at that moment* when no designation
-/// holds, so a kill carries the rest of the volley onto the next survivor
-/// instead of fizzling. The energy factor depends only on the player's stats
-/// and lifecycle state, so it is the same modifier for every attack — applied
-/// to that attack's own raw potency, with any item potency bonus stacked on
-/// top of it.
-fn player_strikes(battle: &mut Battle, log: &mut RoundLog) {
-    // Copied out so the loadout can be iterated while the formation is
-    // mutated underneath it.
-    let attacks = effective_loadout(battle);
-    let stats = battle.player.stats;
-    let uniqueness = battle.player.state.clone();
-    // The affinity's, the completed sets', and any innate grants' potency
-    // ride the same per-mille path as item effects, added on top of the
-    // (capped) item potency so a set bonus or an awakened power is never
-    // swallowed by the effect cap. The affinity and the set bonuses read the
-    // equipped loadout only: carried items grant no loadout identity (design
-    // decision 3, `backpack`). The readied potency buff joins the same
-    // additive path (design decision 3, `active-potion-use`).
-    let item_bonus = items::potency_bonus(battle.player.items.iter().chain(&battle.player.pack))
-        + reward::innate_potency(&battle.player.innates)
-        + itemization::affinity_bonus(&battle.player.items)
-            .map_or(0, |bonus| bonus.potency_permilles)
-        + catalog::set_potency_bonus(&battle.player.items)
-        + battle.player.potency_buff;
-    for attack in attacks {
-        // The index comes from the same formation the borrow reads, so the
-        // lookup cannot miss; a `None` means the formation is gone.
-        let Some(target) = strike_target(battle).and_then(|index| battle.enemies.get_mut(index))
-        else {
-            // The formation is gone; the rest of the volley has nothing to
-            // hit and simply ends.
-            break;
-        };
-        let power = combat::effective_power_with_item_bonus(
-            attack.potency,
-            &stats,
-            &uniqueness,
-            item_bonus,
-        );
-        let damage = target.combatant.apply_damage(attack.damage_type, power);
-        log.strikes.push(Strike {
-            damage,
-            damage_type: attack.damage_type,
-            source: PLAYER_NAME.to_owned(),
-        });
-        // Re-check the formation after every attack so a kill retargets the
-        // next one — and a kill of the designated enemy clears the
-        // designation, carrying the volley onto the frontmost survivor.
-        collect_the_fallen(battle);
-    }
-}
-
-/// Fires the equipped items' triggered effects whose conditions hold.
-///
-/// Runs after poison ticks and before the player's strike, so a shield put
-/// back this round is standing when the volley lands, and a poison applied
-/// this round starts ticking next round. Passive effects need no phase: they
-/// are folded into the loadout, the potency modifier, and the resistance
-/// profile where those are read. Triggered effects are equipped-only: a
-/// carried item's aura is its passive effects, and triggering from the pack
-/// joins the active-use inventory pass.
-fn item_effects(battle: &mut Battle, log: &mut RoundLog) {
-    let combatant = &battle.player.combatant;
-    // Copied out so the effects can be iterated while the player and the
-    // formation are mutated underneath them.
-    let firing: Vec<ItemEffect> = battle
-        .player
-        .items
-        .iter()
-        .flat_map(|item| &item.effects)
-        .copied()
-        .filter(|effect| effect.kind.is_triggered() && effect.fires(combatant))
-        .collect();
-    for effect in firing {
-        if let Some(trigger) = apply_triggered_effect(battle, effect) {
-            log.item_triggers.push(trigger);
-        }
-    }
-}
-
 /// Applies ONE triggered item effect to the battle state: a shield rebuild
 /// restores the player's targeted shield toward its maximum, and a poison
 /// application poisons the frontmost surviving enemy — a cleared formation
@@ -970,98 +1314,7 @@ fn apply_triggered_effect(battle: &mut Battle, effect: ItemEffect) -> Option<Ite
     }
 }
 
-/// Has every surviving enemy fire its whole loadout at the player.
-fn enemies_strike(battle: &mut Battle, log: &mut RoundLog) {
-    for enemy in &battle.enemies {
-        let source = enemy.entry.name.to_owned();
-        // Copied out so the player can be mutated while the loadout is
-        // iterated. Enemies use raw potency: the energy factor is the
-        // player's, not theirs.
-        let attacks = enemy.combatant.attacks.clone();
-        for attack in attacks {
-            let damage = battle
-                .player
-                .combatant
-                .apply_damage(attack.damage_type, attack.potency);
-            log.strikes.push(Strike {
-                damage,
-                damage_type: attack.damage_type,
-                source: source.clone(),
-            });
-        }
-        // An innate poison ability lands with the strike, so the player can
-        // be poisoned without carrying any poison item. It is an ability,
-        // not an attack, so it lands once per enemy however wide the
-        // loadout is.
-        if let Some(poison) = enemy.entry.innate_poison {
-            battle.player.combatant.apply_poison(poison);
-        }
-    }
-}
-
-/// Ticks poison on everyone still standing, and drops those it kills.
-fn poison_ticks(battle: &mut Battle, log: &mut RoundLog) {
-    if let Some(report) = battle.player.combatant.tick_poison() {
-        log.strikes.push(Strike {
-            damage: report,
-            damage_type: DamageType::Poison,
-            source: PLAYER_NAME.to_owned(),
-        });
-    }
-    // Disjoint field borrows: the name is read for the log while only the
-    // combatant is mutated.
-    for enemy in &mut battle.enemies {
-        let source = enemy.entry.name.to_owned();
-        let Some(report) = enemy.combatant.tick_poison() else {
-            continue;
-        };
-        log.strikes.push(Strike {
-            damage: report,
-            damage_type: DamageType::Poison,
-            source,
-        });
-    }
-    collect_the_fallen(battle);
-}
-
-/// The autobattler's defensive sip: before the enemy phase, a near-death
-/// player carrying a healing potion drinks one and restores Health (design
-/// decision 5, `active-potion-use`). A pure function of the battle state and
-/// the belt — the policy check ([`potions::should_auto_drink`]) and the
-/// effect rules ([`potions::heal`], [`potions::consume`]) — so the core stays
-/// deterministic.
-fn auto_drink(battle: &mut Battle, log: &mut RoundLog) {
-    let player = &mut battle.player;
-    if !potions::should_auto_drink(&player.combatant.health, &player.potions, player.autobattle) {
-        return;
-    }
-    // The policy already checked the belt carries a healing potion, so the
-    // lookup cannot miss; the fallback keeps the round resolvable regardless.
-    let Some(index) = potions::find_healing(&player.potions) else {
-        return;
-    };
-    let restored = potions::heal(
-        &mut player.combatant.health,
-        balance::HEALING_POTION_RESTORE,
-    );
-    potions::consume(&mut player.potions, index);
-    log.auto_drinks.push(AutoDrink { restored });
-}
-
-/// Applies the queued potion at the start of the character's turn (design
-/// decision 4a, `combat-agency`): the slot is consumed and the potion's
-/// effect resolves just before the strike phase, so a ready potency buff
-/// colors that turn's volley, a heal lands before the attack, and a
-/// purification cleanses before the round's state tick.
-fn apply_queued_potion(battle: &mut Battle, log: &mut RoundLog) {
-    let Some(potion) = battle.queued_potion.take() else {
-        return;
-    };
-    let drink = apply_potion(&mut battle.player, potion);
-    log.queued_drinks.push(drink);
-}
-
-/// How a single [`resolve_round`] left the battle.
+/// How a single [`Battle::resolve_round`] left the battle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RoundOutcome {
     /// The player's Health reached zero.
@@ -1087,73 +1340,98 @@ impl From<RoundOutcome> for BattleResult {
     }
 }
 
-/// Resolves a single round of battle and reports how it left the fight
-/// (design decision 1, `combat-agency`).
+/// The single exchange a [`Battle::step`] call recorded this round.
 ///
-/// One round runs poison ticks, the equipped items' triggered effects, the
-/// queued potion's turn-start application, the player's strike, the
-/// autobattle's auto-drink (before the enemy phase, when the formation still
-/// stands), a counterattack from every survivor, and one energy and
-/// lifecycle tick — in that order — landing the progression on
-/// [`Battle::trace`]. [`resolve_battle`] is a loop wrapper over this, so
-/// stepping a battle round by round produces the same trace as resolving it
-/// whole.
-pub fn resolve_round(battle: &mut Battle) -> RoundOutcome {
-    battle.round += 1;
-    let mut log = round_log(battle);
-
-    poison_ticks(battle, &mut log);
-    item_effects(battle, &mut log);
-    apply_queued_potion(battle, &mut log);
-    player_strikes(battle, &mut log);
-    // A cleared formation has nobody left to strike back.
-    let cleared = battle.enemies.is_empty();
-    if !cleared {
-        // The drink lands before the enemy phase: a sip that arrives
-        // after the killing blow is no save at all.
-        auto_drink(battle, &mut log);
-        enemies_strike(battle, &mut log);
-    }
-    let fallen = battle.player.combatant.health.current <= 0;
-
-    // A dead player does not get a state tick.
-    if !fallen {
-        tick_state(&mut battle.player);
-    }
-    snapshot(battle, &mut log);
-    battle.trace.push(log);
-
-    if cleared {
-        RoundOutcome::Victory
-    } else if fallen {
-        RoundOutcome::Defeat
-    } else if battle.round >= balance::MAX_BATTLE_ROUNDS {
-        RoundOutcome::Stalemate
-    } else {
-        RoundOutcome::Ongoing
-    }
+/// A thin mirror of [`RoundLog`]'s event fields, so a per-exchange driver —
+/// the prototype's strike phase — gets the same per-hit identity (who struck,
+/// whom it acted on) that the round's log records, without a parallel event
+/// schema (design decision 3, `incremental-battle-stepping`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepEvent {
+    /// The autobattler's defensive sip landed before the enemy phase.
+    AutoDrink(AutoDrink),
+    /// A triggered item effect fired.
+    ItemTrigger(ItemTrigger),
+    /// The queued potion was applied at the start of the character's turn.
+    QueuedDrink(QueuedDrink),
+    /// A strike landed: a volley attack, an enemy counterattack, or a poison
+    /// tick.
+    Strike(Strike),
 }
 
-/// Resolves a battle to its end: rounds until the formation is cleared or
-/// the player falls.
+/// What a single [`Battle::step`] call did.
 ///
-/// A loop wrapper over [`resolve_round`], capped by
-/// [`balance::MAX_BATTLE_ROUNDS`] exactly as the inline round loop it
-/// replaces: each round runs poison ticks, the equipped items' triggered
-/// effects, the player's strike at the frontmost surviving enemy (or the
-/// designated one), the autobattle's auto-drink (before the enemy phase,
-/// when the formation still stands), a counterattack from every survivor,
-/// and one energy and lifecycle tick — in that order. The whole progression
-/// lands on [`Battle::trace`].
-pub fn resolve_battle(battle: &mut Battle) -> BattleResult {
-    let mut outcome = RoundOutcome::Stalemate;
-    while battle.round < balance::MAX_BATTLE_ROUNDS {
-        outcome = resolve_round(battle);
-        if outcome != RoundOutcome::Ongoing {
-            break;
-        }
-    }
-    outcome.into()
+/// `Exchange` carries the one exchange the step recorded; `RoundComplete`
+/// carries the [`RoundOutcome`] of the round the step closed. The caller
+/// pauses for between-round agency on `Ongoing` and stops on the terminal
+/// outcomes (design decision 2, `incremental-battle-stepping`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StepOutcome {
+    /// One exchange resolved; the round is still in progress.
+    Exchange(StepEvent),
+    /// The round closed; carries how it left the fight.
+    RoundComplete(RoundOutcome),
+}
+
+/// The step machine's state for the round in progress: the log as it
+/// accumulates, and the machine's position through the round's phase script.
+///
+/// Private machinery behind [`Battle::step`]; absent from [`Battle`] between
+/// rounds.
+#[derive(Debug, Clone)]
+struct Stepping {
+    /// The round's log as it accumulates, refreshed by the round-level
+    /// snapshot at round close.
+    log: RoundLog,
+    /// The machine's position through the round's phase script.
+    position: Position,
+}
+
+/// One position in the round's phase script.
+///
+/// The step machine walks these in the round's exact phase order — poison
+/// ticks, item effects, the queued potion, the volley, the auto-drink, the
+/// enemy counterattacks, then the round-level close. A position that records
+/// no exchange (a combatant without poison, an item effect that does not
+/// fire, the absent queued potion) is advanced past within the same
+/// [`Battle::step`] call, so every `Exchange` is a real recorded exchange.
+#[derive(Debug, Clone)]
+enum Position {
+    /// The auto-drink's single exchange, or its absence. Reached only when
+    /// the formation still stands.
+    AutoDrink,
+    /// Round close: the state tick, the snapshot, and the log push.
+    Close,
+    /// The enemy phase, at foe `foe` and that foe's `strike`-th attack.
+    Enemy { foe: usize, strike: usize },
+    /// The item phase, firing the `next`-th of `effects` — the phase-entry
+    /// snapshot of triggered effects whose conditions hold.
+    Item {
+        effects: Vec<ItemEffect>,
+        next: usize,
+    },
+    /// The poison phase, walking the player (`idx` 0) and then each enemy
+    /// (`idx` `1..=enemies.len()`) in formation order.
+    Poison { idx: usize },
+    /// The queued potion's single exchange, or its absence.
+    QueuedPotion,
+    /// The volley, firing the `next`-th attack of its frozen working set.
+    Volley(VolleyPlan),
+}
+
+/// The volley's phase-entry snapshot: the effective loadout and the potency
+/// modifiers it reads, frozen when the volley opens. A kill mid-volley grants
+/// essence that moves the player's signature, and the volley must not feel
+/// it — every attack reads the loadout and modifiers as they stood at entry
+/// (design decision 3, `incremental-battle-stepping`). `next` is the cursor
+/// through `attacks`.
+#[derive(Debug, Clone)]
+struct VolleyPlan {
+    attacks: Vec<Attack>,
+    item_bonus: i32,
+    next: usize,
+    stats: CharacterStats,
+    uniqueness: UniquenessState,
 }
 
 /// The end-of-round snapshot a [`RoundLog`] starts from.
@@ -1502,7 +1780,7 @@ mod tests {
             player(100, 0, 0, 80),
             vec![EnemyEntry::new("Rat", 4, 1), EnemyEntry::new("Bat", 4, 1)],
         );
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Victory);
+        assert_eq!(battle.resolve(), BattleResult::Victory);
         // One round per enemy: the player one-shots each before it strikes.
         assert_eq!(battle.round, 2);
         assert_eq!(battle.enemies.len(), 0);
@@ -1526,7 +1804,7 @@ mod tests {
         // to survive its counterattacks.
         let mut battle = Battle::new(player(6, 0, 0, 80), vec![EnemyEntry::new("Brute", 40, 9)]);
         battle.player.combatant.attacks = vec![attack(DamageType::Physical, 1)];
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Defeat);
+        assert_eq!(battle.resolve(), BattleResult::Defeat);
         assert_eq!(battle.player.combatant.health.current, 0);
         // The brute survived, so it dropped nothing.
         assert_eq!(battle.player.stats.signature(), 0);
@@ -1544,7 +1822,7 @@ mod tests {
                 EnemyEntry::new("Ooze", 800, 1),
             ],
         );
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
         let first = battle.trace.first().expect("one round logged");
         assert_eq!(first.round, 1);
         // One player strike plus a counterattack from all three survivors.
@@ -1563,13 +1841,111 @@ mod tests {
             player(500, 0, 0, 80),
             vec![EnemyEntry::new("Rat", 4, 1), EnemyEntry::new("Bat", 800, 1)],
         );
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
         // Round one killed the frontmost rat, so the bat is what is left.
         assert_eq!(battle.enemies.len(), 1);
         assert_eq!(
             battle.enemies.first().map(|enemy| enemy.entry.name),
             Some("Bat")
         );
+    }
+
+    #[test]
+    fn every_recorded_strike_names_its_target() {
+        // A poison-breather: its innate poison lands with the first
+        // counterattack, so the resolved trace carries all three recorded
+        // strike kinds — volley, counterattack, and poison tick.
+        let mut viper = EnemyEntry::new("Viper", 800, 1);
+        viper.innate_poison = Some(poison());
+        let mut battle = Battle::new(player(500, 0, 0, 80), vec![viper]);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
+
+        // Every strike names both parties, and both are attributable from
+        // the log alone: the player or the named foe — no formation
+        // re-derivation needed.
+        let known = [PLAYER_NAME, "Viper"];
+        let mut poison_ticks = 0;
+        for round in &battle.trace {
+            for strike in &round.strikes {
+                assert!(
+                    known.contains(&strike.source.as_str())
+                        && known.contains(&strike.target.as_str()),
+                    "strike {strike:?} names an unknown combatant"
+                );
+                if strike.damage_type == DamageType::Poison {
+                    // A poison tick acts on whoever carries the poison.
+                    assert_eq!(strike.source, strike.target);
+                    poison_ticks += 1;
+                }
+            }
+        }
+        assert!(poison_ticks > 0, "the trace should carry poison ticks");
+
+        // Round one is the cleanest check: the volley names the foe it hit
+        // and the counterattack names the player, without re-deriving
+        // either.
+        let first = battle.trace.first().expect("the battle recorded a round");
+        let pairs: Vec<(&str, &str)> = first
+            .strikes
+            .iter()
+            .map(|strike| (strike.source.as_str(), strike.target.as_str()))
+            .collect();
+        assert_eq!(pairs, [("player", "Viper"), ("Viper", "player")]);
+    }
+
+    #[test]
+    fn stepping_a_round_yields_the_same_exchanges_as_the_round_log() {
+        // Tanky enough that the round ends on neither side falling, and a
+        // multi-attack loadout so the volley itself is several exchanges.
+        let make = || {
+            let mut battle = Battle::new(
+                player(500, 0, 0, 80),
+                vec![
+                    EnemyEntry::new("Rat", 800, 1),
+                    EnemyEntry::new("Bat", 800, 1),
+                    EnemyEntry::new("Ooze", 800, 1),
+                ],
+            );
+            battle.player.combatant.attacks = vec![
+                attack(DamageType::Physical, 1),
+                attack(DamageType::Physical, 1),
+            ];
+            battle
+        };
+
+        // Drive the round exchange by exchange.
+        let mut stepped = make();
+        let mut events = Vec::new();
+        loop {
+            match stepped.step() {
+                StepOutcome::Exchange(event) => events.push(event),
+                StepOutcome::RoundComplete(outcome) => {
+                    assert_eq!(outcome, RoundOutcome::Ongoing);
+                    break;
+                }
+            }
+        }
+
+        // Resolve the same round whole.
+        let mut resolved = make();
+        assert_eq!(resolved.resolve_round(), RoundOutcome::Ongoing);
+
+        // Every step was a strike, in the same order as the round log.
+        let expected: Vec<&Strike> = resolved
+            .trace
+            .first()
+            .expect("the round recorded a log")
+            .strikes
+            .iter()
+            .collect();
+        assert!(!events.is_empty(), "the round should record exchanges");
+        assert_eq!(events.len(), expected.len());
+        for (event, strike) in events.iter().zip(expected) {
+            match event {
+                StepEvent::Strike(landed) => assert_eq!(landed, strike),
+                other => panic!("expected a strike, got {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1593,7 +1969,7 @@ mod tests {
                 EnemyEntry::new("Ooze", 4, 1),
             ],
         );
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Victory);
+        assert_eq!(battle.resolve(), BattleResult::Victory);
         assert_eq!(battle.player.stats.signature(), 73);
         assert_eq!(battle.player.state, UniquenessState::Corrupted);
         let states: Vec<&UniquenessState> = battle.trace.iter().map(|round| &round.state).collect();
@@ -1611,7 +1987,7 @@ mod tests {
             player(100, 40, 21, 40),
             vec![EnemyEntry::new("Brute", 400, 1)],
         );
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
         assert_eq!(
             battle.trace.first().map(|round| &round.state),
             Some(&UniquenessState::Corrupted)
@@ -1629,7 +2005,7 @@ mod tests {
         carrier.state = UniquenessState::Corrupted;
         carrier.items = vec![item_with(EffectKind::Purify)];
         let mut battle = Battle::new(carrier, vec![dummy()]);
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         let first = battle.trace.first().expect("one round logged");
         assert!(matches!(first.state, UniquenessState::Unique { .. }));
@@ -1652,7 +2028,7 @@ mod tests {
         let mut carrier = player(100, 100, 0, 60);
         carrier.state = UniquenessState::Corrupted;
         let mut battle = Battle::new(carrier, vec![dummy()]);
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         assert!(
             battle
@@ -1667,7 +2043,7 @@ mod tests {
         let mut entry = EnemyEntry::new("Snake", 800, 1);
         entry.innate_poison = Some(poison());
         let mut battle = Battle::new(player(500, 0, 0, 80), vec![entry]);
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
         // The player carries no poison item, yet it is poisoned and bleeding
         // Health past its shield.
         assert!(battle.player.combatant.poison.is_some());
@@ -1687,7 +2063,7 @@ mod tests {
             damage_per_tick: balance::POISON_DAMAGE_PER_TICK,
             rounds: balance::POISON_ROUNDS,
         });
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Victory);
+        assert_eq!(battle.resolve(), BattleResult::Victory);
         assert_eq!(
             battle.player.stats.signature(),
             balance::DEFAULT_ENEMY_ESSENCE.solar + balance::DEFAULT_ENEMY_ESSENCE.lunar
@@ -1706,7 +2082,7 @@ mod tests {
         battle.player.combatant.resistances.physical = DamageResponse::Immune;
         let wraith = battle.enemies.first_mut().expect("one enemy");
         wraith.combatant.resistances.solar = DamageResponse::Immune;
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
         assert_eq!(battle.round, balance::MAX_BATTLE_ROUNDS);
         assert_eq!(battle.trace.len(), balance::MAX_BATTLE_ROUNDS as usize);
     }
@@ -1735,7 +2111,7 @@ mod tests {
             attack(DamageType::Physical, 10),
             attack(DamageType::Solar, 10),
         ];
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         let fired = player_strikes_of(battle.trace.first().expect("one round logged"));
         assert_eq!(fired.len(), 2);
@@ -1785,7 +2161,7 @@ mod tests {
             attack(DamageType::Physical, 10),
             attack(DamageType::Physical, 10),
         ];
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         let first = battle.trace.first().expect("one round logged");
         let fired = player_strikes_of(first);
@@ -1820,7 +2196,7 @@ mod tests {
             attack(DamageType::Physical, 10),
             attack(DamageType::Solar, 10),
         ];
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         let fired = player_strikes_of(battle.trace.first().expect("one round logged"));
         // Physical is untouched by the resistance: 13 power, 8 absorbed by
@@ -1855,7 +2231,7 @@ mod tests {
             attack(DamageType::Poison, 3),
         ];
         let mut battle = Battle::new(player(500, 0, 0, 80), vec![viper]);
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         let first = battle.trace.first().expect("one round logged");
         let viper: Vec<&Strike> = first
@@ -1981,7 +2357,7 @@ mod tests {
             }))]),
             vec![golem],
         );
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         let fired = player_strikes_of(battle.trace.first().expect("one round logged"));
         assert_eq!(fired.len(), 2);
@@ -2004,7 +2380,7 @@ mod tests {
         // Stability 80 against an empty signature caps the energy factor at
         // +250 per-mille, so a 10-potency strike lands as 13.
         let mut bare = Battle::new(carrying(Vec::new()), vec![dummy()]);
-        assert_eq!(resolve_battle(&mut bare), BattleResult::Stalemate);
+        assert_eq!(bare.resolve(), BattleResult::Stalemate);
         assert_eq!(
             player_strikes_of(bare.trace.first().expect("one round logged"))
                 .first()
@@ -2022,7 +2398,7 @@ mod tests {
             carrying(vec![item_with(EffectKind::Potency(250))]),
             vec![dummy()],
         );
-        assert_eq!(resolve_battle(&mut empowered), BattleResult::Stalemate);
+        assert_eq!(empowered.resolve(), BattleResult::Stalemate);
         assert_eq!(
             player_strikes_of(empowered.trace.first().expect("one round logged"))
                 .first()
@@ -2052,7 +2428,7 @@ mod tests {
             ..player(500, 0, 0, 80)
         };
         let mut battle = Battle::new(awakened, vec![dummy()]);
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
         assert_eq!(
             player_strikes_of(battle.trace.first().expect("one round logged"))
                 .first()
@@ -2061,7 +2437,7 @@ mod tests {
         );
         // The bare player from the same stats lands one point lower.
         let mut bare = Battle::new(carrying(Vec::new()), vec![dummy()]);
-        assert_eq!(resolve_battle(&mut bare), BattleResult::Stalemate);
+        assert_eq!(bare.resolve(), BattleResult::Stalemate);
         assert_eq!(
             player_strikes_of(bare.trace.first().expect("one round logged"))
                 .first()
@@ -2081,7 +2457,7 @@ mod tests {
             ]),
             vec![dummy()],
         );
-        assert_eq!(resolve_battle(&mut capped), BattleResult::Stalemate);
+        assert_eq!(capped.resolve(), BattleResult::Stalemate);
         // +250 energy factor plus the capped +500 from items: 18.
         assert_eq!(
             player_strikes_of(capped.trace.first().expect("one round logged"))
@@ -2114,7 +2490,7 @@ mod tests {
             ]),
             vec![dummy()],
         );
-        assert_eq!(resolve_battle(&mut matched), BattleResult::Stalemate);
+        assert_eq!(matched.resolve(), BattleResult::Stalemate);
         assert_eq!(
             player_strikes_of(matched.trace.first().expect("one round logged"))
                 .first()
@@ -2141,7 +2517,7 @@ mod tests {
             ]),
             vec![dummy()],
         );
-        assert_eq!(resolve_battle(&mut unmatched), BattleResult::Stalemate);
+        assert_eq!(unmatched.resolve(), BattleResult::Stalemate);
         assert_eq!(
             player_strikes_of(unmatched.trace.first().expect("one round logged"))
                 .first()
@@ -2163,7 +2539,7 @@ mod tests {
             ..carrying(Vec::new())
         };
         let mut battle = Battle::new(carried, vec![dummy()]);
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
         assert_eq!(
             player_strikes_of(battle.trace.first().expect("one round logged"))
                 .first()
@@ -2185,7 +2561,7 @@ mod tests {
             ..carrying(Vec::new())
         };
         let mut battle = Battle::new(packed, vec![dummy()]);
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
         assert_eq!(
             player_strikes_of(battle.trace.first().expect("one round logged"))
                 .first()
@@ -2202,7 +2578,7 @@ mod tests {
         // lift is the set's: the focused 10-potency strike lands at 15, where
         // the same pair from no set lands at 13.
         let mut rift = Battle::new(carrying(vec![rift_member(), rift_member()]), vec![dummy()]);
-        assert_eq!(resolve_battle(&mut rift), BattleResult::Stalemate);
+        assert_eq!(rift.resolve(), BattleResult::Stalemate);
         assert_eq!(
             player_strikes_of(rift.trace.first().expect("one round logged"))
                 .first()
@@ -2248,7 +2624,7 @@ mod tests {
             carrying(Vec::new()),
             vec![EnemyEntry::new("Brute", 900, 10)],
         );
-        assert_eq!(resolve_battle(&mut bare), BattleResult::Stalemate);
+        assert_eq!(bare.resolve(), BattleResult::Stalemate);
         assert_eq!(
             bare.trace.first().expect("one round logged").player_health,
             498
@@ -2263,7 +2639,7 @@ mod tests {
             })]),
             vec![EnemyEntry::new("Brute", 900, 10)],
         );
-        assert_eq!(resolve_battle(&mut guarded), BattleResult::Stalemate);
+        assert_eq!(guarded.resolve(), BattleResult::Stalemate);
         assert_eq!(
             guarded
                 .trace
@@ -2286,7 +2662,7 @@ mod tests {
         // Knocked down before the first round so the item phase has a gap to
         // close; the Dummy deals no damage of its own.
         battle.player.combatant.physical_shield.current = 2;
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         let first = battle.trace.first().expect("one round logged");
         // The round log records the effect and what it actually put back.
@@ -2313,7 +2689,7 @@ mod tests {
             })]),
             vec![dummy()],
         );
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         // The shield starts full, so there is no gap to close and nothing is
         // restored past the maximum.
@@ -2333,7 +2709,7 @@ mod tests {
     fn a_gated_rebuild_fires_only_while_its_condition_holds() {
         let mut battle = Battle::new(carrying(vec![gated_rebuild()]), vec![dummy()]);
         battle.player.combatant.physical_shield.current = 2;
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         let first = battle.trace.first().expect("one round logged");
         // Below the threshold, the effect fires and closes 3 of the gap...
@@ -2349,7 +2725,7 @@ mod tests {
     #[test]
     fn a_gated_rebuild_is_skipped_while_its_condition_fails() {
         let mut battle = Battle::new(carrying(vec![gated_rebuild()]), vec![dummy()]);
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         // A standing shield is not below the threshold, so the effect never
         // fires and the trace stays clean.
@@ -2375,7 +2751,7 @@ mod tests {
             carrying(vec![item_with(EffectKind::ApplyPoison(poison()))]),
             vec![dummy()],
         );
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
 
         let first = battle.trace.first().expect("one round logged");
         // The item phase lands the status on the frontmost foe.
@@ -2417,7 +2793,7 @@ mod tests {
             carrying_pack(vec![], vec![item_with(EffectKind::ApplyPoison(poison()))]),
             vec![runt, dummy()],
         );
-        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.resolve_round(), RoundOutcome::Ongoing);
         assert_eq!(battle.enemies.len(), 1, "the Runt fell to the volley");
 
         // Act: fire the pack item between rounds.
@@ -2491,8 +2867,8 @@ mod tests {
         );
 
         // Act: resolve both battles to their ending.
-        assert_eq!(resolve_battle(&mut carried), BattleResult::Stalemate);
-        assert_eq!(resolve_battle(&mut equipped), BattleResult::Stalemate);
+        assert_eq!(carried.resolve(), BattleResult::Stalemate);
+        assert_eq!(equipped.resolve(), BattleResult::Stalemate);
 
         // Assert: the equipped trigger fires every round as always, while the
         // pack stays dormant — only the fire seam lands a carried trigger.
@@ -2524,7 +2900,7 @@ mod tests {
         };
         let bare = {
             let mut battle = Battle::new(player(60, 10, 5, 45), formation());
-            let result = resolve_battle(&mut battle);
+            let result = battle.resolve();
             (result, battle.round, battle.trace.clone())
         };
         // An item that carries neither combat effects nor an energy modifier
@@ -2546,7 +2922,7 @@ mod tests {
                 },
                 formation(),
             );
-            let result = resolve_battle(&mut battle);
+            let result = battle.resolve();
             (result, battle.round, battle.trace.clone())
         };
         assert_eq!(bare, loaded);
@@ -2562,12 +2938,12 @@ mod tests {
         };
         let first = {
             let mut battle = Battle::new(player(60, 10, 5, 45), formation());
-            let result = resolve_battle(&mut battle);
+            let result = battle.resolve();
             (result, battle.round, battle.trace.clone())
         };
         let second = {
             let mut battle = Battle::new(player(60, 10, 5, 45), formation());
-            let result = resolve_battle(&mut battle);
+            let result = battle.resolve();
             (result, battle.round, battle.trace.clone())
         };
         assert_eq!(first, second);
@@ -2593,7 +2969,7 @@ mod tests {
             ..player(500, 0, 0, 80)
         };
         let mut battle = Battle::new(buffed, vec![dummy()]);
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Stalemate);
+        assert_eq!(battle.resolve(), BattleResult::Stalemate);
         let powers = |index: usize| {
             player_strikes_of(battle.trace.get(index).expect("round logged"))
                 .first()
@@ -2610,7 +2986,7 @@ mod tests {
         // blow takes 7 past the broken shield — the drink is what keeps the
         // player alive past round one.
         let mut battle = Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
-        resolve_battle(&mut battle);
+        battle.resolve();
         let round = battle.trace.first().expect("one round logged");
         assert_eq!(round.auto_drinks, vec![AutoDrink { restored: 20 }]);
         // 5 + 20 restored, then 15 power minus the 8-point shield: 18.
@@ -2629,7 +3005,7 @@ mod tests {
         let mut player = near_death_player();
         player.combatant.health.current = 18;
         let mut battle = Battle::new(player, vec![EnemyEntry::new("Brute", 900, 15)]);
-        resolve_battle(&mut battle);
+        battle.resolve();
         let round = battle.trace.first().expect("one round logged");
         assert_eq!(round.auto_drinks, Vec::new());
         assert_eq!(round.player_health, 11);
@@ -2642,7 +3018,7 @@ mod tests {
         let mut player = near_death_player();
         player.potions = vec![Potion::new(PotionId::Purifying)];
         let mut battle = Battle::new(player, vec![EnemyEntry::new("Brute", 900, 15)]);
-        let result = resolve_battle(&mut battle);
+        let result = battle.resolve();
         assert_eq!(result, BattleResult::Defeat);
         assert_eq!(battle.round, 1);
         assert!(
@@ -2660,7 +3036,7 @@ mod tests {
         let mut player = near_death_player();
         player.autobattle = false;
         let mut battle = Battle::new(player, vec![EnemyEntry::new("Brute", 900, 15)]);
-        let result = resolve_battle(&mut battle);
+        let result = battle.resolve();
         assert_eq!(result, BattleResult::Defeat);
         assert!(
             battle
@@ -2678,13 +3054,13 @@ mod tests {
         let first = {
             let mut battle =
                 Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
-            let result = resolve_battle(&mut battle);
+            let result = battle.resolve();
             (result, battle.round, battle.trace.clone())
         };
         let second = {
             let mut battle =
                 Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
-            let result = resolve_battle(&mut battle);
+            let result = battle.resolve();
             (result, battle.round, battle.trace.clone())
         };
         assert_eq!(first, second);
@@ -2703,7 +3079,7 @@ mod tests {
             vec![EnemyEntry::new("Rat", 4, 1), EnemyEntry::new("Bat", 800, 1)],
         );
         battle.designate(1);
-        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.resolve_round(), RoundOutcome::Ongoing);
         // The Rat survived a round it would otherwise have died in: the
         // undirected volley lands 13 power on its 4 Health past the shield.
         assert_eq!(battle.enemies.len(), 2);
@@ -2718,7 +3094,7 @@ mod tests {
         assert_eq!(bat.combatant.health.current, 795);
         // The designation persists across the round boundary.
         assert_eq!(battle.designated_target, Some(1));
-        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.resolve_round(), RoundOutcome::Ongoing);
         assert_eq!(battle.designated_target, Some(1));
         let bat = battle
             .enemies
@@ -2730,7 +3106,7 @@ mod tests {
         // Clearing it returns the volley to the frontmost-first rule: the
         // Rat is what falls next.
         battle.clear_designation();
-        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.resolve_round(), RoundOutcome::Ongoing);
         assert_eq!(battle.designated_target, None);
         assert_eq!(
             battle.enemies.first().map(|foe| foe.entry.name),
@@ -2748,7 +3124,7 @@ mod tests {
             vec![EnemyEntry::new("Bat", 800, 1), EnemyEntry::new("Rat", 4, 1)],
         );
         battle.designate(1);
-        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.resolve_round(), RoundOutcome::Ongoing);
         assert_eq!(battle.designated_target, None);
         assert_eq!(battle.enemies.len(), 1);
         assert_eq!(
@@ -2774,7 +3150,7 @@ mod tests {
             attack(DamageType::Physical, 10),
         ];
         battle.designate(1);
-        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.resolve_round(), RoundOutcome::Ongoing);
         // Both strikes landed on living targets: the Bat's shield broke on
         // the first and the second carried 5 through to Health.
         let bat = battle.enemies.first().expect("the Bat");
@@ -2794,13 +3170,13 @@ mod tests {
         let first = {
             let mut battle = Battle::new(player(60, 10, 5, 45), formation());
             battle.designate(1);
-            let result = resolve_battle(&mut battle);
+            let result = battle.resolve();
             (result, battle.round, battle.trace.clone())
         };
         let second = {
             let mut battle = Battle::new(player(60, 10, 5, 45), formation());
             battle.designate(1);
-            let result = resolve_battle(&mut battle);
+            let result = battle.resolve();
             (result, battle.round, battle.trace.clone())
         };
         assert_eq!(first, second);
@@ -2810,7 +3186,7 @@ mod tests {
     fn stepping_a_battle_round_by_round_matches_resolving_it_whole() {
         // The determinism guarantee the seam exists for: the same battle
         // stepped one round at a time produces the same trace and result as
-        // `resolve_battle` from the same state.
+        // `Battle::resolve` from the same state.
         let formation = || {
             vec![
                 EnemyEntry::new("Rat", 12, 3),
@@ -2819,14 +3195,14 @@ mod tests {
         };
         let whole = {
             let mut battle = Battle::new(player(60, 10, 5, 45), formation());
-            let result = resolve_battle(&mut battle);
+            let result = battle.resolve();
             (result, battle.round, battle.trace.clone())
         };
         let stepped = {
             let mut battle = Battle::new(player(60, 10, 5, 45), formation());
             let mut outcome = RoundOutcome::Ongoing;
             while outcome == RoundOutcome::Ongoing {
-                outcome = resolve_round(&mut battle);
+                outcome = battle.resolve_round();
             }
             (
                 BattleResult::from(outcome),
@@ -2835,6 +3211,64 @@ mod tests {
             )
         };
         assert_eq!(whole, stepped);
+    }
+
+    #[test]
+    fn the_three_resolution_modes_agree_on_trace_and_result() {
+        // The determinism guarantee in its strongest form (design decision
+        // 1, `incremental-battle-stepping`): from one starting state, driving
+        // the battle exchange by exchange, round by round, or whole leaves
+        // the same per-round log, the same round count, and the same result.
+        let formation = || {
+            vec![
+                EnemyEntry::new("Rat", 12, 3),
+                EnemyEntry::new("Snake", 20, 4),
+            ]
+        };
+        let make = || Battle::new(player(60, 10, 5, 45), formation());
+
+        let whole = {
+            let mut battle = make();
+            let result = battle.resolve();
+            (result, battle.round, battle.trace.clone())
+        };
+        let per_round = {
+            let mut battle = make();
+            let mut outcome = RoundOutcome::Ongoing;
+            while outcome == RoundOutcome::Ongoing {
+                outcome = battle.resolve_round();
+            }
+            (
+                BattleResult::from(outcome),
+                battle.round,
+                battle.trace.clone(),
+            )
+        };
+        let per_exchange = {
+            let mut battle = make();
+            let mut outcome = RoundOutcome::Ongoing;
+            while outcome == RoundOutcome::Ongoing {
+                outcome = match battle.step() {
+                    StepOutcome::Exchange(_) => RoundOutcome::Ongoing,
+                    StepOutcome::RoundComplete(round) => round,
+                };
+            }
+            (
+                BattleResult::from(outcome),
+                battle.round,
+                battle.trace.clone(),
+            )
+        };
+
+        // Guard against a vacuous pass: the fight must span several rounds so
+        // the between-round seam is exercised, not just one round's interior.
+        assert!(
+            whole.1 > 1,
+            "the battle should span multiple rounds, got {}",
+            whole.1
+        );
+        assert_eq!(whole, per_round);
+        assert_eq!(whole, per_exchange);
     }
 
     #[test]
@@ -2881,8 +3315,8 @@ mod tests {
             battle.player.potency_buff,
             balance::POTENCY_POTION_PERMILLES
         );
-        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
-        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.resolve_round(), RoundOutcome::Ongoing);
+        assert_eq!(battle.resolve_round(), RoundOutcome::Ongoing);
         let powers = |index: usize| {
             player_strikes_of(battle.trace.get(index).expect("round logged"))
                 .first()
@@ -2892,7 +3326,7 @@ mod tests {
         assert_eq!(powers(1), Some(15));
 
         let mut fresh = Battle::new(player(500, 0, 0, 80), vec![dummy()]);
-        assert_eq!(resolve_round(&mut fresh), RoundOutcome::Ongoing);
+        assert_eq!(fresh.resolve_round(), RoundOutcome::Ongoing);
         assert_eq!(
             player_strikes_of(fresh.trace.first().expect("one round logged"))
                 .first()
@@ -2912,7 +3346,7 @@ mod tests {
         assert!(battle.queue_potion(0));
         assert_eq!(battle.player.potions, Vec::new());
         assert!(battle.queued_potion.is_some());
-        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.resolve_round(), RoundOutcome::Ongoing);
         // The slot is spent: the next round's volley is unbuffed again.
         assert!(battle.queued_potion.is_none());
         let first = battle.trace.first().expect("one round logged");
@@ -2957,7 +3391,7 @@ mod tests {
         // reads the healed Health.
         let mut battle = Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
         assert!(battle.queue_potion(0));
-        resolve_round(&mut battle);
+        battle.resolve_round();
         let round = battle.trace.first().expect("one round logged");
         assert_eq!(
             round.queued_drinks,
@@ -2983,7 +3417,7 @@ mod tests {
         ];
         let mut battle = Battle::new(player, vec![EnemyEntry::new("Brute", 900, 15)]);
         assert!(battle.queue_potion(0));
-        resolve_round(&mut battle);
+        battle.resolve_round();
         let round = battle.trace.first().expect("one round logged");
         assert_eq!(round.queued_drinks.len(), 1);
         assert_eq!(round.auto_drinks, vec![AutoDrink { restored: 20 }]);
@@ -2998,14 +3432,14 @@ mod tests {
             let mut battle =
                 Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
             battle.queue_potion(0);
-            let result = resolve_battle(&mut battle);
+            let result = battle.resolve();
             (result, battle.round, battle.trace.clone())
         };
         let second = {
             let mut battle =
                 Battle::new(near_death_player(), vec![EnemyEntry::new("Brute", 900, 15)]);
             battle.queue_potion(0);
-            let result = resolve_battle(&mut battle);
+            let result = battle.resolve();
             (result, battle.round, battle.trace.clone())
         };
         assert_eq!(first, second);
@@ -3023,7 +3457,7 @@ mod tests {
             vec![EnemyEntry::new("Rat", 4, 1), EnemyEntry::new("Bat", 800, 1)],
         );
         battle.player.potions = vec![Potion::new(PotionId::Potency)];
-        assert_eq!(resolve_round(&mut battle), RoundOutcome::Ongoing);
+        assert_eq!(battle.resolve_round(), RoundOutcome::Ongoing);
         battle.designate(1);
         assert!(battle.queue_potion(0));
         let trace_len = battle.trace.len();
@@ -3062,7 +3496,7 @@ mod tests {
             player(100, 0, 0, 80),
             vec![EnemyEntry::new("Rat", 4, 1), EnemyEntry::new("Bat", 4, 1)],
         );
-        assert_eq!(resolve_battle(&mut battle), BattleResult::Victory);
+        assert_eq!(battle.resolve(), BattleResult::Victory);
         assert!(!battle.ended);
     }
 }

@@ -8,7 +8,7 @@
 
 use game::balance;
 use game::battle::{
-    self, Attack, Battle, BattleCombatant, DamageResponse, DamageType, EnemyEntry, PlayerCombatant,
+    Attack, Battle, BattleCombatant, DamageResponse, DamageType, EnemyEntry, PlayerCombatant,
     PoisonStatus, RoundLog,
 };
 use game::combat::{self, CombatOutcome, Combatant, Encounter, Reward, Side};
@@ -101,7 +101,7 @@ fn round_based_battle() {
     );
 
     let mut battle = Battle::new(mixed_player(), shadow_formation());
-    let result = battle::resolve_battle(&mut battle);
+    let result = battle.resolve();
 
     println!(
         "result={result:?} after {} round(s), signature={}",
@@ -135,7 +135,7 @@ fn equipped_battle() {
     );
 
     let mut battle = Battle::new(equipped_player(), equipped_formation());
-    let result = battle::resolve_battle(&mut battle);
+    let result = battle.resolve();
 
     println!(
         "result={result:?} after {} round(s), signature={}",

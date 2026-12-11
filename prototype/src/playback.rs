@@ -1,10 +1,11 @@
-//! The presentation state machine: resolve each battle with the pure rules,
-//! then reveal its trace on a paced clock.
+//! The presentation state machine: drive the live battle exchange by
+//! exchange on a paced clock.
 //!
 //! One run, one timeline: generated waves and carried-over run state live
-//! here, and every phase transition advances a cursor into the current
-//! battle's resolved trace. Mirrors the text POC's "replay, don't stream"
-//! approach.
+//! here, and the strike phase steps the current battle once per clock tick
+//! (`Battle::step`). The scene reads the live model directly, so there is no
+//! trace cursor and no view mirror to drift from it (design decision 5,
+//! `incremental-battle-stepping`).
 
 // Bevy system parameters are always owned by the schedule; the lint's
 // by-reference suggestion cannot be expressed in a system signature.
@@ -16,8 +17,7 @@
 use bevy::prelude::*;
 use game::balance;
 use game::battle::{
-    self, Battle, BattleResult, DamageReport, DamageType, ItemTrigger, RoundLog, RoundOutcome,
-    Strike,
+    Battle, BattleResult, ItemTrigger, RoundOutcome, StepEvent, StepOutcome, Strike,
 };
 use game::components::{Item, UniquenessState};
 use game::itemization;
@@ -25,10 +25,7 @@ use game::items::EffectKind;
 use game::potions;
 use game::reward::RewardChoice;
 
-use crate::run::{
-    self, PLAYER_SOURCE, ROUND_PAUSE_MS, Run, START_HEALTH, START_MAGICAL_SHIELD,
-    START_PHYSICAL_SHIELD, STRIKE_PAUSE_MS, Stage,
-};
+use crate::run::{self, PLAYER_SOURCE, ROUND_PAUSE_MS, Run, STRIKE_PAUSE_MS, Stage};
 
 /// Pause after the stage header, in seconds.
 const INTRO_SECS: f32 = 2.2;
@@ -57,9 +54,9 @@ pub enum Phase {
     StageIntro,
     /// Showing the round header line.
     RoundHeader,
-    /// Revealing the round's strikes one at a time.
+    /// Stepping the battle one exchange at a time.
     Strike,
-    /// Showing a round's triggered item effects.
+    /// Pausing at the round's close.
     RoundEnd,
     /// Showing how the battle ended.
     BattleEnd,
@@ -103,83 +100,8 @@ pub enum ManageFocus {
     Pack,
 }
 
-/// Live display state of one combatant, driven by the revealed strikes.
-pub struct ViewStats {
-    /// Health remaining, never below zero.
-    pub health: i32,
-    /// Magical shield remaining.
-    pub magical_shield: i32,
-    /// Starting Health, the bar's full width.
-    pub max_health: i32,
-    /// Starting magical shield.
-    pub max_magical_shield: i32,
-    /// Starting physical shield.
-    pub max_physical_shield: i32,
-    /// The combatant's name, matched against strike sources.
-    pub name: String,
-    /// Physical shield remaining.
-    pub physical_shield: i32,
-}
-
-impl ViewStats {
-    /// A full-strength view named `name`.
-    fn fresh(name: &str, health: i32, magical: i32, physical: i32) -> Self {
-        Self {
-            health,
-            magical_shield: magical,
-            max_health: health,
-            max_magical_shield: magical,
-            max_physical_shield: physical,
-            name: name.to_owned(),
-            physical_shield: physical,
-        }
-    }
-
-    /// Whether this combatant can still fight.
-    pub const fn alive(&self) -> bool {
-        self.health > 0
-    }
-
-    /// The current and starting amounts of `layer`, for a bar's numeric label.
-    pub const fn values(&self, layer: Layer) -> (i32, i32) {
-        match layer {
-            Layer::Health => (self.health, self.max_health),
-            Layer::Physical => (self.physical_shield, self.max_physical_shield),
-            Layer::Magical => (self.magical_shield, self.max_magical_shield),
-        }
-    }
-
-    /// The fraction of `layer` remaining, clamped to the bar's 0..1 range.
-    pub fn fraction(&self, layer: Layer) -> f32 {
-        let (current, max) = self.values(layer);
-        if max <= 0 {
-            return 0.0;
-        }
-        let ratio = f64::from(current.max(0)) / f64::from(max);
-        // The ratio is in 0..=1, so the f64→f32 narrowing cannot drop anything meaningful.
-        #[allow(clippy::cast_possible_truncation, reason = "ratio is in 0..=1")]
-        let fraction = ratio as f32;
-        fraction.clamp(0.0, 1.0)
-    }
-
-    /// Folds one strike's damage report into this view.
-    fn absorb(&mut self, damage_type: DamageType, report: &DamageReport) {
-        self.health -= report.health;
-        match damage_type {
-            // Poison bypasses shields and lands on Health only.
-            DamageType::Poison => {}
-            DamageType::Physical => {
-                self.physical_shield = (self.physical_shield - report.shield).max(0);
-            }
-            DamageType::Solar | DamageType::Lunar => {
-                self.magical_shield = (self.magical_shield - report.shield).max(0);
-            }
-        }
-    }
-}
-
 /// The whole presentation: the current generated wave, the carried run state,
-/// and the cursor into the current battle's trace.
+/// and the live battle the strike phase steps.
 #[derive(Resource)]
 pub struct Playback {
     /// Reward/result/epilogue banner text.
@@ -192,20 +114,10 @@ pub struct Playback {
     battle_result: BattleResult,
     /// Seconds left on the current phase's clock.
     clock: f32,
-    /// The designated enemy's id — which is its view's position, the id
-    /// being the position at battle construction — driving the volley's
-    /// display targeting during the replay (design decision 2,
-    /// `combat-agency`). The core keeps its own designation on the battle;
-    /// this is the display's copy, so a mid-round kill of the designated
-    /// enemy still shows the volley's carry onto the next survivor instead
-    /// of losing the designation before the round is revealed.
-    designation: Option<usize>,
     /// Whether the run has finished playing out.
     pub done: bool,
     /// Essence gained in the current battle, for the result line.
     essence_gained: i32,
-    /// Live display state of the enemies, frontmost first.
-    pub foe_views: Vec<ViewStats>,
     /// Stage header text.
     pub header: String,
     /// Battle log lines, oldest first.
@@ -233,10 +145,6 @@ pub struct Playback {
     phase: Phase,
     /// The player's energy signature before the current battle.
     pre_signature: i32,
-    /// Live display state of the player.
-    pub player_view: ViewStats,
-    /// Cursor into the current battle's trace.
-    round_index: usize,
     /// The carried-over run state.
     run: Run,
     /// The current encounter, generated from the wave index.
@@ -249,8 +157,6 @@ pub struct Playback {
     step_outcome: RoundOutcome,
     /// Playback speed factor set by the keyboard.
     pub speed: f32,
-    /// Cursor into the current round's strikes.
-    strike_index: usize,
     /// Bumped whenever the battle visuals must be rebuilt or cleared.
     pub views_generation: u32,
     /// The 1-based index of the wave being played.
@@ -277,10 +183,8 @@ impl Playback {
             battle: None,
             battle_result: BattleResult::Victory,
             clock: INTRO_SECS,
-            designation: None,
             done: false,
             essence_gained: 0,
-            foe_views: Vec::new(),
             header,
             log: Vec::new(),
             manage_focus: ManageFocus::Loadout,
@@ -293,19 +197,11 @@ impl Playback {
             pending_pause: false,
             phase: Phase::StageIntro,
             pre_signature: 0,
-            player_view: ViewStats::fresh(
-                PLAYER_SOURCE,
-                START_HEALTH,
-                START_MAGICAL_SHIELD,
-                START_PHYSICAL_SHIELD,
-            ),
-            round_index: 0,
             run,
             stage,
             step_notice: String::new(),
             step_outcome: RoundOutcome::Ongoing,
             speed: 1.0,
-            strike_index: 0,
             views_generation: 0,
             wave_index: 1,
         }
@@ -333,7 +229,7 @@ impl Playback {
         match self.phase {
             Phase::StageIntro => self.begin_battle(),
             Phase::RoundHeader => self.begin_round(),
-            Phase::Strike => self.reveal_strike(),
+            Phase::Strike => self.step_battle(),
             Phase::RoundEnd => self.close_round(),
             Phase::BattleEnd => self.finish_battle(),
             // The reward, manage, and between-rounds phases wait for the
@@ -496,13 +392,13 @@ impl Playback {
         }
     }
 
-    /// Resolves the battle's next round after a between-rounds pause (design
+    /// Moves to the battle's next round after a between-rounds pause (design
     /// decisions 1/4a, `combat-agency`): the player's designation and queued
-    /// potion are already on the battle, so the round this resolves is the
-    /// one they color.
-    pub fn resume_step(&mut self) {
+    /// potion are already on the battle, so the round that opens is the one
+    /// they color.
+    pub const fn resume_step(&mut self) {
         if self.awaiting_step() {
-            self.resolve_next_round();
+            self.begin_next_round();
         }
     }
 
@@ -527,7 +423,6 @@ impl Playback {
         if let Some(battle) = &mut self.battle {
             battle.designate(id);
         }
-        self.designation = Some(id);
         self.step_notice = format!("designated {name}");
         self.refresh_step_banner();
     }
@@ -612,13 +507,8 @@ impl Playback {
             .as_mut()
             .is_some_and(|battle| battle.use_pack_item(self.pack_selected));
         if fired {
-            // A rebuild fire restores a shield the view draws, and poison
-            // leaves the shields alone — syncing both from the battle state
-            // covers either effect.
-            if let Some(battle) = &self.battle {
-                self.player_view.physical_shield = battle.player.combatant.physical_shield.current;
-                self.player_view.magical_shield = battle.player.combatant.magical_shield.current;
-            }
+            // The scene reads the live battle, so a rebuild's restored
+            // shield and a poison tick show up without any syncing here.
             self.step_notice = String::from("you fire the carried item — the effect lands now");
         } else if self.battle_pack_len() == 0 {
             self.step_notice = String::from("no carried item there");
@@ -656,7 +546,6 @@ impl Playback {
                 .as_ref()
                 .map_or(0, |battle| battle.player.combatant.health.current);
             let restored = after - before;
-            self.player_view.health += restored;
             self.step_notice = if restored > 0 {
                 format!("you drink the {name} — +{restored} health (now {after})")
             } else {
@@ -764,33 +653,18 @@ impl Playback {
         self.banner = step_banner(self);
     }
 
-    /// The current round's log, if the trace has one.
-    fn current_round(&self) -> Option<&RoundLog> {
-        self.battle
-            .as_ref()
-            .and_then(|battle| battle.trace.get(self.round_index))
-    }
-
-    /// The current strike, if the round has one left to reveal.
-    fn current_strike(&self) -> Option<Strike> {
-        self.current_round()
-            .and_then(|round| round.strikes.get(self.strike_index))
-            .cloned()
-    }
-
-    /// Generates the current wave's encounter, resolves its first round,
-    /// builds fresh views, and starts the trace.
+    /// Generates the current wave's encounter and starts the battle,
+    /// unstepped: the strike phase drives it exchange by exchange.
     ///
     /// Both settings step the battle (design decision 1, `combat-agency`):
-    /// only the first round resolves now. With autobattling on the later
-    /// rounds resolve themselves at each boundary; with it off each waits
-    /// for the player's between-round actions.
+    /// no round resolves here. With autobattling on the later rounds drive
+    /// themselves at each boundary; with it off each waits for the player's
+    /// between-round actions.
     fn begin_battle(&mut self) {
         self.stage = run::stage_at(self.wave_index);
         self.pre_signature = self.run.stats.signature();
-        let mut battle = Battle::new(run::player_combatant(&self.run), self.stage.foes.clone());
-        self.step_outcome = battle::resolve_round(&mut battle);
-        self.designation = None;
+        let battle = Battle::new(run::player_combatant(&self.run), self.stage.foes.clone());
+        self.step_outcome = RoundOutcome::Ongoing;
         self.belt_selected = 0;
         // The pack selection rides the battle, not the pause: the pack is
         // stable within a fight, but manage-phase swapping between fights
@@ -798,160 +672,68 @@ impl Playback {
         self.pack_selected = 0;
         self.pending_pause = false;
         self.step_notice.clear();
-        self.player_view = ViewStats::fresh(
-            PLAYER_SOURCE,
-            START_HEALTH,
-            START_MAGICAL_SHIELD,
-            START_PHYSICAL_SHIELD,
-        );
-        // Attrition: the bar's full width is the run's budget, and it opens at
-        // the Health carried into this fight.
-        self.player_view.health = self.run.health;
-        self.foe_views = self
-            .stage
-            .foes
-            .iter()
-            .map(|foe| {
-                ViewStats::fresh(
-                    foe.name,
-                    foe.health,
-                    foe.magical_shield,
-                    foe.physical_shield,
-                )
-            })
-            .collect();
         self.log.clear();
         self.banner.clear();
         self.battle = Some(battle);
-        self.round_index = 0;
-        self.strike_index = 0;
         self.views_generation += 1;
         self.phase = Phase::RoundHeader;
         self.clock = ROUND_HEADER_SECS;
     }
 
-    /// Shows the round header line and starts revealing its strikes.
+    /// Shows the round header line and starts stepping the round's
+    /// exchanges.
     fn begin_round(&mut self) {
-        if let Some(line) = self.current_round().map(round_header_line) {
-            self.push_log(line);
-        }
-        // Drinks the round applied to Health are revealed at the round's
-        // start so the Health bar stays in step with the snapshot: the
-        // queued potion (design decision 4a, `combat-agency`) landed before
-        // the strikes, the auto-drink (design decision 5,
-        // `active-potion-use`) after them. They are cloned out first so the
-        // view can be updated while the trace stays borrowed.
-        let drinks = self
-            .current_round()
-            .map(|round| (round.queued_drinks.clone(), round.auto_drinks.clone()));
-        if let Some((queued, auto)) = drinks {
-            for drink in queued {
-                self.player_view.health += drink.restored;
-                let definition = potions::potion_definition(drink.potion);
-                if drink.restored > 0 {
-                    self.push_log(format!(
-                        "you drink a {} — +{} health",
-                        definition.name, drink.restored
-                    ));
-                } else {
-                    self.push_log(format!("you drink a {}", definition.name));
-                }
-            }
-            for drink in auto {
-                self.player_view.health += drink.restored;
-                self.push_log(format!(
-                    "you drink a healing potion — +{} health",
-                    drink.restored
-                ));
-            }
+        // The header announces the round the battle is about to open: the
+        // core bumps its round counter when the first step opens the round,
+        // so the announced number is one past the rounds resolved so far.
+        if let Some(battle) = &self.battle {
+            self.push_log(round_header_line(battle));
         }
         self.phase = Phase::Strike;
         self.clock = STRIKE_SECS;
     }
 
-    /// Reveals the next strike, or closes the round once they run out.
-    fn reveal_strike(&mut self) {
-        let Some(strike) = self.current_strike() else {
-            self.push_round_tail();
+    /// Advances the battle by one exchange per clock tick, logging the step
+    /// event's line and letting the scene read the live result (design
+    /// decision 5, `incremental-battle-stepping`). The round's close hands
+    /// the lifecycle line and the round-end pause to the phase machine.
+    fn step_battle(&mut self) {
+        let Some(outcome) = self.battle.as_mut().map(Battle::step) else {
+            // Unreachable today — the strike phase only runs with a battle
+            // loaded — but ending the round as a stalemate keeps the machine
+            // from hanging should the invariant ever break.
+            self.step_outcome = RoundOutcome::Stalemate;
             self.phase = Phase::RoundEnd;
             self.clock = ROUND_END_SECS;
             return;
         };
-        self.apply_strike(&strike);
-        self.push_log(strike_line(&strike));
-        self.strike_index += 1;
-        self.clock = STRIKE_SECS;
-    }
-
-    /// Folds a revealed strike into the display state.
-    fn apply_strike(&mut self, strike: &Strike) {
-        let Some(target) = self.target_view(strike) else {
-            return;
-        };
-        target.absorb(strike.damage_type, &strike.damage);
-    }
-
-    /// Resolves who a strike lands on: poison hits its named target, the
-    /// player's volley hits the designated enemy while its view stands or
-    /// the frontmost enemy otherwise, and enemy strikes hit you.
-    fn target_view(&mut self, strike: &Strike) -> Option<&mut ViewStats> {
-        if strike.damage_type == DamageType::Poison {
-            return self.find_view(&strike.source);
+        match outcome {
+            StepOutcome::Exchange(event) => {
+                self.push_log(step_line(&event));
+                self.clock = STRIKE_SECS;
+            }
+            StepOutcome::RoundComplete(outcome) => {
+                self.step_outcome = outcome;
+                // The round's lifecycle line, from the live state the
+                // round's close just ticked.
+                if let Some(battle) = &self.battle
+                    && battle.player.state != UniquenessState::Blank
+                {
+                    self.push_log(format!("state: {:?}", battle.player.state));
+                }
+                self.phase = Phase::RoundEnd;
+                self.clock = ROUND_END_SECS;
+            }
         }
-        if strike.source == PLAYER_SOURCE {
-            // The designation drives the display volley (design decision 2):
-            // the designated enemy takes the hit while its view stands, and
-            // a kill carries the rest onto the frontmost survivor — the same
-            // carry the core's volley does.
-            let designated = self
-                .designation
-                .filter(|id| self.foe_views.get(*id).is_some_and(ViewStats::alive));
-            return match designated {
-                Some(id) => self.foe_views.get_mut(id),
-                None => self.foe_views.iter_mut().find(|view| view.alive()),
-            };
-        }
-        Some(&mut self.player_view)
-    }
-
-    /// Finds a view by the name a strike or trigger carries.
-    fn find_view(&mut self, name: &str) -> Option<&mut ViewStats> {
-        if self.player_view.name == name {
-            return Some(&mut self.player_view);
-        }
-        self.foe_views.iter_mut().find(|view| view.name == name)
-    }
-
-    /// Logs the round's triggered item effects and lifecycle state.
-    fn push_round_tail(&mut self) {
-        for line in self.round_tail_lines() {
-            self.push_log(line);
-        }
-    }
-
-    /// The round's trigger and lifecycle lines, if the trace has the round.
-    fn round_tail_lines(&self) -> Vec<String> {
-        let Some(round) = self.current_round() else {
-            return Vec::new();
-        };
-        let mut lines = round
-            .item_triggers
-            .iter()
-            .map(trigger_line)
-            .collect::<Vec<_>>();
-        if round.state != UniquenessState::Blank {
-            lines.push(format!("state: {:?}", round.state));
-        }
-        lines
     }
 
     /// Moves to the next round, or to the battle result once the fight ends.
     ///
     /// The battle continues only while the last resolved round left it
-    /// standing (design decision 1, `combat-agency`): the next round
-    /// resolves now — automatically with autobattling on, or after the
-    /// player's between-round actions when it is off, and at a pause the
-    /// player armed (design decision 4a).
+    /// standing (design decision 1, `combat-agency`): the next round opens
+    /// now — automatically with autobattling on, or after the player's
+    /// between-round actions when it is off, and at a pause the player armed
+    /// (design decision 4a).
     fn close_round(&mut self) {
         if self.step_outcome == RoundOutcome::Ongoing {
             if !self.run.autobattle || self.pending_pause {
@@ -959,11 +741,11 @@ impl Playback {
                 self.enter_step_wait();
                 return;
             }
-            self.resolve_next_round();
+            self.begin_next_round();
             return;
         }
-        // The battle is decided: fold the essence in — the stepping resolve
-        // only just finished — and show the result.
+        // The battle is decided: fold the essence in — the stepping only
+        // just finished — and show the result.
         let result: BattleResult = self.step_outcome.into();
         self.decide_battle(result);
     }
@@ -983,18 +765,11 @@ impl Playback {
         self.clock = BATTLE_END_SECS;
     }
 
-    /// Resolves the battle's next round and reveals it (design decision 1,
-    /// `combat-agency`). The player's designation and queued potion are
-    /// already on the battle, so the round this resolves is the one they
-    /// color.
-    fn resolve_next_round(&mut self) {
-        if let Some(battle) = &mut self.battle {
-            self.step_outcome = battle::resolve_round(battle);
-        }
-        self.round_index += 1;
-        // The strike cursor is a per-round index into the trace, so it
-        // restarts with the round or every later round reveals no strikes.
-        self.strike_index = 0;
+    /// Moves to the battle's next round header (design decision 1,
+    /// `combat-agency`). The strike phase's steps open and drive the round
+    /// itself; the player's designation and queued potion are already on the
+    /// battle, so the round that opens is the one they color.
+    const fn begin_next_round(&mut self) {
         self.phase = Phase::RoundHeader;
         self.clock = ROUND_HEADER_SECS;
     }
@@ -1080,9 +855,15 @@ impl Playback {
         self.log.push(line);
     }
 
-    /// Whether a battle's trace is loaded and its visuals should exist.
+    /// Whether a battle is loaded and its visuals should exist.
     pub const fn has_battle(&self) -> bool {
         self.battle.is_some()
+    }
+
+    /// The live battle the strike phase steps, for the scene's direct reads
+    /// of the combatants (design decision 5, `incremental-battle-stepping`).
+    pub const fn battle(&self) -> Option<&Battle> {
+        self.battle.as_ref()
     }
 
     /// The top panel's title line: the wave number and the stage's name.
@@ -1390,33 +1171,62 @@ fn stage_header(stage: &Stage, run: &Run) -> String {
     lines.join("\n")
 }
 
-/// One resolved round's header line.
-fn round_header_line(round: &RoundLog) -> String {
+/// One round's header line, read from the live battle: the round about to
+/// open (`battle.round` counts the rounds resolved so far), the player's
+/// standing pools and signature, and the formation's size.
+fn round_header_line(battle: &Battle) -> String {
     format!(
         "round {} · you {}hp [phys {} · mag {}] · sig {} · {} foe(s) left",
-        round.round,
-        round.player_health,
-        round.player_physical_shield,
-        round.player_magical_shield,
-        round.signature,
-        round.enemies_remaining,
+        battle.round + 1,
+        battle.player.combatant.health.current,
+        battle.player.combatant.physical_shield.current,
+        battle.player.combatant.magical_shield.current,
+        battle.player.stats.signature(),
+        battle.enemies.len(),
     )
 }
 
-/// One strike's log line, labeling the player's own as "You".
+/// One exchange's log line, from the step event the core recorded (design
+/// decision 3, `incremental-battle-stepping`).
+fn step_line(event: &StepEvent) -> String {
+    match event {
+        StepEvent::AutoDrink(drink) => {
+            format!("you drink a healing potion — +{} health", drink.restored)
+        }
+        StepEvent::ItemTrigger(trigger) => trigger_line(trigger),
+        StepEvent::QueuedDrink(drink) => {
+            let definition = potions::potion_definition(drink.potion);
+            if drink.restored > 0 {
+                format!(
+                    "you drink a {} — +{} health",
+                    definition.name, drink.restored
+                )
+            } else {
+                format!("you drink a {}", definition.name)
+            }
+        }
+        StepEvent::Strike(strike) => strike_line(strike),
+    }
+}
+
+/// One strike's log line: who struck, what it carried, and — the per-hit
+/// identity the trace now records — whom it landed on, labeling the
+/// player's own as "You".
 fn strike_line(strike: &Strike) -> String {
-    let who = if strike.source == PLAYER_SOURCE {
-        "You"
-    } else {
-        strike.source.as_str()
-    };
+    let who = label_name(&strike.source);
+    let target = label_name(&strike.target);
     format!(
-        "{who:<7} {:<8} power {:>2} -> shield {:>2} · health {:>2}",
+        "{who:<7} {:<8} power {:>2} -> shield {:>2} · health {:>2} on {target}",
         format!("{:?}", strike.damage_type).to_lowercase(),
         strike.damage.power,
         strike.damage.shield,
         strike.damage.health,
     )
+}
+
+/// A combatant name for the log, labeling the player's own as "You".
+fn label_name(name: &str) -> &str {
+    if name == PLAYER_SOURCE { "You" } else { name }
 }
 
 /// One triggered item effect's log line.

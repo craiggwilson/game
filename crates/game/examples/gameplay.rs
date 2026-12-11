@@ -420,7 +420,7 @@ fn fight(run: &mut Run, stage: &Stage, fast: bool) -> BattleResult {
     let before = run.stats.signature();
     let mut battle = Battle::new(player_combatant(run), stage.foes.clone());
     let result = if fast {
-        battle::resolve_battle(&mut battle)
+        battle.resolve()
     } else {
         fight_interactive(&mut battle, run)
     };
@@ -462,7 +462,7 @@ fn fight_interactive(battle: &mut Battle, run: &mut Run) -> BattleResult {
         if battle.ended {
             return BattleResult::Retreated;
         }
-        outcome = battle::resolve_round(battle);
+        outcome = battle.resolve_round();
         if let Some(round) = battle.trace.last() {
             print_round(round, false);
         }
@@ -1935,10 +1935,7 @@ mod tests {
         let mut battle = Battle::new(player_combatant(&run), stage_at(3).foes.clone());
         let mut rounds = 0;
         while battle.player.stats.solar == 0 && rounds < balance::MAX_BATTLE_ROUNDS {
-            assert_eq!(
-                battle::resolve_round(&mut battle),
-                battle::RoundOutcome::Ongoing
-            );
+            assert_eq!(battle.resolve_round(), battle::RoundOutcome::Ongoing);
             rounds += 1;
         }
         assert!(

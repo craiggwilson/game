@@ -127,7 +127,7 @@ pub fn uniqueness_system(mut query: UniquenessQuery) {
 /// The purification hook runs last in the tick: an equipped or carried charm
 /// cleanses the corruption at the end of it. Because the chain evaluates uniqueness
 /// before corruption, the save lands on the following tick's uniqueness pass
-/// — one tick behind [`crate::battle::resolve_battle`], which purifies
+/// — one tick behind [`crate::battle::Battle::resolve`], which purifies
 /// mid-tick and saves in the same one.
 pub fn corruption_system(mut query: CorruptionQuery) {
     for (solar, lunar, stability, mut state, mut equipment, backpack) in &mut query {

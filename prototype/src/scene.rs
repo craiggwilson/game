@@ -21,8 +21,9 @@
 use bevy::camera::ScalingMode;
 use bevy::prelude::*;
 use bevy::sprite::Anchor;
+use game::battle::BattleCombatant;
 
-use crate::playback::{Layer, Playback, ViewStats};
+use crate::playback::{Layer, Playback};
 use crate::run;
 
 // ===== design space =====
@@ -102,11 +103,21 @@ pub struct BattleRoot;
 #[derive(Component)]
 pub struct OfferCard;
 
-/// Marks one enemy's sprite, indexed into the playback's foe views.
+/// Marks one enemy's sprite, keyed by the enemy's stable id.
 #[derive(Component)]
 pub struct FoeSprite {
-    /// Index into `Playback::foe_views`.
-    index: usize,
+    /// The enemy's stable id — its position at battle construction.
+    id: usize,
+}
+
+/// Marks every visual entity belonging to one enemy — sprite, name, and
+/// side-panel bars — so the formation's visuals can be cleared when the
+/// battle collects the fallen (design decision 5,
+/// `incremental-battle-stepping`).
+#[derive(Component)]
+pub struct FoeVisual {
+    /// The enemy's stable id.
+    id: usize,
 }
 
 /// Which combatant a bar or label reads.
@@ -114,7 +125,7 @@ pub struct FoeSprite {
 pub enum Owner {
     /// The player.
     Player,
-    /// The enemy at this index.
+    /// The enemy with this id.
     Foe(usize),
 }
 
@@ -338,41 +349,108 @@ pub fn sync_overlay(
     }
 }
 
-/// Recolors fallen enemies grey.
+/// Recolors fallen enemies grey: one is standing while the battle still
+/// holds it at above-zero Health.
 pub fn update_foes(mut sprites: Query<(&FoeSprite, &mut Sprite)>, playback: Res<Playback>) {
     for (foe, mut sprite) in &mut sprites {
-        let fallen = playback
-            .foe_views
-            .get(foe.index)
-            .is_some_and(|view| !view.alive());
-        sprite.color = if fallen { FALLEN_COLOR } else { FOE_COLOR };
+        let standing = playback.battle().is_some_and(|battle| {
+            battle
+                .enemies
+                .iter()
+                .any(|enemy| enemy.id == foe.id && enemy.combatant.health.current > 0)
+        });
+        sprite.color = if standing { FOE_COLOR } else { FALLEN_COLOR };
     }
 }
 
-/// Slides and shrinks each bar fill to match the current values.
+/// Despawns the visuals of foes the battle has collected: the formation
+/// shrinks as the fallen are cleared, and the scene shows exactly the
+/// standing foes (design decision 5, `incremental-battle-stepping`).
+pub fn despawn_collected_foes(
+    mut commands: Commands,
+    playback: Res<Playback>,
+    foes: Query<(Entity, &FoeVisual)>,
+) {
+    let Some(battle) = playback.battle() else {
+        return;
+    };
+    for (entity, foe) in &foes {
+        let standing = battle.enemies.iter().any(|enemy| enemy.id == foe.id);
+        if !standing {
+            commands.entity(entity).despawn();
+        }
+    }
+}
+
+/// Slides and shrinks each bar fill to match the live battle's values.
 pub fn update_bars(mut fills: Query<(&BarFill, &mut Transform)>, playback: Res<Playback>) {
     for (bar, mut transform) in &mut fills {
-        let Some(view) = playback.view_for(&bar.owner) else {
+        let Some(values) = bar_values(&playback, &bar.owner, bar.layer) else {
             continue;
         };
-        let fraction = view.fraction(bar.layer);
+        let fraction = fraction(values);
         transform.scale.x = fraction;
         transform.translation.x = bar.base_x - bar.width * (1.0 - fraction) / 2.0;
     }
 }
 
-/// Refreshes each bar's numeric label from the playback's current values.
+/// Refreshes each bar's numeric label from the live battle's values.
 pub fn update_bar_labels(mut labels: Query<(&BarLabel, &mut Text2d)>, playback: Res<Playback>) {
     for (label, mut text) in &mut labels {
-        let Some(view) = playback.view_for(&label.owner) else {
+        let Some(values) = bar_values(&playback, &label.owner, label.layer) else {
             continue;
         };
-        let next = bar_label_text(view, label.layer);
+        let next = bar_label_text(values, label.layer);
         if text.0 != next {
             text.0.clear();
             text.0.push_str(&next);
         }
     }
+}
+
+/// The live bar values — current and maximum — for one owner and layer, or
+/// `None` when the combatant is gone from the battle (design decision 5,
+/// `incremental-battle-stepping`).
+fn bar_values(playback: &Playback, owner: &Owner, layer: Layer) -> Option<(i32, i32)> {
+    match owner {
+        Owner::Player => Some(combatant_values(
+            &playback.battle()?.player.combatant,
+            layer,
+        )),
+        Owner::Foe(id) => {
+            let battle = playback.battle()?;
+            let foe = battle.enemies.iter().find(|enemy| enemy.id == *id)?;
+            Some(combatant_values(&foe.combatant, layer))
+        }
+    }
+}
+
+/// The current and maximum amounts of `layer` for one combatant.
+const fn combatant_values(combatant: &BattleCombatant, layer: Layer) -> (i32, i32) {
+    match layer {
+        Layer::Health => (combatant.health.current, combatant.health.max),
+        Layer::Physical => (
+            combatant.physical_shield.current,
+            combatant.physical_shield.max,
+        ),
+        Layer::Magical => (
+            combatant.magical_shield.current,
+            combatant.magical_shield.max,
+        ),
+    }
+}
+
+/// The fraction of a bar's layer remaining, clamped to the bar's 0..1 range.
+fn fraction(values: (i32, i32)) -> f32 {
+    let (current, max) = values;
+    if max <= 0 {
+        return 0.0;
+    }
+    let ratio = f64::from(current.max(0)) / f64::from(max);
+    // The ratio is in 0..=1, so the f64→f32 narrowing cannot drop anything meaningful.
+    #[allow(clippy::cast_possible_truncation, reason = "ratio is in 0..=1")]
+    let fraction = ratio as f32;
+    fraction.clamp(0.0, 1.0)
 }
 
 /// Pushes the playback's strings into the text panels, only on change.
@@ -427,8 +505,8 @@ fn speed_label(playback: &Playback) -> String {
 }
 
 /// The numeric label for a bar: its abbreviation and current/starting amounts.
-fn bar_label_text(view: &ViewStats, layer: Layer) -> String {
-    let (current, max) = view.values(layer);
+fn bar_label_text(values: (i32, i32), layer: Layer) -> String {
+    let (current, max) = values;
     let name = match layer {
         Layer::Health => "HP",
         Layer::Physical => "Phy",
@@ -455,20 +533,30 @@ fn spawn_battlers(commands: &mut Commands, playback: &Playback) {
     spawn_foe_sides(commands, playback);
 }
 
-/// Spawns the player's and enemies' sprites in the center stage.
+/// Spawns the player's and enemies' sprites in the center stage, keyed by
+/// each enemy's stable id.
 fn spawn_center_units(commands: &mut Commands, playback: &Playback) {
     spawn_unit_sprite(commands, PLAYER_X, PLAYER_COLOR, None);
-    let count = playback.foe_views.len();
-    for index in 0..count {
-        spawn_unit_sprite(commands, foe_x(index, count), FOE_COLOR, Some(index));
+    let Some(battle) = playback.battle() else {
+        return;
+    };
+    let count = battle.enemies.len();
+    for (index, foe) in battle.enemies.iter().enumerate() {
+        spawn_unit_sprite(commands, foe_x(index, count), FOE_COLOR, Some(foe.id));
     }
 }
 
 /// Spawns one combatant's sprite in the center stage.
-fn spawn_unit_sprite(commands: &mut Commands, x: f32, color: Color, foe_index: Option<usize>) {
+fn spawn_unit_sprite(commands: &mut Commands, x: f32, color: Color, foe: Option<usize>) {
     let transform = Transform::from_xyz(x, UNIT_Y, 0.0);
-    if let Some(index) = foe_index {
-        commands.spawn((BattleRoot, FoeSprite { index }, sprite(color), transform));
+    if let Some(id) = foe {
+        commands.spawn((
+            BattleRoot,
+            FoeSprite { id },
+            FoeVisual { id },
+            sprite(color),
+            transform,
+        ));
     } else {
         commands.spawn((BattleRoot, sprite(color), transform));
     }
@@ -485,7 +573,7 @@ fn sprite(color: Color) -> Sprite {
 
 /// Spawns the player's name and bars in the left panel.
 fn spawn_player_side(commands: &mut Commands) {
-    spawn_side_name(commands, "You", LEFT_NAME_X, LEFT_NAME_Y, PLAYER_COLOR);
+    spawn_side_name(commands, "You", LEFT_NAME_X, LEFT_NAME_Y, None);
     spawn_side_bar(
         commands,
         Owner::Player,
@@ -509,22 +597,33 @@ fn spawn_player_side(commands: &mut Commands) {
     );
 }
 
-/// Spawns each enemy's name and bars in the right panel, stacked by index.
+/// Spawns each standing enemy's name and bars in the right panel, stacked
+/// by formation position at battle start.
 fn spawn_foe_sides(commands: &mut Commands, playback: &Playback) {
-    for (index, view) in playback.foe_views.iter().enumerate() {
+    let Some(battle) = playback.battle() else {
+        return;
+    };
+    for (index, foe) in battle.enemies.iter().enumerate() {
         let offset = f32::from(u16::try_from(index).unwrap_or_default()) * RIGHT_BLOCK;
         let y_base = RIGHT_FIRST_Y - offset;
-        let owner = Owner::Foe(index);
-        spawn_side_name(commands, &view.name, RIGHT_NAME_X, y_base, FOE_COLOR);
+        let owner = Owner::Foe(foe.id);
+        spawn_side_name(commands, foe.entry.name, RIGHT_NAME_X, y_base, Some(foe.id));
         spawn_side_bar(commands, owner, RIGHT_BAR_X, y_base - 30.0, Layer::Health);
         spawn_side_bar(commands, owner, RIGHT_BAR_X, y_base - 58.0, Layer::Physical);
         spawn_side_bar(commands, owner, RIGHT_BAR_X, y_base - 86.0, Layer::Magical);
     }
 }
 
-/// Spawns a side panel's combatant name label.
-fn spawn_side_name(commands: &mut Commands, name: &str, x: f32, y: f32, color: Color) {
-    commands.spawn((
+/// Spawns a side panel's combatant name label, marked with the enemy's id
+/// when it belongs to one. The label's color follows the foe marker: a side
+/// name is either the player's or one enemy's.
+fn spawn_side_name(commands: &mut Commands, name: &str, x: f32, y: f32, foe: Option<usize>) {
+    let color = if foe.is_some() {
+        FOE_COLOR
+    } else {
+        PLAYER_COLOR
+    };
+    let mut entity = commands.spawn((
         BattleRoot,
         Text2d(name.to_owned()),
         TextFont {
@@ -535,12 +634,20 @@ fn spawn_side_name(commands: &mut Commands, name: &str, x: f32, y: f32, color: C
         Anchor::CENTER_LEFT,
         Transform::from_xyz(x, y, 1.0),
     ));
+    if let Some(id) = foe {
+        entity.insert(FoeVisual { id });
+    }
 }
 
-/// Spawns one side-panel bar: backdrop, fill, and numeric label.
+/// Spawns one side-panel bar: backdrop, fill, and numeric label — each
+/// marked with the enemy's id when the bar belongs to one.
 fn spawn_side_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: Layer) {
     let center_x = x + SIDE_BAR_WIDTH / 2.0;
-    commands.spawn((
+    let foe = match owner {
+        Owner::Player => None,
+        Owner::Foe(id) => Some(id),
+    };
+    let mut backdrop = commands.spawn((
         BattleRoot,
         Sprite {
             color: BAR_BACKDROP,
@@ -549,7 +656,10 @@ fn spawn_side_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: 
         },
         Transform::from_xyz(center_x, y, -5.0),
     ));
-    commands.spawn((
+    if let Some(id) = foe {
+        backdrop.insert(FoeVisual { id });
+    }
+    let mut fill = commands.spawn((
         BattleRoot,
         BarFill {
             base_x: center_x,
@@ -564,7 +674,10 @@ fn spawn_side_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: 
         },
         Transform::from_xyz(center_x, y, -4.0),
     ));
-    commands.spawn((
+    if let Some(id) = foe {
+        fill.insert(FoeVisual { id });
+    }
+    let mut label = commands.spawn((
         BattleRoot,
         BarLabel { layer, owner },
         Text2d(String::new()),
@@ -576,6 +689,9 @@ fn spawn_side_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: 
         Anchor::CENTER_LEFT,
         Transform::from_xyz(x, y + 15.0, 1.0),
     ));
+    if let Some(id) = foe {
+        label.insert(FoeVisual { id });
+    }
 }
 
 /// The bar fill color for a layer.
@@ -673,15 +789,4 @@ fn spawn_overlay(commands: &mut Commands, playback: &Playback) {
         Anchor::TOP_LEFT,
         Transform::from_xyz(cx - width / 2.0 + 24.0, cy + height / 2.0 - 20.0, 11.0),
     ));
-}
-
-/// The view an owner's bar reads.
-impl Playback {
-    /// The view an owner's bar reads, or `None` when gone.
-    pub fn view_for(&self, owner: &Owner) -> Option<&ViewStats> {
-        match owner {
-            Owner::Player => Some(&self.player_view),
-            Owner::Foe(index) => self.foe_views.get(*index),
-        }
-    }
 }

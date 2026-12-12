@@ -451,6 +451,19 @@ impl Playback {
         self.refresh_manage();
     }
 
+    /// Drinks the belt potion at `index` during the manage phase — the mouse
+    /// path mirroring the `P` key (design decision 7, `active-potion-use`):
+    /// it calls the same `run::use_potion` as `drink_selected`, so a click
+    /// logs identically to selecting the potion and pressing `P`.
+    pub fn drink_belt_potion(&mut self, index: usize) {
+        if !self.in_manage() {
+            return;
+        }
+        self.manage_notice = run::use_potion(&mut self.run, index);
+        self.clamp_manage_selection();
+        self.refresh_manage();
+    }
+
     /// Leaves the manage phase for the next wave's header.
     pub fn finish_manage(&mut self) {
         if self.in_manage() {

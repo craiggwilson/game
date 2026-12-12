@@ -1511,7 +1511,7 @@ fn spawn_belt(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
         let y = -50.0;
         let selected = focused && index == playback.manage_selected();
         let base = if selected { SLOT_SELECTED } else { SLOT_COLOR };
-        commands.spawn((
+        let mut slot = commands.spawn((
             Overlay,
             BeltSlot { index },
             BaseTint(base),
@@ -1522,6 +1522,11 @@ fn spawn_belt(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
             },
             Transform::from_xyz(x, y, 12.0),
         ));
+        // A belt potion is clickable to drink, but only in the interactive
+        // (manage) overlay — the mouse path mirroring the `P` key.
+        if interactive {
+            slot.insert(Pickable::default());
+        }
         commands.spawn((
             Overlay,
             Sprite {
@@ -1625,9 +1630,9 @@ fn spawn_button(commands: &mut Commands, action: ButtonAction, label: &str, x: f
 }
 
 /// Dispatches button clicks, autobattle-chip clicks, reward-card picks, foe
-/// designations, and agency quick slots to the playback (design decision 7:
-/// the scene resolves nothing, and every path calls the same playback methods
-/// the keys call).
+/// designations, agency quick slots, and manage-belt drinks to the playback
+/// (design decision 7: the scene resolves nothing, and every path calls the
+/// same playback methods the keys call).
 pub fn handle_ui_clicks(
     mut clicks: MessageReader<PointerClick>,
     buttons: Query<&UiButton>,
@@ -1635,6 +1640,7 @@ pub fn handle_ui_clicks(
     cards: Query<&RewardCard>,
     foes: Query<&FoeSprite>,
     quick_slots: Query<&StepQuickSlot>,
+    belt_slots: Query<&BeltSlot>,
     mut playback: ResMut<Playback>,
 ) {
     for click in clicks.read() {
@@ -1662,6 +1668,10 @@ pub fn handle_ui_clicks(
             }
         } else if let Ok(slot) = quick_slots.get(click.entity) {
             click_step_slot(&mut playback, slot);
+        } else if let Ok(slot) = belt_slots.get(click.entity) {
+            // The manage overlay's belt: clicking a potion drinks it, the
+            // mouse path mirroring the `P` key (the same `run::use_potion`).
+            playback.drink_belt_potion(slot.index);
         }
     }
 }

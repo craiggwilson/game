@@ -157,14 +157,28 @@
 
 ## 7. Docs and gates
 
-- [ ] 7.1 Refresh the roadmap status note in
+- [x] 7.1 Refresh the roadmap status note in
   `openspec/brainstorming/game_design.md`: the parked graphical issues are
   resolved by the prototype rebuilds (Craig, 2026-12-11), and Phase 4's
   "UI/UX polish and balance tuning" is partially shipped by this change.
-- [ ] 7.2 Hard gates: `cargo fmt --all -- --check`;
+- [x] 7.2 Hard gates: `cargo fmt --all -- --check`;
   `cargo clippy --all-targets -- -D warnings`;
   `cargo test --all --all-targets` all green; the probe still clears 17
   waves and falls at 18; the text frontend's per-round flow is unchanged
   (`fight_interactive` spot-check); a `PROTO_AUTOPLAY` wave-3 capture
   confirms sprites, dimmed corpses, eased bars, and the loop render as
   intended once the ease settles.
+
+> **7.1/7.2 verification (2026-12-12):** the roadmap note (7.1) is committed.
+> The 7.2 gates are green: `cargo fmt --all -- --check`,
+> `cargo clippy --all-targets -- -D warnings` (after a no-behavior-change
+> hygiene pass over `scene.rs`/`playback.rs` — the ~35 pedantic/nursery errors
+> were mechanical fixes plus twelve reasoned `#[allow]`s), and
+> `cargo test --all --all-targets` (230 passed). The probe still clears 17
+> waves and falls at 18, and the text frontend's `fight_interactive` path
+> steps through waves with no panic. A `PROTO_AUTOPLAY` wave-3 capture
+> confirms the loop renders as intended once the ease settles: the player and
+> foe sprites draw, a slain foe dims from its bright red to the corpse tint
+> (4934 bright px → 8253 dark px in the foe region as its HP bar empties), and
+> the side bars track health (the foe HP bar reads 72% while standing, 0% on
+> death).

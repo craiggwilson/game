@@ -21,6 +21,8 @@
 use bevy::camera::ScalingMode;
 use bevy::picking::Pickable;
 use bevy::picking::events::PointerClick;
+use bevy::picking::events::PointerOut;
+use bevy::picking::events::PointerOver;
 use bevy::picking::events::PointerPress;
 use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
@@ -29,7 +31,7 @@ use game::balance;
 use game::battle::BattleCombatant;
 use game::components::Slot;
 
-use crate::playback::{Layer, ManageFocus, Playback};
+use crate::playback::{Layer, ManageFocus, Playback, STRIKE_FLASH_SECS, Struck};
 use crate::run;
 use crate::sprites::Sprites;
 
@@ -132,6 +134,31 @@ const SLOT_SELECTED: Color = Color::srgb(0.26, 0.32, 0.4);
 const DRAG_LEGAL: Color = Color::srgb(0.35, 0.8, 0.45);
 const DRAG_ILLEGAL: Color = Color::srgb(0.5, 0.22, 0.22);
 
+// ===== mouse polish (tasks 6.2/6.3) =====
+/// The hover brightening: the base tint mixes toward white by this amount
+/// (design decision 2: the end-of-chain system brightens from the base).
+const HOVER_BRIGHTEN: f32 = 0.35;
+/// The strike flash's tint: the struck combatant's base mixes toward it by
+/// the flash's remaining strength as it decays (design decision 2).
+const FLASH_TINT: Color = Color::srgb(1.0, 0.45, 0.2);
+/// The bar fill's ease rate in fractions per second of real time (design
+/// decision 8: a readout, not a game event).
+const BAR_EASE_RATE: f32 = 4.0;
+
+// ===== between-rounds agency overlay =====
+/// The agency strip's backdrop: a band across the top of the center panel,
+/// leaving the battle stage below it visible and clickable (task 6.1: the
+/// strip replaces the full opaque backdrop, which hid the foes).
+const STEP_STRIP: (f32, f32, f32, f32) = (0.0, 197.0, 780.0, 230.0);
+/// The quick-slot rows' y centers: the belt above the pack, both below the
+/// foes' sprites.
+const STEP_SLOT_Y: [f32; 2] = [-104.0, -166.0];
+/// The quick slot's square size and the x the first slot of a row starts at.
+const STEP_SLOT: f32 = 40.0;
+const STEP_SLOT_X0: f32 = -370.0;
+/// The spacing between quick slots in a row.
+const STEP_SLOT_STEP: f32 = 52.0;
+
 /// Marks the root entities of the current battle's visuals.
 #[derive(Component)]
 pub struct BattleRoot;
@@ -139,6 +166,51 @@ pub struct BattleRoot;
 /// Marks the entities of one reward offer card (backdrop plus label).
 #[derive(Component)]
 pub struct OfferCard;
+
+/// A clickable reward card: the backdrop entity, keyed by the offer index —
+/// the same number the digit keys pick (task 6.1).
+#[derive(Component)]
+pub struct RewardCard {
+    /// The offer's index in the playback's offers.
+    index: usize,
+}
+
+/// The base tint a state-owned sprite composes from (design decision 2):
+/// the per-frame owners (`update_foes`, `update_button_states`) and the
+/// spawns write the base, and the end-of-chain tint system
+/// ([`update_tints`]) composes base + hover + strike flash into
+/// `Sprite.color`. Colors are never written incrementally.
+#[derive(Component)]
+pub struct BaseTint(Color);
+
+/// Marks the player's stage sprite, the strike flash's other target (task
+/// 6.3).
+#[derive(Component)]
+pub struct PlayerSprite;
+
+/// Toggled while the pointer is over a clickable (task 6.2): the end-of-chain
+/// tint system brightens the sprite from its base while it is on.
+#[derive(Component)]
+pub struct Hovered;
+
+/// Which list a between-rounds quick slot reads (task 6.1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StepQuickKind {
+    /// The battle belt's potion.
+    Belt,
+    /// The battle pack's carried item.
+    Pack,
+}
+
+/// A between-rounds quick slot on the agency stage: a battle belt potion or
+/// pack item, clickable during the pause (task 6.1).
+#[derive(Component)]
+pub struct StepQuickSlot {
+    /// Whether the slot is a belt potion or a pack item.
+    kind: StepQuickKind,
+    /// The potion or item's index in the battle's belt or pack.
+    index: usize,
+}
 
 /// Marks one enemy's sprite, keyed by the enemy's stable id.
 #[derive(Component)]
@@ -156,7 +228,9 @@ pub enum Owner {
     Foe(usize),
 }
 
-/// A bar's fill, sized and slid by the playback each frame.
+/// A bar's fill, sized and slid by the playback each frame; the displayed
+/// fraction eases toward the live target at a fixed real-time rate and snaps
+/// on a views-generation rebuild (task 6.3, design decision 8).
 #[derive(Component)]
 pub struct BarFill {
     /// Bar center x at full width.
@@ -165,6 +239,8 @@ pub struct BarFill {
     layer: Layer,
     /// Which combatant the bar reads.
     owner: Owner,
+    /// The fraction currently displayed, eased toward the target each frame.
+    shown: f32,
     /// Bar width in pixels.
     width: f32,
 }
@@ -274,10 +350,6 @@ pub enum ButtonAction {
     /// Shows or hides the battle log.
     Log,
 }
-
-/// Marks a button's backdrop so the state system can light the active one.
-#[derive(Component)]
-pub struct ButtonBg;
 
 /// Marks the bottom panel's backdrop and log text so the log toggle hides
 /// them together.
@@ -461,11 +533,14 @@ pub fn sync_overlay(
 ) {
     let kind = overlay_kind(&playback);
     // The inventory overlay rebuilds whenever its generation bumps (the doll,
-    // pack, belt, selection, or notice changed); the banners rebuild only on
-    // a kind change and follow the playback's banner string between them.
+    // pack, belt, selection, or notice changed), and the agency overlay
+    // whenever a between-rounds action changed the belt, the pack, the
+    // selection, or the notice; the banners rebuild only on a kind change
+    // and follow the playback's banner string between them.
     let generation = match kind {
         OverlayKind::Inventory(_) => playback.inventory_generation(),
-        OverlayKind::None | OverlayKind::Step | OverlayKind::Done => 0,
+        OverlayKind::Step => playback.step_generation(),
+        OverlayKind::None | OverlayKind::Done => 0,
     };
     let key = (kind, generation);
     if *shown != key {
@@ -478,9 +553,8 @@ pub fn sync_overlay(
             OverlayKind::Inventory(interactive) => {
                 spawn_inventory_overlay(&mut commands, &playback, &sprites, interactive);
             }
-            OverlayKind::Step | OverlayKind::Done => {
-                spawn_banner_overlay(&mut commands, &playback);
-            }
+            OverlayKind::Step => spawn_step_overlay(&mut commands, &playback, &sprites),
+            OverlayKind::Done => spawn_banner_overlay(&mut commands, &playback),
         }
     } else if matches!(kind, OverlayKind::Step | OverlayKind::Done) {
         let banner = &playback.banner;
@@ -529,7 +603,7 @@ fn overlay_kind(playback: &Playback) -> OverlayKind {
 }
 
 /// Spawns the center overlay's banner: an opaque backdrop and the banner
-/// text (the between-rounds pause and the epilogue).
+/// text (the end-of-run epilogue).
 fn spawn_banner_overlay(commands: &mut Commands, playback: &Playback) {
     let (cx, cy, width, height) = CENTER_PANEL;
     commands.spawn((
@@ -555,27 +629,241 @@ fn spawn_banner_overlay(commands: &mut Commands, playback: &Playback) {
     ));
 }
 
-/// Tints each foe's sprite: white while the battle still holds it standing,
-/// the dimmed fallen tint once it has fallen.
-pub fn update_foes(mut sprites: Query<(&FoeSprite, &mut Sprite)>, playback: Res<Playback>) {
-    for (foe, mut sprite) in &mut sprites {
+/// Spawns the between-rounds agency overlay (task 6.1): an opaque strip
+/// along the top of the center panel carrying the banner, and clickable
+/// belt and pack quick slots on the stage below it. The strip leaves the
+/// battle stage visible — the standing foes stay clickable for designation —
+/// where the full opaque backdrop hid them.
+fn spawn_step_overlay(commands: &mut Commands, playback: &Playback, sprites: &Sprites) {
+    let (cx, cy, width, height) = STEP_STRIP;
+    commands.spawn((
+        Overlay,
+        Sprite {
+            color: OVERLAY_COLOR,
+            custom_size: Some(Vec2::new(width, height)),
+            ..default()
+        },
+        Transform::from_xyz(cx, cy, 10.0),
+    ));
+    commands.spawn((
+        Overlay,
+        OverlayLabel,
+        Text2d(playback.banner.clone()),
+        TextFont {
+            // Font 10: the banner runs to ~17 lines at its fullest (three
+            // foes, a full belt and pack, a notice), and the strip must
+            // hold every line without spilling onto the stage.
+            font_size: FontSize::Px(10.0),
+            ..default()
+        },
+        TextColor(TEXT_OVERLAY),
+        Anchor::TOP_LEFT,
+        Transform::from_xyz(cx - width / 2.0 + 16.0, cy + height / 2.0 - 12.0, 11.0),
+    ));
+    spawn_step_quick_slots(commands, playback, sprites);
+}
+
+/// Spawns the agency overlay's quick slots on the stage: the battle belt's
+/// potions (click to queue while autobattling, to drink while stepping) and
+/// — setting off only, mirroring the banner's pack lines — the battle pack's
+/// carried items (click to select and fire). The selected slot wears the
+/// same selected tint the manage overlay's slots use.
+fn spawn_step_quick_slots(commands: &mut Commands, playback: &Playback, sprites: &Sprites) {
+    let Some(battle) = playback.battle() else {
+        return;
+    };
+    let autobattle = playback.autobattle();
+    let belt_y = STEP_SLOT_Y[0];
+    spawn_overlay_text(
+        commands,
+        if autobattle {
+            "BELT — click a potion to queue it"
+        } else {
+            "BELT — click a potion to drink it"
+        },
+        (STEP_SLOT_X0, belt_y + STEP_SLOT / 2.0 + 4.0),
+        10.0,
+        TEXT_DIM,
+    );
+    for (index, potion) in battle.player.potions.iter().enumerate() {
+        let x = STEP_SLOT_X0 + STEP_SLOT / 2.0 + u16_to_f32(index) * STEP_SLOT_STEP;
+        let selected = !autobattle && index == playback.belt_selected();
+        spawn_step_slot(
+            commands,
+            sprites.potion(potion.id).clone(),
+            StepQuickKind::Belt,
+            index,
+            x,
+            belt_y,
+            selected,
+        );
+    }
+    // Firing is agency-only (design decision 3), so the pack row mirrors the
+    // banner's pack lines: setting off only.
+    if autobattle {
+        return;
+    }
+    let pack_y = STEP_SLOT_Y[1];
+    spawn_overlay_text(
+        commands,
+        "PACK — click an item to fire it",
+        (STEP_SLOT_X0, pack_y + STEP_SLOT / 2.0 + 4.0),
+        10.0,
+        TEXT_DIM,
+    );
+    if battle.player.pack.is_empty() {
+        spawn_overlay_text(
+            commands,
+            "(nothing carried)",
+            (STEP_SLOT_X0 + 16.0, pack_y),
+            10.0,
+            TEXT_DIM,
+        );
+        return;
+    }
+    for (index, item) in battle.player.pack.iter().enumerate() {
+        let x = STEP_SLOT_X0 + STEP_SLOT / 2.0 + u16_to_f32(index) * STEP_SLOT_STEP;
+        let selected = index == playback.pack_selected();
+        spawn_step_slot(
+            commands,
+            sprites.item(item.archetype).clone(),
+            StepQuickKind::Pack,
+            index,
+            x,
+            pack_y,
+            selected,
+        );
+    }
+}
+
+/// Spawns one quick slot: the clickable backdrop with its base tint, and the
+/// potion's or item's icon inside it (task 6.1).
+fn spawn_step_slot(
+    commands: &mut Commands,
+    image: Handle<Image>,
+    kind: StepQuickKind,
+    index: usize,
+    x: f32,
+    y: f32,
+    selected: bool,
+) {
+    commands.spawn((
+        Overlay,
+        Pickable::default(),
+        StepQuickSlot { kind, index },
+        BaseTint(if selected { SLOT_SELECTED } else { SLOT_COLOR }),
+        Sprite {
+            color: if selected { SLOT_SELECTED } else { SLOT_COLOR },
+            custom_size: Some(Vec2::new(STEP_SLOT, STEP_SLOT)),
+            ..default()
+        },
+        Transform::from_xyz(x, y, 12.0),
+    ));
+    commands.spawn((
+        Overlay,
+        Sprite {
+            image,
+            color: Color::WHITE,
+            custom_size: Some(Vec2::new(STEP_SLOT - 6.0, STEP_SLOT - 6.0)),
+            ..default()
+        },
+        Transform::from_xyz(x, y, 13.0),
+    ));
+}
+
+/// Tints each foe's base: white while the battle still holds it standing,
+/// the dimmed fallen tint once it has fallen. The base is what the
+/// end-of-chain tint system composes with hover and flash (design decision
+/// 2), so this system owns the base alone.
+pub fn update_foes(mut foes: Query<(&FoeSprite, &mut BaseTint)>, playback: Res<Playback>) {
+    for (foe, mut tint) in &mut foes {
         let standing = playback.battle().is_some_and(|battle| {
             battle
                 .enemies
                 .iter()
                 .any(|enemy| enemy.id == foe.id && enemy.combatant.health.current > 0)
         });
-        sprite.color = if standing { Color::WHITE } else { FALLEN_TINT };
+        tint.0 = if standing { Color::WHITE } else { FALLEN_TINT };
     }
 }
 
-/// Slides and shrinks each bar fill to match the live battle's values; a
-/// fill whose owner the battle has collected reads fully depleted.
-pub fn update_bars(mut fills: Query<(&BarFill, &mut Transform)>, playback: Res<Playback>) {
-    for (bar, mut transform) in &mut fills {
-        let fraction = bar_values(&playback, &bar.owner, bar.layer).map_or(0.0, fraction);
-        transform.scale.x = fraction;
-        transform.translation.x = bar.base_x - bar.width * (1.0 - fraction) / 2.0;
+/// Toggles the [`Hovered`] marker from the picking stack's over/out events
+/// (task 6.2): the end-of-chain tint system brightens a sprite from its base
+/// while the marker is on, and restores it when the pointer leaves. Only
+/// [`Pickable`] entities ever receive these events, so a non-clickable sprite
+/// is never marked.
+pub fn update_hover(
+    mut over: MessageReader<PointerOver>,
+    mut out: MessageReader<PointerOut>,
+    mut commands: Commands,
+) {
+    for event in over.read() {
+        commands.entity(event.entity).insert(Hovered);
+    }
+    for event in out.read() {
+        commands.entity(event.entity).remove::<Hovered>();
+    }
+}
+
+/// Composes every state-owned sprite's final color at the end of the chain
+/// (design decision 2, fixed order): the base tint the per-frame owners
+/// wrote, brightened toward white while hovered, then mixed toward the strike
+/// flash's tint by the flash's remaining strength while playback's flash is
+/// live. The scene resolves nothing — the base, the hover, and the flash all
+/// come from the owners and the playback, and the flash only ever tints the
+/// struck combatant inside a battle.
+pub fn update_tints(
+    mut tints: Query<(
+        Entity,
+        &BaseTint,
+        &mut Sprite,
+        Option<&FoeSprite>,
+        Option<&PlayerSprite>,
+    )>,
+    hovered: Query<&Hovered>,
+    playback: Res<Playback>,
+) {
+    let flash = playback.strike_flash();
+    // The struck combatant's flash strength, if any: the remaining seconds
+    // over the flash's full duration, clamped to the tint's mix range.
+    let flash_strength = flash.map_or(0.0, |(_, remaining)| {
+        (remaining / STRIKE_FLASH_SECS).clamp(0.0, 1.0)
+    });
+    for (entity, base, mut sprite, foe, player) in &mut tints {
+        let mut color = base.0;
+        if hovered.contains(entity) {
+            color = color.mix(&Color::WHITE, HOVER_BRIGHTEN);
+        }
+        let struck = match (foe, player) {
+            (Some(foe), _) => flash.is_some_and(|(struck, _)| struck == Struck::Foe(foe.id)),
+            (None, Some(_)) => flash.is_some_and(|(struck, _)| struck == Struck::Player),
+            (None, None) => false,
+        };
+        if struck {
+            color = color.mix(&FLASH_TINT, flash_strength);
+        }
+        sprite.color = color;
+    }
+}
+
+/// Eases each bar fill toward the live battle's values at a fixed real-time
+/// rate, settling exactly on the target (task 6.3, design decision 8: a
+/// readout, not a game event); a fill whose owner the battle has collected
+/// reads fully depleted.
+pub fn update_bars(
+    mut fills: Query<(&mut BarFill, &mut Transform)>,
+    time: Res<Time>,
+    playback: Res<Playback>,
+) {
+    let step = BAR_EASE_RATE * time.delta_secs();
+    for (mut bar, mut transform) in &mut fills {
+        let target = bar_values(&playback, &bar.owner, bar.layer).map_or(0.0, fraction);
+        // Ease at the fixed rate, closing the whole gap inside one step so
+        // the fill settles at the exact fraction.
+        let delta = target - bar.shown;
+        bar.shown += delta.clamp(-step, step);
+        transform.scale.x = bar.shown;
+        transform.translation.x = bar.base_x - bar.width * (1.0 - bar.shown) / 2.0;
     }
 }
 
@@ -719,7 +1007,7 @@ fn foe_x(index: usize, count: usize) -> f32 {
 /// Spawns the player, the enemies, and the side panels' bars and names.
 fn spawn_battlers(commands: &mut Commands, playback: &Playback, sprites: &Sprites) {
     spawn_center_units(commands, playback, sprites);
-    spawn_player_side(commands);
+    spawn_player_side(commands, playback);
     spawn_foe_sides(commands, playback);
 }
 
@@ -741,13 +1029,29 @@ fn spawn_center_units(commands: &mut Commands, playback: &Playback, sprites: &Sp
     }
 }
 
-/// Spawns one combatant's pixel-art sprite in the center stage.
+/// Spawns one combatant's pixel-art sprite in the center stage. A foe is
+/// clickable — the agency pause's designation target (task 6.1) — and both
+/// the foe and the player carry a base tint the end-of-chain system composes
+/// with hover and the strike flash (design decision 2).
 fn spawn_unit_sprite(commands: &mut Commands, image: Handle<Image>, x: f32, foe: Option<usize>) {
     let transform = Transform::from_xyz(x, UNIT_Y, 0.0);
     if let Some(id) = foe {
-        commands.spawn((BattleRoot, FoeSprite { id }, unit_sprite(image), transform));
+        commands.spawn((
+            BattleRoot,
+            FoeSprite { id },
+            Pickable::default(),
+            BaseTint(Color::WHITE),
+            unit_sprite(image),
+            transform,
+        ));
     } else {
-        commands.spawn((BattleRoot, unit_sprite(image), transform));
+        commands.spawn((
+            BattleRoot,
+            PlayerSprite,
+            BaseTint(Color::WHITE),
+            unit_sprite(image),
+            transform,
+        ));
     }
 }
 
@@ -763,10 +1067,11 @@ fn unit_sprite(image: Handle<Image>) -> Sprite {
 }
 
 /// Spawns the player's name and bars in the left panel.
-fn spawn_player_side(commands: &mut Commands) {
+fn spawn_player_side(commands: &mut Commands, playback: &Playback) {
     spawn_side_name(commands, "You", LEFT_NAME_X, LEFT_NAME_Y, None);
     spawn_side_bar(
         commands,
+        playback,
         Owner::Player,
         LEFT_BAR_X,
         LEFT_HP_Y,
@@ -774,6 +1079,7 @@ fn spawn_player_side(commands: &mut Commands) {
     );
     spawn_side_bar(
         commands,
+        playback,
         Owner::Player,
         LEFT_BAR_X,
         LEFT_PHY_Y,
@@ -781,6 +1087,7 @@ fn spawn_player_side(commands: &mut Commands) {
     );
     spawn_side_bar(
         commands,
+        playback,
         Owner::Player,
         LEFT_BAR_X,
         LEFT_MAG_Y,
@@ -799,9 +1106,30 @@ fn spawn_foe_sides(commands: &mut Commands, playback: &Playback) {
         let y_base = RIGHT_FIRST_Y - offset;
         let owner = Owner::Foe(foe.id);
         spawn_side_name(commands, foe.entry.name, RIGHT_NAME_X, y_base, Some(foe.id));
-        spawn_side_bar(commands, owner, RIGHT_BAR_X, y_base - 30.0, Layer::Health);
-        spawn_side_bar(commands, owner, RIGHT_BAR_X, y_base - 58.0, Layer::Physical);
-        spawn_side_bar(commands, owner, RIGHT_BAR_X, y_base - 86.0, Layer::Magical);
+        spawn_side_bar(
+            commands,
+            playback,
+            owner,
+            RIGHT_BAR_X,
+            y_base - 30.0,
+            Layer::Health,
+        );
+        spawn_side_bar(
+            commands,
+            playback,
+            owner,
+            RIGHT_BAR_X,
+            y_base - 58.0,
+            Layer::Physical,
+        );
+        spawn_side_bar(
+            commands,
+            playback,
+            owner,
+            RIGHT_BAR_X,
+            y_base - 86.0,
+            Layer::Magical,
+        );
     }
 }
 
@@ -826,9 +1154,19 @@ fn spawn_side_name(commands: &mut Commands, name: &str, x: f32, y: f32, foe: Opt
     ));
 }
 
-/// Spawns one side-panel bar: backdrop, fill, and numeric label.
-fn spawn_side_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: Layer) {
+/// Spawns one side-panel bar: backdrop, fill, and numeric label. The fill's
+/// displayed fraction starts at the live target — a views-generation rebuild
+/// snaps the bar (task 6.3, design decision 8).
+fn spawn_side_bar(
+    commands: &mut Commands,
+    playback: &Playback,
+    owner: Owner,
+    x: f32,
+    y: f32,
+    layer: Layer,
+) {
     let center_x = x + SIDE_BAR_WIDTH / 2.0;
+    let shown = bar_values(playback, &owner, layer).map_or(0.0, fraction);
     commands.spawn((
         BattleRoot,
         Sprite {
@@ -844,6 +1182,7 @@ fn spawn_side_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: 
             base_x: center_x,
             layer,
             owner,
+            shown,
             width: SIDE_BAR_WIDTH,
         },
         Sprite {
@@ -899,15 +1238,21 @@ fn spawn_reward(commands: &mut Commands, playback: &Playback) {
 }
 
 /// Spawns one offer card: a rarity-tinted backdrop plus its key, tier, name,
-/// and blurb, left-aligned inside the card.
+/// and blurb, left-aligned inside the card. The backdrop is clickable — it
+/// picks the offer, the same path the digit keys take (task 6.1) — and
+/// carries the rarity tint as its base for the hover brightening (task 6.2).
 fn spawn_offer_card(commands: &mut Commands, index: usize, offer: &game::reward::RewardChoice) {
     let offset = f32::from(u16::try_from(index).unwrap_or_default()) * CARD_STEP;
     let y = CARD_FIRST_Y - offset;
     let tier = run::tier_label(offer);
+    let rarity = rarity_color(tier);
     commands.spawn((
         OfferCard,
+        RewardCard { index },
+        Pickable::default(),
+        BaseTint(rarity),
         Sprite {
-            color: rarity_color(tier),
+            color: rarity,
             custom_size: Some(Vec2::new(CARD_WIDTH, CARD_HEIGHT)),
             ..default()
         },
@@ -1042,14 +1387,16 @@ fn spawn_doll(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
             .nth(*pair);
         let is_selected = found
             .is_some_and(|(_, item)| selected.is_some_and(|selected| std::ptr::eq(selected, item)));
+        let base = if is_selected {
+            SLOT_SELECTED
+        } else {
+            SLOT_COLOR
+        };
         let mut background = commands.spawn((
             Overlay,
+            BaseTint(base),
             Sprite {
-                color: if is_selected {
-                    SLOT_SELECTED
-                } else {
-                    SLOT_COLOR
-                },
+                color: base,
                 custom_size: Some(Vec2::new(DOLL_CELL.0, DOLL_CELL.1)),
                 ..default()
             },
@@ -1114,11 +1461,13 @@ fn spawn_pack(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
         let x = 16.0 + PACK_SLOT / 2.0 + u16_to_f32(index % 4) * (PACK_SLOT + 10.0);
         let y = 236.0 - u16_to_f32(index / 4) * (PACK_SLOT + 10.0);
         let selected = focused && index == playback.manage_selected();
+        let base = if selected { SLOT_SELECTED } else { SLOT_COLOR };
         let mut slot = commands.spawn((
             Overlay,
             PackSlot { index },
+            BaseTint(base),
             Sprite {
-                color: if selected { SLOT_SELECTED } else { SLOT_COLOR },
+                color: base,
                 custom_size: Some(Vec2::new(PACK_SLOT, PACK_SLOT)),
                 ..default()
             },
@@ -1161,11 +1510,13 @@ fn spawn_belt(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
         let x = 16.0 + BELT_SLOT / 2.0 + u16_to_f32(index) * (BELT_SLOT + 12.0);
         let y = -50.0;
         let selected = focused && index == playback.manage_selected();
+        let base = if selected { SLOT_SELECTED } else { SLOT_COLOR };
         commands.spawn((
             Overlay,
             BeltSlot { index },
+            BaseTint(base),
             Sprite {
-                color: if selected { SLOT_SELECTED } else { SLOT_COLOR },
+                color: base,
                 custom_size: Some(Vec2::new(BELT_SLOT, BELT_SLOT)),
                 ..default()
             },
@@ -1190,6 +1541,7 @@ fn spawn_autobattle_chip(commands: &mut Commands, playback: &Playback, interacti
     let mut entity = commands.spawn((
         Overlay,
         AutobattleChip,
+        BaseTint(SLOT_COLOR),
         Sprite {
             color: SLOT_COLOR,
             custom_size: Some(Vec2::new(170.0, 26.0)),
@@ -1254,8 +1606,8 @@ fn spawn_buttons(commands: &mut Commands) {
 fn spawn_button(commands: &mut Commands, action: ButtonAction, label: &str, x: f32, width: f32) {
     commands.spawn((
         UiButton { action },
-        ButtonBg,
         Pickable::default(),
+        BaseTint(BUTTON_COLOR),
         Sprite {
             color: BUTTON_COLOR,
             custom_size: Some(Vec2::new(width, BUTTON_HEIGHT)),
@@ -1272,13 +1624,17 @@ fn spawn_button(commands: &mut Commands, action: ButtonAction, label: &str, x: f
     ));
 }
 
-/// Dispatches button clicks and autobattle-chip clicks to the playback
-/// (design decision 7: the scene resolves nothing, and every path calls the
-/// same playback methods the keys call).
+/// Dispatches button clicks, autobattle-chip clicks, reward-card picks, foe
+/// designations, and agency quick slots to the playback (design decision 7:
+/// the scene resolves nothing, and every path calls the same playback methods
+/// the keys call).
 pub fn handle_ui_clicks(
     mut clicks: MessageReader<PointerClick>,
     buttons: Query<&UiButton>,
     chips: Query<&AutobattleChip>,
+    cards: Query<&RewardCard>,
+    foes: Query<&FoeSprite>,
+    quick_slots: Query<&StepQuickSlot>,
     mut playback: ResMut<Playback>,
 ) {
     for click in clicks.read() {
@@ -1291,6 +1647,55 @@ pub fn handle_ui_clicks(
             }
         } else if chips.get(click.entity).is_ok() {
             playback.toggle_autobattle();
+        } else if let Ok(card) = cards.get(click.entity) {
+            playback.pick_reward(card.index);
+        } else if let Ok(foe) = foes.get(click.entity) {
+            // A designation takes a formation position, and the formation
+            // shifts as the fallen drop out (task 6.1): translate the click's
+            // enemy id to the position the digit keys use, and ignore a click
+            // on an id the battle no longer holds.
+            if let Some(index) = playback
+                .battle()
+                .and_then(|battle| battle.enemies.iter().position(|enemy| enemy.id == foe.id))
+            {
+                playback.step_designate(index);
+            }
+        } else if let Ok(slot) = quick_slots.get(click.entity) {
+            click_step_slot(&mut playback, slot);
+        }
+    }
+}
+
+/// Routes a between-rounds quick slot click to the same playback methods the
+/// keys call (task 6.1): a belt slot queues its potion while autobattling
+/// (`step_queue`, the digit keys' path) or selects it and drinks while
+/// stepping (`move_belt_selection` + `drink_step_selected`, the `↑`/`↓` + `P`
+/// paths); a pack slot cycles the fire selection onto it
+/// (`cycle_pack_selection`, the `Tab` path) and fires (`step_fire`, the `F`
+/// path).
+fn click_step_slot(playback: &mut Playback, slot: &StepQuickSlot) {
+    match slot.kind {
+        StepQuickKind::Belt => {
+            if playback.autobattle() {
+                playback.step_queue(slot.index);
+            } else {
+                let delta = slot.index as i32 - playback.belt_selected() as i32;
+                playback.move_belt_selection(delta);
+                playback.drink_step_selected();
+            }
+        }
+        StepQuickKind::Pack => {
+            // Cycle the selection onto the clicked item — `Tab`'s path — up
+            // to the pack's length, so a stale slot cannot spin the wrap.
+            let len = playback
+                .battle()
+                .map_or(0, |battle| battle.player.pack.len());
+            let mut guard = 0;
+            while playback.pack_selected() != slot.index && guard < len {
+                playback.cycle_pack_selection();
+                guard += 1;
+            }
+            playback.step_fire();
         }
     }
 }
@@ -1452,12 +1857,10 @@ fn spawn_drag_outline(
 
 /// Lights the active button: the pause button while paused, the matching
 /// speed button, the inventory button while the overlay is raised, and the
-/// log button while the log shows.
-pub fn update_button_states(
-    mut bgs: Query<(&UiButton, &mut Sprite), With<ButtonBg>>,
-    playback: Res<Playback>,
-) {
-    for (button, mut sprite) in &mut bgs {
+/// log button while the log shows. It writes the base tint the end-of-chain
+/// system composes with the hover brightening (design decision 2).
+pub fn update_button_states(mut bgs: Query<(&UiButton, &mut BaseTint)>, playback: Res<Playback>) {
+    for (button, mut tint) in &mut bgs {
         let active = match button.action {
             ButtonAction::Pause => playback.paused,
             ButtonAction::Speed(speed) => (playback.speed - speed).abs() < f32::EPSILON,
@@ -1470,7 +1873,7 @@ pub fn update_button_states(
             }
             ButtonAction::Log => playback.log_visible(),
         };
-        sprite.color = if active { BUTTON_ACTIVE } else { BUTTON_COLOR };
+        tint.0 = if active { BUTTON_ACTIVE } else { BUTTON_COLOR };
     }
 }
 

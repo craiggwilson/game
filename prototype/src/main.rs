@@ -73,6 +73,7 @@ fn main() {
                 input::handle_input,
                 playback::advance_playback,
                 auto_play,
+                agency_hook,
                 inventory_hook,
                 scene::sync_visuals,
                 scene::sync_offer_cards,
@@ -91,6 +92,18 @@ fn main() {
                 playback_logger,
             )
                 .chain(),
+        )
+        // The mouse polish runs after the base-tint owners (design decision
+        // 2): the hover toggle reads the picking events and flips the marker,
+        // and the end-of-chain tint system composes base + hover + strike
+        // flash into each sprite's color. Ordered after the two systems that
+        // write the base tint so they never fight over `Sprite.color`.
+        .add_systems(
+            Update,
+            (scene::update_hover, scene::update_tints)
+                .chain()
+                .after(scene::update_foes)
+                .after(scene::update_button_states),
         )
         .run();
 }
@@ -202,6 +215,24 @@ fn auto_play(mut playback: ResMut<playback::Playback>) {
         playback.pick_reward(0);
     } else if playback.in_manage() {
         playback.finish_manage();
+    }
+}
+
+/// Opens the between-rounds agency overlay when `PROTO_AGENCY` is set: it
+/// arms the belt pause while a battle is underway, so the next round boundary
+/// that leaves the fight `Ongoing` enters the `StepWait` pause. Autoplay does
+/// not press `Enter` there, so the run waits on the agency overlay — a capture
+/// run can then inspect the between-rounds layout (the strip, the standing
+/// foes, and the belt/pack quick slots) without keyboard focus. The same
+/// family as `PROTO_LOG`, `PROTO_SHOT`, and `PROTO_INVENTORY`; it is inert
+/// without the env var, so the plain `PROTO_AUTOPLAY` wave-progression run is
+/// unaffected.
+fn agency_hook(mut playback: ResMut<playback::Playback>) {
+    if std::env::var("PROTO_AGENCY").is_err() {
+        return;
+    }
+    if playback.has_battle() && !playback.awaiting_step() && !playback.done {
+        playback.request_belt_pause();
     }
 }
 

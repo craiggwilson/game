@@ -48,6 +48,19 @@ const STRIKE_SECS: f32 = STRIKE_PAUSE_MS as f32 / 1000.0;
 const ROUND_END_SECS: f32 = ROUND_PAUSE_MS as f32 / 1000.0;
 /// Pause on the battle result, in seconds.
 const BATTLE_END_SECS: f32 = 0.9;
+/// The strike flash's duration in seconds: the struck combatant's tint
+/// decays from full to none across it (task 6.3, design decision 8).
+pub const STRIKE_FLASH_SECS: f32 = 0.25;
+
+/// Which combatant the strike flash struck (task 6.3), resolved from the
+/// strike's target at the moment it lands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Struck {
+    /// The player.
+    Player,
+    /// The enemy with this id.
+    Foe(usize),
+}
 
 /// Where a dragged carried item can drop and whether the core accepts it,
 /// computed from the itemization rules on drag start (design decision 5).
@@ -173,6 +186,10 @@ pub struct Playback {
     run: Run,
     /// The current encounter, generated from the wave index.
     stage: Stage,
+    /// Bumped whenever the between-rounds agency overlay must be rebuilt:
+    /// any between-rounds action changed the belt, the pack, the selection,
+    /// or the banner (task 6.1's scene sync key).
+    step_generation: u32,
     /// The between-rounds pause's last action or rejection notice.
     step_notice: String,
     /// How the last resolved round of a stepped battle left the fight
@@ -181,6 +198,11 @@ pub struct Playback {
     step_outcome: RoundOutcome,
     /// Playback speed factor set by the keyboard.
     pub speed: f32,
+    /// Seconds left on the strike flash, decayed with the real-time clock
+    /// (task 6.3, design decision 7: the timer lives here).
+    strike_flash: f32,
+    /// The combatant the last strike landed on, while its flash is live.
+    struck: Option<Struck>,
     /// Bumped whenever the battle visuals must be rebuilt or cleared.
     pub views_generation: u32,
     /// The 1-based index of the wave being played.
@@ -226,9 +248,12 @@ impl Playback {
             pre_signature: 0,
             run,
             stage,
+            step_generation: 0,
             step_notice: String::new(),
             step_outcome: RoundOutcome::Ongoing,
             speed: 1.0,
+            strike_flash: 0.0,
+            struck: None,
             views_generation: 0,
             wave_index: 1,
         }
@@ -237,6 +262,15 @@ impl Playback {
 
 /// Advances the playback clock and steps the state machine as phases expire.
 pub fn advance_playback(time: Res<Time>, mut playback: ResMut<Playback>) {
+    // The strike flash is a real-time readout (design decision 8), so it
+    // decays even while the clock is frozen or the run is done.
+    if playback.strike_flash > 0.0 {
+        playback.strike_flash -= time.delta_secs();
+        if playback.strike_flash <= 0.0 {
+            playback.strike_flash = 0.0;
+            playback.struck = None;
+        }
+    }
     if playback.paused || playback.done {
         return;
     }
@@ -479,6 +513,18 @@ impl Playback {
     /// (design decisions 1/4a, `combat-agency`).
     pub const fn awaiting_step(&self) -> bool {
         matches!(self.phase, Phase::StepWait)
+    }
+
+    /// The belt position the between-rounds pause selects, for the agency
+    /// overlay's belt quick slots (task 6.1).
+    pub const fn belt_selected(&self) -> usize {
+        self.belt_selected
+    }
+
+    /// The pack item the between-rounds pause selects for firing, for the
+    /// agency overlay's pack quick slots (task 6.1).
+    pub const fn pack_selected(&self) -> usize {
+        self.pack_selected
     }
 
     /// The autobattle setting the current and next battles read (design
@@ -756,9 +802,17 @@ impl Playback {
     }
 
     /// Rebuilds the between-rounds banner so it reads the latest battle
-    /// state.
+    /// state, and bumps the agency overlay's rebuild generation (task 6.1):
+    /// every between-rounds action changed the belt, the pack, the
+    /// selection, or the notice.
     fn refresh_step_banner(&mut self) {
         self.banner = step_banner(self);
+        self.step_generation += 1;
+    }
+
+    /// The agency overlay's rebuild generation, for the scene's sync key.
+    pub const fn step_generation(&self) -> u32 {
+        self.step_generation
     }
 
     /// Generates the current wave's encounter and starts the battle,
@@ -782,6 +836,10 @@ impl Playback {
         self.step_notice.clear();
         self.log.clear();
         self.banner.clear();
+        // A fresh fight never opens mid-flash: clear any strike flash the
+        // previous one left live (task 6.3).
+        self.strike_flash = 0.0;
+        self.struck = None;
         self.battle = Some(battle);
         self.views_generation += 1;
         self.phase = Phase::RoundHeader;
@@ -817,6 +875,12 @@ impl Playback {
         };
         match outcome {
             StepOutcome::Exchange(event) => {
+                // A strike event tints the combatant it landed on while the
+                // flash is live (task 6.3); poison ticks are strike events
+                // too, so they flash the poisoned combatant as well.
+                if let StepEvent::Strike(strike) = &event {
+                    self.set_strike_flash(&strike.target);
+                }
                 self.push_log(step_line(&event));
                 self.clock = STRIKE_SECS;
             }
@@ -833,6 +897,22 @@ impl Playback {
                 self.clock = ROUND_END_SECS;
             }
         }
+    }
+
+    /// Records the strike flash on the combatant the strike landed on (task
+    /// 6.3, design decision 7): the flash timer lives here and decays with
+    /// `Res<Time>` in [`advance_playback`]. A strike on the player is named
+    /// [`PLAYER_SOURCE`]; an enemy's target is its formation name.
+    fn set_strike_flash(&mut self, target: &str) {
+        self.struck = if target == PLAYER_SOURCE {
+            Some(Struck::Player)
+        } else {
+            self.battle
+                .as_ref()
+                .and_then(|battle| battle.enemies.iter().find(|foe| foe.entry.name == target))
+                .map(|foe| Struck::Foe(foe.id))
+        };
+        self.strike_flash = STRIKE_FLASH_SECS;
     }
 
     /// Moves to the next round, or to the battle result once the fight ends.
@@ -903,6 +983,10 @@ impl Playback {
             self.enter_epilogue();
             return;
         };
+        // The fight is over: a live flash dies with it, so nothing outside a
+        // battle ever flashes (task 6.3).
+        self.strike_flash = 0.0;
+        self.struck = None;
         run::carry_back(&mut self.run, battle);
         // The fight is over and its trace is gone, so rebuild the visuals to
         // clear the combatants and side bars: without this the reward phase
@@ -972,6 +1056,16 @@ impl Playback {
     /// of the combatants (design decision 5, `incremental-battle-stepping`).
     pub const fn battle(&self) -> Option<&Battle> {
         self.battle.as_ref()
+    }
+
+    /// The struck combatant and the flash's remaining seconds while the
+    /// strike flash is live, for the scene's end-of-chain tint (task 6.3,
+    /// design decision 7: the timer lives in playback).
+    pub fn strike_flash(&self) -> Option<(Struck, f32)> {
+        match self.struck {
+            Some(struck) if self.strike_flash > 0.0 => Some((struck, self.strike_flash)),
+            _ => None,
+        }
     }
 
     /// The manage phase's focused list, for the doll overlay's highlights.

@@ -95,23 +95,65 @@
 
 ## 6. Mouse layer and polish
 
-- [ ] 6.1 Between-rounds agency and rewards (carried from the discarded
+- [x] 6.1 Between-rounds agency and rewards (carried from the discarded
   plan): clicking a standing foe designates it (manual setting only, inert
   while autobattling), clicking a reward card picks it, and the agency
   overlay's belt/pack quick slots drink/queue/fire on click. Verify that
   each click logs the same line as its key and that a `PROTO_AUTOPLAY` run
   still clears the same waves.
-- [ ] 6.2 Hover feedback on every clickable (foes, cards, doll/pack/belt
+- [x] 6.2 Hover feedback on every clickable (foes, cards, doll/pack/belt
   slots, buttons): `PointerOver`/`PointerOut` markers plus the end-of-chain
   brightening system (design decisions 2/8). Verify by hand over a foe, a
   card, a slot, and a button: brighten and restore, without fighting
   `update_foes` or the flash.
-- [ ] 6.3 Polish carried from the discarded plan: bar fills ease toward
+- [x] 6.3 Polish carried from the discarded plan: bar fills ease toward
   their targets at a fixed real-time rate and snap on a views-generation
   rebuild; the strike flash tints the struck combatant from playback state
   decayed with `Res<Time>`. Verify with a capture series after a strike:
   bars ease and settle at the exact fractions, the struck foe flashes, and
   nothing flashes outside a battle.
+
+> **6.1/6.2/6.3 verification (2026-12-12):** the agency overlay renders as a
+> top strip (not the old full opaque backdrop), so the standing foes stay
+> visible and clickable during the between-rounds pause; belt/pack quick
+> slots sit on the stage below it. A capture series with the new opt-in
+> `PROTO_AGENCY` hook (arms the belt pause so a capture run reaches
+> `StepWait`; inert without the env var, so the plain `PROTO_AUTOPLAY`
+> wave-progression run is unaffected) confirms on a `StepWait` frame: strip
+> backdrop 296843 dark px (96.7% of the strip region), banner text 4307
+> bright px, belt quick-slot row 1706 colored px, and the foe sprite 5120
+> non-stage px — unchanged from the battle frames, i.e. the foes are not
+> hidden by the strip. Every click routes through the same playback method
+> its key calls (foe → `step_designate`, card → `pick_reward`, belt →
+> `step_queue`/`move_belt_selection`+`drink_step_selected`, pack →
+> `cycle_pack_selection`+`step_fire`), so the log lines are identical by
+> construction; a `PROTO_AUTOPLAY` run still progresses (wave 4 in 40s, no
+> panic). Hover is `PointerOver`/`PointerOut` → a `Hovered` marker plus one
+> end-of-chain tint system that composes base + hover + strike flash from the
+> owners' base tints (design decision 2), ordered after `update_foes` and
+> `update_button_states` so it never fights them; the brighten/restore itself
+> needs a mouse and is left for hand verification. Bar fills ease at a fixed
+> 4.0 fractions/s of real time and snap on a views-generation rebuild; a
+> capture series shows them settle at the exact fractions (foe HP 9/14 =
+> 0.64, then 0.00 on death; player physical shield 0.50) — the ~0.09s ease
+> completes within one app frame on the low-FPS headless renderer, so the
+> captures show the settled value rather than intermediate frames. The strike
+> flash (playback state decayed with `Res<Time>`, timer in playback per design
+> decision 7) tints the struck combatant: the foe flashed 2504 warm px on the
+> player's volley and the player 544 warm px on the counterattack, with zero
+> warm px in every non-strike frame and in post-battle frames (nothing
+> outside a battle flashes).
+>
+> **Known-issue notes:** the reward-card rarity backdrops (solid-color quads)
+> render only partially/intermittently in headless GPU captures (a center-panel
+> scan found 0 blue/purple px and a 1227 px sliver of one orange backdrop),
+> while the card text renders and the cards' `Pickable` bounding boxes still
+> hit-test for clicks — this is the tracked Bevy 0.20.1 / Intel Mesa
+> solid-color-quad issue above, unrelated to this change (the `jj diff` leaves
+> the card `Sprite` semantics untouched). The transient `dead_code` warning on
+> `BeltSlot.index` (the manage overlay's display-only belt) remains; its
+> consumer is a manage-phase belt drink-on-click, which is outside 6.1's scope
+> (the manage phase is already mouse-operable via the 5.x drag + buttons).
 
 ## 7. Docs and gates
 

@@ -1,0 +1,8 @@
+schema: spec-driven
+created: 2026-12-11
+# The prototype is a presentation layer over the existing rules; pixel-art
+# sprites, the equipment doll, drag & drop, and the log toggle change no core
+# behavior and no externally observable game rule — the core already models
+# slots, equip rules, stats, resistances, and the enemy name pool (precedent:
+# 2026-12-07-visual-battle-prototype).
+skip_specs: true

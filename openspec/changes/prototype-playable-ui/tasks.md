@@ -2,7 +2,7 @@
 
 ## 1. Sprites and asset pipeline
 
-- [ ] 1.1 Generate the pixel-art PNGs — the player, one per enemy name
+- [x] 1.1 Generate the pixel-art PNGs — the player, one per enemy name
   (Husk, Wisp, Snake, Brute, Gargoyle, Reaver, Warden, Revenant), one
   generic icon per item archetype (Physical, Magic, Artifact), and a
   generic potion bottle in the three `PotionId` colors — simple 16×16
@@ -10,7 +10,7 @@
   Commit them under `prototype/assets/sprites/` with a short README
   recording the dimensions, palette, and how to edit the art (design
   decision 1). Verify each file opens as an image.
-- [ ] 1.2 Add the `sprite_picking` feature to the prototype's bevy
+- [x] 1.2 Add the `sprite_picking` feature to the prototype's bevy
   dependency, pin the asset root to `prototype/assets/` in setup, and load
   the sprites with nearest-neighbor filtering. Verify with
   `cargo check -p bevy_prototype` and a windowed launch from a different
@@ -18,7 +18,7 @@
 
 ## 2. Stage sprites
 
-- [ ] 2.1 Replace the stage rectangles with the sprites: the player plus
+- [x] 2.1 Replace the stage rectangles with the sprites: the player plus
   each foe keyed by its name from the eight-name pool (an unknown name falls
   back to a placeholder sprite). Fallen foes keep the dim behavior, now as a
   sprite tint (design decision 2). Verify with a wave-3 capture: sprites
@@ -27,7 +27,7 @@
 
 ## 3. Left panel: always-live stats
 
-- [ ] 3.1 Replace the left panel's text inventory section with the live
+- [x] 3.1 Replace the left panel's text inventory section with the live
   stat readout (proposal "What Changes"): the existing Health/physical/
   magical bars, then each attack's type and potency (damage numbers),
   per-type resistances (`Resistant(±)` / `Immune` rendered plainly), the

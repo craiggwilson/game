@@ -29,7 +29,7 @@ pub const START_MAGICAL_SHIELD: i32 = 6;
 /// The player's starting physical shield.
 pub const START_PHYSICAL_SHIELD: i32 = 6;
 /// The player's base weapon potency before any item shapes it.
-const BASE_POTENCY: i32 = 10;
+pub const BASE_POTENCY: i32 = 10;
 /// Base stability, set below 80 so the corruption margin (base + 20) sits
 /// under the uniqueness threshold: the essence accrued across the run
 /// corrupts before it ascends, and the purification elixir or stability gear

@@ -4,8 +4,9 @@
 //! of generated waves, each battle stepped exchange by exchange on a paced
 //! clock with the scene reading the live battle directly (design decision 5,
 //! `incremental-battle-stepping`), and a 1-of-3 reward choice between waves.
-//! Stand-in visuals only — rectangles for combatants, bars for Health and
-//! shields, cards for the offer, text for the header, log, and epilogue.
+//! Pixel-art sprites for the combatants (prototype-playable-ui), bars for
+//! Health and shields, cards for the offer, text for the header, log, and
+//! epilogue.
 
 // Bevy system parameters are always owned by the schedule; the lint's
 // by-reference suggestion cannot be expressed in a system signature.
@@ -18,32 +19,53 @@ mod input;
 mod playback;
 mod run;
 mod scene;
+mod sprites;
 
+use bevy::asset::AssetPlugin;
+use bevy::image::ImagePlugin;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, save_to_disk};
+use bevy::sprite::{SpritePickingMode, SpritePickingSettings};
 use bevy::window::WindowResolution;
 use game::GamePlugin;
 
 fn main() {
     App::new()
-        .add_plugins(DefaultPlugins.set(WindowPlugin {
-            primary_window: Some(Window {
-                // Winit mis-guesses a 1.5 scale factor on this XWayland/Hyprland
-                // box, so Camera2d would cover only the logical size and render
-                // the fixed world-space layout 1.5x oversized, clipping the
-                // header, log, and speed panels off the edges. Force 1:1 so
-                // physical pixels map straight to world units; 1280x720 frames
-                // the layout's ±620x±345 extent.
-                resolution: WindowResolution::new(1280, 720).with_scale_factor_override(1.0),
-                ..default()
-            }),
-            ..default()
-        }))
+        .add_plugins(
+            DefaultPlugins
+                .set(WindowPlugin {
+                    primary_window: Some(Window {
+                        // Winit mis-guesses a 1.5 scale factor on this XWayland/Hyprland
+                        // box, so Camera2d would cover only the logical size and render
+                        // the fixed world-space layout 1.5x oversized, clipping the
+                        // header, log, and speed panels off the edges. Force 1:1 so
+                        // physical pixels map straight to world units; 1280x720 frames
+                        // the layout's ±620x±345 extent.
+                        resolution: WindowResolution::new(1280, 720)
+                            .with_scale_factor_override(1.0),
+                        ..default()
+                    }),
+                    ..default()
+                })
+                // Pin the asset root to the prototype's assets directory with a
+                // compile-time absolute path, so sprite loading never depends on the
+                // launch directory.
+                .set(AssetPlugin {
+                    file_path: concat!(env!("CARGO_MANIFEST_DIR"), "/assets").to_owned(),
+                    ..default()
+                })
+                // Every prototype sprite is pixel art: nearest sampling keeps the
+                // pixels crisp when scaled up.
+                .set(ImagePlugin::default_nearest()),
+        )
         // Harmless here: the core's ECS systems query components the
         // prototype never spawns, so they idle (design decision 7).
         .add_plugins(GamePlugin)
         .insert_resource(playback::Playback::new())
-        .add_systems(Startup, scene::setup)
+        .add_systems(
+            Startup,
+            (scene::setup, sprites::load_sprites, sprite_picking_settings),
+        )
         .add_systems(
             Update,
             (
@@ -64,6 +86,14 @@ fn main() {
                 .chain(),
         )
         .run();
+}
+
+/// The sprite picking backend hits the scene's solid rectangles by bounding
+/// box rather than pixel opacity (prototype-playable-ui, design decision 1).
+/// The picking plugins themselves come from `DefaultPlugins` under the
+/// `sprite_picking` feature — no manual wiring needed.
+fn sprite_picking_settings(mut settings: ResMut<SpritePickingSettings>) {
+    settings.picking_mode = SpritePickingMode::BoundingBox;
 }
 
 /// Saves a GPU-side screenshot when F12 is pressed, to `PROTO_SHOT` if set

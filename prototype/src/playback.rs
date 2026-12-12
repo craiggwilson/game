@@ -17,11 +17,13 @@
 use bevy::prelude::*;
 use game::balance;
 use game::battle::{
-    Battle, BattleResult, ItemTrigger, RoundOutcome, StepEvent, StepOutcome, Strike,
+    Attack, Battle, BattleResult, DamageResponse, DamageType, ItemTrigger, Resistances,
+    RoundOutcome, StepEvent, StepOutcome, Strike,
 };
+use game::catalog;
 use game::components::{Item, UniquenessState};
 use game::itemization;
-use game::items::EffectKind;
+use game::items::{self, EffectKind, ShieldKind};
 use game::potions;
 use game::reward::RewardChoice;
 
@@ -871,45 +873,146 @@ impl Playback {
         format!("Wave {} — {}", self.wave_index, self.stage.name)
     }
 
-    /// The left panel's inventory section: the equipped loadout, the carried
-    /// pack, and the potion belt, each with its count and every entry.
-    pub fn inventory_panel(&self) -> String {
-        let mut lines = Vec::new();
-        inventory_section(
-            &mut lines,
-            "Loadout",
-            &self
-                .run
-                .items
+    /// The left panel's always-live readout: the attacks the player brings,
+    /// per-type resistances, the energy signature, and every equipped item
+    /// with the numbers it contributes. In battle it reads the live
+    /// combatant; out of combat it folds the run's loadout the same way
+    /// [`Battle::new`] does, so the panel is faithful in both.
+    pub fn stats_panel(&self) -> String {
+        let (attacks, resistances, stats) = match &self.battle {
+            Some(battle) => {
+                let mut attacks = battle.player.combatant.attacks.clone();
+                attacks.extend(items::granted_attacks(
+                    battle.player.items.iter().chain(&battle.player.pack),
+                ));
+                (
+                    attacks,
+                    battle.player.combatant.resistances,
+                    battle.player.stats,
+                )
+            }
+            None => {
+                let mut attacks = vec![Attack {
+                    damage_type: DamageType::Physical,
+                    potency: run::BASE_POTENCY,
+                }];
+                attacks.extend(items::granted_attacks(
+                    self.run.items.iter().chain(&self.run.pack),
+                ));
+                let mut resistances = Resistances::neutral();
+                items::apply_resistance(
+                    self.run.items.iter().chain(&self.run.pack),
+                    &mut resistances,
+                );
+                catalog::apply_set_resistance(&self.run.items, &mut resistances);
+                (attacks, resistances, self.run.stats)
+            }
+        };
+        let mut lines = vec![String::from("ATTACKS")];
+        lines.extend(
+            attacks
                 .iter()
-                .map(run::item_line)
-                .collect::<Vec<_>>(),
+                .map(|attack| format!("  {} {}", type_abbr(attack.damage_type), attack.potency)),
         );
-        inventory_section(
-            &mut lines,
-            "Pack",
-            &self.run.pack.iter().map(run::item_line).collect::<Vec<_>>(),
-        );
-        let belt = self
-            .run
-            .potions
-            .iter()
-            .map(|potion| String::from(potions::potion_definition(potion.id).name))
-            .collect::<Vec<_>>();
-        inventory_section(&mut lines, "Belt", &belt);
+        lines.push(String::from("RESISTANCES"));
+        lines.push(format!(
+            "  phys {} · sol {}",
+            response_text(resistances.response(DamageType::Physical)),
+            response_text(resistances.response(DamageType::Solar)),
+        ));
+        lines.push(format!(
+            "  lun {} · poi {}",
+            response_text(resistances.response(DamageType::Lunar)),
+            response_text(resistances.response(DamageType::Poison)),
+        ));
+        lines.push(String::from("ENERGY"));
+        lines.push(format!(
+            "  solar {} · lunar {} · stability {}",
+            stats.solar, stats.lunar, stats.stability
+        ));
+        lines.push(String::from("EQUIPMENT"));
+        if self.run.items.is_empty() {
+            lines.push(String::from("  (none)"));
+        } else {
+            for item in &self.run.items {
+                lines.push(format!(
+                    "  {} — {}",
+                    item_identity(item),
+                    contribution_text(item)
+                ));
+            }
+        }
         lines.join("\n")
     }
 }
 
-/// Appends one inventory section (a counted header plus its entries, or an
-/// "(empty)" placeholder) to `lines`.
-fn inventory_section(lines: &mut Vec<String>, name: &str, entries: &[String]) {
-    lines.push(format!("{name} ({})", entries.len()));
-    if entries.is_empty() {
-        lines.push(String::from("  (empty)"));
-    } else {
-        lines.extend(entries.iter().map(|entry| format!("  {entry}")));
+/// The damage type's three-letter abbreviation for the panel.
+const fn type_abbr(damage_type: DamageType) -> &'static str {
+    match damage_type {
+        DamageType::Physical => "PHY",
+        DamageType::Solar => "SOL",
+        DamageType::Lunar => "LUN",
+        DamageType::Poison => "POI",
     }
+}
+
+/// A resistance's panel text: a positive flat resistance reads as damage
+/// taken minus the amount, a negative one (a vulnerability) as damage taken
+/// plus its magnitude, immunity as itself, and a neutral zero as an em dash.
+fn response_text(response: DamageResponse) -> String {
+    match response {
+        DamageResponse::Immune => String::from("immune"),
+        DamageResponse::Resistant(reduction) if reduction > 0 => format!("-{reduction}"),
+        DamageResponse::Resistant(reduction) if reduction < 0 => format!("+{}", -reduction),
+        DamageResponse::Resistant(_) => String::from("—"),
+    }
+}
+
+/// An item's panel identity: its slot (or "carried") and archetype.
+fn item_identity(item: &Item) -> String {
+    let slot = item
+        .slot
+        .map_or_else(|| String::from("carried"), |slot| slot.to_string());
+    format!("{slot} {}", format!("{:?}", item.archetype).to_lowercase())
+}
+
+/// The numbers one equipped item contributes: its potency per-mille, granted
+/// attacks, resistance bonuses, shield rebuilds, poison and purification
+/// effects, stability lever, and essence modifier — or a note that it has no
+/// combat effect.
+fn contribution_text(item: &Item) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for effect in &item.effects {
+        match effect.kind {
+            EffectKind::Potency(potency) => parts.push(format!("pot +{potency}‰")),
+            EffectKind::GrantAttack(attack) => parts.push(format!(
+                "grants {} {}",
+                type_abbr(attack.damage_type),
+                attack.potency
+            )),
+            EffectKind::Resistance {
+                amount,
+                damage_type,
+            } => parts.push(format!("{} res +{amount}", type_abbr(damage_type))),
+            EffectKind::RebuildShield { amount, which } => {
+                let kind = match which {
+                    ShieldKind::Magical => "MAG",
+                    ShieldKind::Physical => "PHY",
+                };
+                parts.push(format!("rebuilds {kind} +{amount}"));
+            }
+            EffectKind::ApplyPoison(_) => parts.push(String::from("poisons")),
+            EffectKind::Purify => parts.push(String::from("purifies")),
+            EffectKind::Stability(amount) => parts.push(format!("stability {amount:+}")),
+        }
+    }
+    if item.energy_modifier != 0 {
+        parts.push(format!("essence {:+}%", item.energy_modifier));
+    }
+    if parts.is_empty() {
+        return String::from("no combat effect");
+    }
+    parts.join(" · ")
 }
 
 /// The manage phase's banner: all three lists with the selection marked, the

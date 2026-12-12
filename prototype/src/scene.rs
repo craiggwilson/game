@@ -25,6 +25,7 @@ use game::battle::BattleCombatant;
 
 use crate::playback::{Layer, Playback};
 use crate::run;
+use crate::sprites::Sprites;
 
 // ===== design space =====
 // The layout is authored in a fixed 1280x720 world extent (x -640..640,
@@ -54,7 +55,9 @@ const STAGE_COLOR: Color = Color::srgb(0.16, 0.17, 0.2);
 const OVERLAY_COLOR: Color = Color::srgb(0.07, 0.08, 0.1);
 const PLAYER_COLOR: Color = Color::srgb(0.3, 0.7, 0.35);
 const FOE_COLOR: Color = Color::srgb(0.75, 0.25, 0.25);
-const FALLEN_COLOR: Color = Color::srgb(0.35, 0.35, 0.35);
+/// The tint a fallen foe's sprite is multiplied down to — dimmed and
+/// desaturated, so the corpse reads as spent without leaving the field.
+const FALLEN_TINT: Color = Color::srgb(0.42, 0.42, 0.47);
 const BAR_BACKDROP: Color = Color::srgb(0.12, 0.12, 0.14);
 const TEXT_MAIN: Color = Color::srgb(0.95, 0.95, 0.9);
 const TEXT_DIM: Color = Color::srgb(0.6, 0.65, 0.7);
@@ -63,8 +66,8 @@ const TEXT_INVENTORY: Color = Color::srgb(0.85, 0.87, 0.8);
 const TEXT_OVERLAY: Color = Color::srgb(0.95, 0.9, 0.7);
 
 // ===== combatants =====
-const SPRITE_WIDTH: f32 = 90.0;
-const SPRITE_HEIGHT: f32 = 140.0;
+/// The square a combatant's pixel-art sprite scales to on the stage.
+const UNIT_SPRITE_SIZE: f32 = 100.0;
 const UNIT_Y: f32 = 20.0;
 const PLAYER_X: f32 = -300.0;
 /// The enemy area's x extent within the center stage, across which the
@@ -81,7 +84,7 @@ const LEFT_BAR_X: f32 = -628.0;
 const LEFT_HP_Y: f32 = 258.0;
 const LEFT_PHY_Y: f32 = 224.0;
 const LEFT_MAG_Y: f32 = 190.0;
-const LEFT_INVENTORY_Y: f32 = 158.0;
+const LEFT_STATS_Y: f32 = 158.0;
 const RIGHT_NAME_X: f32 = 402.0;
 const RIGHT_BAR_X: f32 = 402.0;
 const RIGHT_FIRST_Y: f32 = 288.0;
@@ -153,8 +156,8 @@ pub enum PanelText {
     TopSpeed,
     /// The bottom panel's battle log.
     BottomLog,
-    /// The left panel's inventory.
-    LeftInventory,
+    /// The left panel's always-live stats.
+    LeftStats,
 }
 
 /// Marks the center overlay's opaque backdrop (the manage/agency banner).
@@ -221,11 +224,11 @@ pub fn setup(mut commands: Commands) {
     );
     spawn_panel_text(
         &mut commands,
-        PanelText::LeftInventory,
-        (LEFT_BAR_X, LEFT_INVENTORY_Y),
+        PanelText::LeftStats,
+        (LEFT_BAR_X, LEFT_STATS_Y),
         PanelTextStyle {
             anchor: Anchor::TOP_LEFT,
-            size: 12.0,
+            size: 10.0,
             color: TEXT_INVENTORY,
         },
     );
@@ -277,6 +280,7 @@ fn spawn_panel_text(
 pub fn sync_visuals(
     mut commands: Commands,
     playback: Res<Playback>,
+    sprites: Res<Sprites>,
     roots: Query<Entity, With<BattleRoot>>,
     mut built: Local<u32>,
 ) {
@@ -288,7 +292,7 @@ pub fn sync_visuals(
         commands.entity(entity).despawn();
     }
     if playback.has_battle() {
-        spawn_battlers(&mut commands, &playback);
+        spawn_battlers(&mut commands, &playback, &sprites);
     }
 }
 
@@ -342,8 +346,8 @@ pub fn sync_overlay(
     }
 }
 
-/// Recolors fallen enemies grey: one is standing while the battle still
-/// holds it at above-zero Health.
+/// Tints each foe's sprite: white while the battle still holds it standing,
+/// the dimmed fallen tint once it has fallen.
 pub fn update_foes(mut sprites: Query<(&FoeSprite, &mut Sprite)>, playback: Res<Playback>) {
     for (foe, mut sprite) in &mut sprites {
         let standing = playback.battle().is_some_and(|battle| {
@@ -352,7 +356,7 @@ pub fn update_foes(mut sprites: Query<(&FoeSprite, &mut Sprite)>, playback: Res<
                 .iter()
                 .any(|enemy| enemy.id == foe.id && enemy.combatant.health.current > 0)
         });
-        sprite.color = if standing { FOE_COLOR } else { FALLEN_COLOR };
+        sprite.color = if standing { Color::WHITE } else { FALLEN_TINT };
     }
 }
 
@@ -435,13 +439,13 @@ pub fn update_text(mut texts: Query<(&mut Text2d, &PanelText)>, playback: Res<Pl
     let title = playback.wave_title();
     let speed = speed_label(&playback);
     let log = visible_log(&playback);
-    let inventory = playback.inventory_panel();
+    let stats = playback.stats_panel();
     for (mut node, panel) in &mut texts {
         let next: &str = match panel {
             PanelText::TopTitle => &title,
             PanelText::TopSpeed => &speed,
             PanelText::BottomLog => &log,
-            PanelText::LeftInventory => &inventory,
+            PanelText::LeftStats => &stats,
         };
         if node.0 != next {
             node.0.clear();
@@ -504,40 +508,47 @@ fn foe_x(index: usize, count: usize) -> f32 {
 }
 
 /// Spawns the player, the enemies, and the side panels' bars and names.
-fn spawn_battlers(commands: &mut Commands, playback: &Playback) {
-    spawn_center_units(commands, playback);
+fn spawn_battlers(commands: &mut Commands, playback: &Playback, sprites: &Sprites) {
+    spawn_center_units(commands, playback, sprites);
     spawn_player_side(commands);
     spawn_foe_sides(commands, playback);
 }
 
-/// Spawns the player's and enemies' sprites in the center stage, keyed by
-/// each enemy's stable id.
-fn spawn_center_units(commands: &mut Commands, playback: &Playback) {
-    spawn_unit_sprite(commands, PLAYER_X, PLAYER_COLOR, None);
+/// Spawns the player's and enemies' pixel-art sprites in the center stage,
+/// keyed by each enemy's stable id.
+fn spawn_center_units(commands: &mut Commands, playback: &Playback, sprites: &Sprites) {
+    spawn_unit_sprite(commands, sprites.player().clone(), PLAYER_X, None);
     let Some(battle) = playback.battle() else {
         return;
     };
     let count = battle.enemies.len();
     for (index, foe) in battle.enemies.iter().enumerate() {
-        spawn_unit_sprite(commands, foe_x(index, count), FOE_COLOR, Some(foe.id));
+        spawn_unit_sprite(
+            commands,
+            sprites.enemy(&foe.entry.name),
+            foe_x(index, count),
+            Some(foe.id),
+        );
     }
 }
 
-/// Spawns one combatant's sprite in the center stage.
-fn spawn_unit_sprite(commands: &mut Commands, x: f32, color: Color, foe: Option<usize>) {
+/// Spawns one combatant's pixel-art sprite in the center stage.
+fn spawn_unit_sprite(commands: &mut Commands, image: Handle<Image>, x: f32, foe: Option<usize>) {
     let transform = Transform::from_xyz(x, UNIT_Y, 0.0);
     if let Some(id) = foe {
-        commands.spawn((BattleRoot, FoeSprite { id }, sprite(color), transform));
+        commands.spawn((BattleRoot, FoeSprite { id }, unit_sprite(image), transform));
     } else {
-        commands.spawn((BattleRoot, sprite(color), transform));
+        commands.spawn((BattleRoot, unit_sprite(image), transform));
     }
 }
 
-/// A combatant's sprite body.
-fn sprite(color: Color) -> Sprite {
+/// A combatant's sprite body: the art untinted (the state tints ride on
+/// `Sprite.color`), scaled to the unit's square with nearest sampling.
+fn unit_sprite(image: Handle<Image>) -> Sprite {
     Sprite {
-        color,
-        custom_size: Some(Vec2::new(SPRITE_WIDTH, SPRITE_HEIGHT)),
+        image,
+        color: Color::WHITE,
+        custom_size: Some(Vec2::new(UNIT_SPRITE_SIZE, UNIT_SPRITE_SIZE)),
         ..default()
     }
 }

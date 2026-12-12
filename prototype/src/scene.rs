@@ -110,16 +110,6 @@ pub struct FoeSprite {
     id: usize,
 }
 
-/// Marks every visual entity belonging to one enemy — sprite, name, and
-/// side-panel bars — so the formation's visuals can be cleared when the
-/// battle collects the fallen (design decision 5,
-/// `incremental-battle-stepping`).
-#[derive(Component)]
-pub struct FoeVisual {
-    /// The enemy's stable id.
-    id: usize,
-}
-
 /// Which combatant a bar or label reads.
 #[derive(Component, Clone, Copy)]
 pub enum Owner {
@@ -147,6 +137,9 @@ pub struct BarFill {
 pub struct BarLabel {
     /// Which pool the label shows.
     layer: Layer,
+    /// The largest current amount this label has shown for the layer — the
+    /// denominator a fallen foe's fully depleted label keeps.
+    last_max: i32,
     /// Which combatant the label reads.
     owner: Owner,
 }
@@ -363,44 +356,28 @@ pub fn update_foes(mut sprites: Query<(&FoeSprite, &mut Sprite)>, playback: Res<
     }
 }
 
-/// Despawns the visuals of foes the battle has collected: the formation
-/// shrinks as the fallen are cleared, and the scene shows exactly the
-/// standing foes (design decision 5, `incremental-battle-stepping`).
-pub fn despawn_collected_foes(
-    mut commands: Commands,
-    playback: Res<Playback>,
-    foes: Query<(Entity, &FoeVisual)>,
-) {
-    let Some(battle) = playback.battle() else {
-        return;
-    };
-    for (entity, foe) in &foes {
-        let standing = battle.enemies.iter().any(|enemy| enemy.id == foe.id);
-        if !standing {
-            commands.entity(entity).despawn();
-        }
-    }
-}
-
-/// Slides and shrinks each bar fill to match the live battle's values.
+/// Slides and shrinks each bar fill to match the live battle's values; a
+/// fill whose owner the battle has collected reads fully depleted.
 pub fn update_bars(mut fills: Query<(&BarFill, &mut Transform)>, playback: Res<Playback>) {
     for (bar, mut transform) in &mut fills {
-        let Some(values) = bar_values(&playback, &bar.owner, bar.layer) else {
-            continue;
-        };
-        let fraction = fraction(values);
+        let fraction = bar_values(&playback, &bar.owner, bar.layer).map_or(0.0, fraction);
         transform.scale.x = fraction;
         transform.translation.x = bar.base_x - bar.width * (1.0 - fraction) / 2.0;
     }
 }
 
-/// Refreshes each bar's numeric label from the live battle's values.
-pub fn update_bar_labels(mut labels: Query<(&BarLabel, &mut Text2d)>, playback: Res<Playback>) {
-    for (label, mut text) in &mut labels {
-        let Some(values) = bar_values(&playback, &label.owner, label.layer) else {
-            continue;
+/// Refreshes each bar's numeric label from the live battle's values; a label
+/// whose owner the battle has collected reads fully depleted, keeping the
+/// largest amount it showed as the denominator.
+pub fn update_bar_labels(mut labels: Query<(&mut BarLabel, &mut Text2d)>, playback: Res<Playback>) {
+    for (mut label, mut text) in &mut labels {
+        let next = match bar_values(&playback, &label.owner, label.layer) {
+            Some(values) => {
+                label.last_max = values.1;
+                bar_label_text(values, label.layer)
+            }
+            None => bar_label_text((0, label.last_max), label.layer),
         };
-        let next = bar_label_text(values, label.layer);
         if text.0 != next {
             text.0.clear();
             text.0.push_str(&next);
@@ -550,13 +527,7 @@ fn spawn_center_units(commands: &mut Commands, playback: &Playback) {
 fn spawn_unit_sprite(commands: &mut Commands, x: f32, color: Color, foe: Option<usize>) {
     let transform = Transform::from_xyz(x, UNIT_Y, 0.0);
     if let Some(id) = foe {
-        commands.spawn((
-            BattleRoot,
-            FoeSprite { id },
-            FoeVisual { id },
-            sprite(color),
-            transform,
-        ));
+        commands.spawn((BattleRoot, FoeSprite { id }, sprite(color), transform));
     } else {
         commands.spawn((BattleRoot, sprite(color), transform));
     }
@@ -614,16 +585,15 @@ fn spawn_foe_sides(commands: &mut Commands, playback: &Playback) {
     }
 }
 
-/// Spawns a side panel's combatant name label, marked with the enemy's id
-/// when it belongs to one. The label's color follows the foe marker: a side
-/// name is either the player's or one enemy's.
+/// Spawns a side panel's combatant name label. The label's color marks the
+/// side: a side name is either the player's or one enemy's.
 fn spawn_side_name(commands: &mut Commands, name: &str, x: f32, y: f32, foe: Option<usize>) {
     let color = if foe.is_some() {
         FOE_COLOR
     } else {
         PLAYER_COLOR
     };
-    let mut entity = commands.spawn((
+    commands.spawn((
         BattleRoot,
         Text2d(name.to_owned()),
         TextFont {
@@ -634,20 +604,12 @@ fn spawn_side_name(commands: &mut Commands, name: &str, x: f32, y: f32, foe: Opt
         Anchor::CENTER_LEFT,
         Transform::from_xyz(x, y, 1.0),
     ));
-    if let Some(id) = foe {
-        entity.insert(FoeVisual { id });
-    }
 }
 
-/// Spawns one side-panel bar: backdrop, fill, and numeric label — each
-/// marked with the enemy's id when the bar belongs to one.
+/// Spawns one side-panel bar: backdrop, fill, and numeric label.
 fn spawn_side_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: Layer) {
     let center_x = x + SIDE_BAR_WIDTH / 2.0;
-    let foe = match owner {
-        Owner::Player => None,
-        Owner::Foe(id) => Some(id),
-    };
-    let mut backdrop = commands.spawn((
+    commands.spawn((
         BattleRoot,
         Sprite {
             color: BAR_BACKDROP,
@@ -656,10 +618,7 @@ fn spawn_side_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: 
         },
         Transform::from_xyz(center_x, y, -5.0),
     ));
-    if let Some(id) = foe {
-        backdrop.insert(FoeVisual { id });
-    }
-    let mut fill = commands.spawn((
+    commands.spawn((
         BattleRoot,
         BarFill {
             base_x: center_x,
@@ -674,12 +633,13 @@ fn spawn_side_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: 
         },
         Transform::from_xyz(center_x, y, -4.0),
     ));
-    if let Some(id) = foe {
-        fill.insert(FoeVisual { id });
-    }
-    let mut label = commands.spawn((
+    commands.spawn((
         BattleRoot,
-        BarLabel { layer, owner },
+        BarLabel {
+            layer,
+            last_max: 0,
+            owner,
+        },
         Text2d(String::new()),
         TextFont {
             font_size: FontSize::Px(12.0),
@@ -689,9 +649,6 @@ fn spawn_side_bar(commands: &mut Commands, owner: Owner, x: f32, y: f32, layer: 
         Anchor::CENTER_LEFT,
         Transform::from_xyz(x, y + 15.0, 1.0),
     ));
-    if let Some(id) = foe {
-        label.insert(FoeVisual { id });
-    }
 }
 
 /// The bar fill color for a layer.

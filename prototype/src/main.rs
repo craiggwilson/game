@@ -51,7 +51,6 @@ fn main() {
                 playback::advance_playback,
                 auto_play,
                 scene::sync_visuals,
-                scene::despawn_collected_foes,
                 scene::sync_offer_cards,
                 scene::sync_overlay,
                 scene::update_foes,

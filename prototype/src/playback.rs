@@ -130,6 +130,10 @@ pub enum ManageFocus {
 /// The whole presentation: the current generated wave, the carried run state,
 /// and the live battle the strike phase steps.
 #[derive(Resource)]
+#[allow(
+    clippy::struct_excessive_bools,
+    reason = "done, inventory_open, log_visible, paused, and pending_pause are independent playback flags toggled by distinct keys and buttons; collapsing them into an enum would rework how playback state is modeled"
+)]
 pub struct Playback {
     /// Reward/result/epilogue banner text.
     pub banner: String,
@@ -416,8 +420,12 @@ impl Playback {
     /// slot it would equip into and whether the core accepts it right now,
     /// computed from the itemization rules (design decision 5).
     pub fn pack_item_drag(&self, pack_index: usize) -> PackItemDrag {
-        match self.run.pack.get(pack_index) {
-            Some(item) => PackItemDrag {
+        self.run.pack.get(pack_index).map_or(
+            PackItemDrag {
+                slot: None,
+                legal: false,
+            },
+            |item| PackItemDrag {
                 slot: item.slot,
                 legal: itemization::equip_rejection(
                     &self.run.items,
@@ -426,11 +434,7 @@ impl Playback {
                 )
                 .is_none(),
             },
-            None => PackItemDrag {
-                slot: None,
-                legal: false,
-            },
-        }
+        )
     }
 
     /// Whether a dragged loadout item can drop into the pack right now: the
@@ -489,7 +493,7 @@ impl Playback {
     }
 
     /// Raises or lowers the inventory overlay over the center panel.
-    pub fn toggle_inventory(&mut self) {
+    pub const fn toggle_inventory(&mut self) {
         self.inventory_open = !self.inventory_open;
         self.inventory_generation += 1;
     }
@@ -506,7 +510,7 @@ impl Playback {
 
     /// Shows or hides the battle log; it starts hidden (prototype-playable-ui,
     /// design decision 6).
-    pub fn toggle_log(&mut self) {
+    pub const fn toggle_log(&mut self) {
         self.log_visible = !self.log_visible;
     }
 
@@ -514,7 +518,7 @@ impl Playback {
     /// pause button both call it: during a battle the pause is the
     /// between-rounds belt pause (design decision 4a, `combat-agency`);
     /// outside one it freezes the clock.
-    pub fn toggle_pause(&mut self) {
+    pub const fn toggle_pause(&mut self) {
         if self.has_battle() && !self.done {
             self.request_belt_pause();
         } else {
@@ -1111,20 +1115,13 @@ impl Playback {
     /// with the numbers it contributes. In battle it reads the live
     /// combatant; out of combat it folds the run's loadout the same way
     /// [`Battle::new`] does, so the panel is faithful in both.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one cohesive panel renderer; the attack, resistance, energy, and equipment sections are a single readout and splitting them would scatter the line-building"
+    )]
     pub fn stats_panel(&self) -> String {
-        let (attacks, resistances, stats) = match &self.battle {
-            Some(battle) => {
-                let mut attacks = battle.player.combatant.attacks.clone();
-                attacks.extend(items::granted_attacks(
-                    battle.player.items.iter().chain(&battle.player.pack),
-                ));
-                (
-                    attacks,
-                    battle.player.combatant.resistances,
-                    battle.player.stats,
-                )
-            }
-            None => {
+        let (attacks, resistances, stats) = self.battle.as_ref().map_or_else(
+            || {
                 let mut attacks = vec![Attack {
                     damage_type: DamageType::Physical,
                     potency: run::BASE_POTENCY,
@@ -1139,8 +1136,19 @@ impl Playback {
                 );
                 catalog::apply_set_resistance(&self.run.items, &mut resistances);
                 (attacks, resistances, self.run.stats)
-            }
-        };
+            },
+            |battle| {
+                let mut attacks = battle.player.combatant.attacks.clone();
+                attacks.extend(items::granted_attacks(
+                    battle.player.items.iter().chain(&battle.player.pack),
+                ));
+                (
+                    attacks,
+                    battle.player.combatant.resistances,
+                    battle.player.stats,
+                )
+            },
+        );
         let mut lines = vec![String::from("ATTACKS")];
         lines.extend(
             attacks

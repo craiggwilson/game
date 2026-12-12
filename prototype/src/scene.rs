@@ -357,6 +357,10 @@ pub enum ButtonAction {
 pub struct LogPanel;
 
 /// Spawns the camera and the persistent panel chrome.
+#[allow(
+    clippy::too_many_lines,
+    reason = "a cohesive one-shot scene setup that spawns the camera and every panel's chrome; splitting it would scatter the layout across functions"
+)]
 pub fn setup(mut commands: Commands) {
     // A near-black distinct from every panel, so any margin left by the layout
     // not filling the window shows up as a frame in captures.
@@ -523,6 +527,10 @@ pub fn sync_offer_cards(
 /// Shows the center overlay while the phase wants it — the inventory doll,
 /// the between-rounds banner, or the epilogue — and keeps it current; the
 /// opaque backdrop hides the combatants.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a Bevy system signature; each parameter is a distinct ECS resource, query, or local, and bundling them into a struct would add indirection with no benefit"
+)]
 pub fn sync_overlay(
     mut commands: Commands,
     playback: Res<Playback>,
@@ -586,7 +594,7 @@ pub enum OverlayKind {
 /// overlay interactively; the reward, between-rounds, and end phases keep
 /// their own center content; otherwise the player's toggle raises it
 /// view-only.
-fn overlay_kind(playback: &Playback) -> OverlayKind {
+const fn overlay_kind(playback: &Playback) -> OverlayKind {
     if playback.in_manage() {
         OverlayKind::Inventory(true)
     } else if playback.awaiting_step() {
@@ -668,6 +676,10 @@ fn spawn_step_overlay(commands: &mut Commands, playback: &Playback, sprites: &Sp
 /// — setting off only, mirroring the banner's pack lines — the battle pack's
 /// carried items (click to select and fire). The selected slot wears the
 /// same selected tint the manage overlay's slots use.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one cohesive spawn that lays out both the belt and pack quick-slot rows; splitting it would scatter the row layout"
+)]
 fn spawn_step_quick_slots(commands: &mut Commands, playback: &Playback, sprites: &Sprites) {
     let Some(battle) = playback.battle() else {
         return;
@@ -686,7 +698,7 @@ fn spawn_step_quick_slots(commands: &mut Commands, playback: &Playback, sprites:
         TEXT_DIM,
     );
     for (index, potion) in battle.player.potions.iter().enumerate() {
-        let x = STEP_SLOT_X0 + STEP_SLOT / 2.0 + u16_to_f32(index) * STEP_SLOT_STEP;
+        let x = u16_to_f32(index).mul_add(STEP_SLOT_STEP, STEP_SLOT_X0 + STEP_SLOT / 2.0);
         let selected = !autobattle && index == playback.belt_selected();
         spawn_step_slot(
             commands,
@@ -722,7 +734,7 @@ fn spawn_step_quick_slots(commands: &mut Commands, playback: &Playback, sprites:
         return;
     }
     for (index, item) in battle.player.pack.iter().enumerate() {
-        let x = STEP_SLOT_X0 + STEP_SLOT / 2.0 + u16_to_f32(index) * STEP_SLOT_STEP;
+        let x = u16_to_f32(index).mul_add(STEP_SLOT_STEP, STEP_SLOT_X0 + STEP_SLOT / 2.0);
         let selected = index == playback.pack_selected();
         spawn_step_slot(
             commands,
@@ -738,6 +750,10 @@ fn spawn_step_quick_slots(commands: &mut Commands, playback: &Playback, sprites:
 
 /// Spawns one quick slot: the clickable backdrop with its base tint, and the
 /// potion's or item's icon inside it (task 6.1).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a cohesive spawn helper; the parameters are the slot's image, kind, index, position, and selection, and bundling them into a struct would add indirection with no benefit"
+)]
 fn spawn_step_slot(
     commands: &mut Commands,
     image: Handle<Image>,
@@ -812,6 +828,10 @@ pub fn update_hover(
 /// live. The scene resolves nothing — the base, the hover, and the flash all
 /// come from the owners and the playback, and the flash only ever tints the
 /// struck combatant inside a battle.
+#[allow(
+    clippy::type_complexity,
+    reason = "the tuple is a Bevy query's component set; a type alias would add a named indirection for a single use site"
+)]
 pub fn update_tints(
     mut tints: Query<(
         Entity,
@@ -1022,7 +1042,7 @@ fn spawn_center_units(commands: &mut Commands, playback: &Playback, sprites: &Sp
     for (index, foe) in battle.enemies.iter().enumerate() {
         spawn_unit_sprite(
             commands,
-            sprites.enemy(&foe.entry.name),
+            sprites.enemy(foe.entry.name),
             foe_x(index, count),
             Some(foe.id),
         );
@@ -1157,6 +1177,10 @@ fn spawn_side_name(commands: &mut Commands, name: &str, x: f32, y: f32, foe: Opt
 /// Spawns one side-panel bar: backdrop, fill, and numeric label. The fill's
 /// displayed fraction starts at the live target — a views-generation rebuild
 /// snaps the bar (task 6.3, design decision 8).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a cohesive bar-spawn helper; owner, x, y, and layer are the bar's identity and geometry, and bundling them into a struct would add indirection with no benefit"
+)]
 fn spawn_side_bar(
     commands: &mut Commands,
     playback: &Playback,
@@ -1375,8 +1399,8 @@ fn spawn_doll(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
         let Some((slot, pair)) = cell else {
             continue;
         };
-        let x = DOLL_COLS[index % 3];
-        let y = DOLL_ROWS[index / 3];
+        let x = DOLL_COLS.get(index % 3).copied().unwrap_or_default();
+        let y = DOLL_ROWS.get(index / 3).copied().unwrap_or_default();
         // The item for this cell: the pair'th loadout item wearing this slot,
         // with its loadout index — the drag press picks the item up by that
         // index (task 5.2).
@@ -1430,7 +1454,7 @@ fn spawn_doll(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
 }
 
 /// A slot's doll label.
-fn slot_label(slot: Slot) -> &'static str {
+const fn slot_label(slot: Slot) -> &'static str {
     match slot {
         Slot::Helmet => "Head",
         Slot::Body => "Chest",
@@ -1458,8 +1482,8 @@ fn spawn_pack(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
         return;
     }
     for (index, item) in pack.iter().enumerate() {
-        let x = 16.0 + PACK_SLOT / 2.0 + u16_to_f32(index % 4) * (PACK_SLOT + 10.0);
-        let y = 236.0 - u16_to_f32(index / 4) * (PACK_SLOT + 10.0);
+        let x = u16_to_f32(index % 4).mul_add(PACK_SLOT + 10.0, 16.0 + PACK_SLOT / 2.0);
+        let y = u16_to_f32(index / 4).mul_add(-(PACK_SLOT + 10.0), 236.0);
         let selected = focused && index == playback.manage_selected();
         let base = if selected { SLOT_SELECTED } else { SLOT_COLOR };
         let mut slot = commands.spawn((
@@ -1507,7 +1531,7 @@ fn spawn_belt(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
         return;
     }
     for (index, potion) in potions.iter().enumerate() {
-        let x = 16.0 + BELT_SLOT / 2.0 + u16_to_f32(index) * (BELT_SLOT + 12.0);
+        let x = u16_to_f32(index).mul_add(BELT_SLOT + 12.0, 16.0 + BELT_SLOT / 2.0);
         let y = -50.0;
         let selected = focused && index == playback.manage_selected();
         let base = if selected { SLOT_SELECTED } else { SLOT_COLOR };
@@ -1592,7 +1616,7 @@ fn spawn_overlay_text(
     clippy::cast_precision_loss,
     reason = "grid indices are far below 2^24"
 )]
-fn u16_to_f32(value: usize) -> f32 {
+const fn u16_to_f32(value: usize) -> f32 {
     value as f32
 }
 
@@ -1633,6 +1657,10 @@ fn spawn_button(commands: &mut Commands, action: ButtonAction, label: &str, x: f
 /// designations, agency quick slots, and manage-belt drinks to the playback
 /// (design decision 7: the scene resolves nothing, and every path calls the
 /// same playback methods the keys call).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a Bevy system signature; each parameter is a distinct ECS query or resource, and bundling them into a struct would add indirection with no benefit"
+)]
 pub fn handle_ui_clicks(
     mut clicks: MessageReader<PointerClick>,
     buttons: Query<&UiButton>,
@@ -1689,6 +1717,11 @@ fn click_step_slot(playback: &mut Playback, slot: &StepQuickSlot) {
             if playback.autobattle() {
                 playback.step_queue(slot.index);
             } else {
+                #[allow(
+                    clippy::cast_possible_wrap,
+                    clippy::cast_possible_truncation,
+                    reason = "slot.index and belt_selected() are belt potion indices bounded by POTION_BELT_CAPACITY (3), so they fit far within i32 and the cast cannot wrap or truncate"
+                )]
                 let delta = slot.index as i32 - playback.belt_selected() as i32;
                 playback.move_belt_selection(delta);
                 playback.drink_step_selected();
@@ -1743,6 +1776,11 @@ pub fn handle_drag_press(
 /// it refuses — draws the dragged item's icon at the cursor, and, on release,
 /// calls the same playback wrapper the keyboard calls. The scene computes no
 /// legality itself; every verdict comes from the playback (design decision 5).
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "a Bevy system signature whose parameters are distinct ECS resources, queries, and locals, and a cohesive drag-feedback pass that clears, outlines, ghosts, and resolves in one frame"
+)]
 pub fn update_drag(
     mut commands: Commands,
     mut drag: ResMut<DragState>,
@@ -1778,8 +1816,8 @@ pub fn update_drag(
             if let Some(slot) = verdict.slot {
                 for (index, cell) in DOLL_CELLS.iter().enumerate() {
                     if cell.is_some_and(|(cell_slot, _)| cell_slot == slot) {
-                        let x = DOLL_COLS[index % 3];
-                        let y = DOLL_ROWS[index / 3];
+                        let x = DOLL_COLS.get(index % 3).copied().unwrap_or_default();
+                        let y = DOLL_ROWS.get(index / 3).copied().unwrap_or_default();
                         spawn_drag_outline(
                             &mut commands,
                             outline,
@@ -1846,6 +1884,10 @@ pub fn update_drag(
 /// Spawns one transient drag outline: a border quad that sits just behind the
 /// slot backdrop (task 5.2), so only the margin beyond the slot shows and the
 /// slot's own icon stays readable.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "a cohesive spawn helper; color, x, y, width, and height are the outline rectangle's geometry, and bundling them into a struct would add indirection with no benefit"
+)]
 fn spawn_drag_outline(
     commands: &mut Commands,
     color: Color,

@@ -72,9 +72,13 @@ fn main() {
                 input::handle_input,
                 playback::advance_playback,
                 auto_play,
+                inventory_hook,
                 scene::sync_visuals,
                 scene::sync_offer_cards,
                 scene::sync_overlay,
+                scene::handle_ui_clicks,
+                scene::update_button_states,
+                scene::update_log_visibility,
                 scene::update_foes,
                 scene::update_bars,
                 scene::update_bar_labels,
@@ -168,6 +172,17 @@ fn build_auto_schedule() -> Option<Vec<(f32, bool)>> {
         .map(|at| (at, false))
         .collect::<Vec<_>>();
     (!schedule.is_empty()).then_some(schedule)
+}
+
+/// Raises the inventory overlay once at startup when `PROTO_INVENTORY` is
+/// set, so a capture run can verify the doll without keyboard focus — the
+/// same family as `PROTO_LOG`, `PROTO_SHOT`, and `PROTO_AUTOPLAY`.
+fn inventory_hook(mut playback: ResMut<playback::Playback>, mut opened: Local<bool>) {
+    if *opened || std::env::var("PROTO_INVENTORY").is_err() {
+        return;
+    }
+    *opened = true;
+    playback.toggle_inventory();
 }
 
 /// Advances past the input-waiting phases when `PROTO_AUTOPLAY` is set: the

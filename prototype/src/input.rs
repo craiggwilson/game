@@ -1,6 +1,10 @@
 //! Keyboard input: reward picking, manage-phase swapping, between-rounds
 //! agency, playback speed, and pause.
 //!
+//! The inventory (`I`) and log (`L`) toggles work in every phase, and the
+//! top panel's buttons mirror the pause, speed, inventory, and log controls
+//! (prototype-playable-ui, task 4.2).
+//!
 //! During the reward phase `1`/`2`/`3` pick the offered reward; otherwise
 //! they set 0.5×/1×/2× playback speed. `Space` toggles pause at any time —
 //! and during a battle it arms the between-rounds belt pause instead (design
@@ -41,8 +45,16 @@ use crate::playback::Playback;
 const SPEEDS: [f32; 3] = [0.5, 1.0, 2.0];
 
 /// Applies the digit and pause keys to the playback resource, or the
-/// manage-phase or between-rounds keys while those phases wait.
+/// manage-phase or between-rounds keys while those phases wait. The
+/// inventory (`I`) and log (`L`) toggles work in every phase; the top
+/// panel's buttons mirror the pause, speed, inventory, and log controls.
 pub fn handle_input(keys: Res<ButtonInput<KeyCode>>, mut playback: ResMut<Playback>) {
+    if keys.just_pressed(KeyCode::KeyI) {
+        playback.toggle_inventory();
+    }
+    if keys.just_pressed(KeyCode::KeyL) {
+        playback.toggle_log();
+    }
     if playback.in_manage() {
         handle_manage_input(&keys, &mut playback);
         return;
@@ -68,14 +80,10 @@ pub fn handle_input(keys: Res<ButtonInput<KeyCode>>, mut playback: ResMut<Playba
         }
     }
     if keys.just_pressed(KeyCode::Space) {
-        if playback.has_battle() && !playback.done {
-            // During a battle the pause is the between-rounds belt pause
-            // (design decision 4a, `combat-agency`); outside one it freezes
-            // the clock.
-            playback.request_belt_pause();
-        } else {
-            playback.paused = !playback.paused;
-        }
+        // The pause control's shared path: during a battle the pause is the
+        // between-rounds belt pause (design decision 4a, `combat-agency`);
+        // outside one it freezes the clock.
+        playback.toggle_pause();
     }
 }
 

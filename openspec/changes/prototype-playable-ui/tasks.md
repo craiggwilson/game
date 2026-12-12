@@ -39,7 +39,7 @@
 
 ## 4. Overlay and buttons
 
-- [ ] 4.1 Build the inventory overlay over the center panel (design
+- [x] 4.1 Build the inventory overlay over the center panel (design
   decision 4): the doll per decision 3's compact grid, the pack grid, the
   belt row, and the autobattle toggle; equipped items, pack items, and belt
   potions draw their generic sprites (design decision 1); raised by a
@@ -47,15 +47,24 @@
   outside it. Verify with a manage-phase capture: the doll shows the
   loadout with icons, the pack shows carried items, and the left panel
   stays visible.
-- [ ] 4.2 Add the top-panel buttons — pause toggle, 0.5×/1×/2× speed,
+- [x] 4.2 Add the top-panel buttons — pause toggle, 0.5×/1×/2× speed,
   inventory, log — each clickable with hover feedback (design decision 7:
   they call the same playback paths the keys call). Verify by hand that
   each button produces the same state change as its key, and that the speed
   buttons light the active setting.
-- [ ] 4.3 Wire the log toggle (design decision 6): off by default, button
+- [x] 4.3 Wire the log toggle (design decision 6): off by default, button
   and `L` key; when shown the bottom panel keeps its geometry and content,
   when hidden it is not drawn and nothing reflows. Verify with captures in
   both states.
+
+> **Known issue (2026-12-12):** the belt's two potion icons flicker in
+> headless GPU captures — exactly one of the pair renders per frame, chosen
+> at random. Root cause is Bevy 0.20.1's GPU-driven rendering on this box's
+> Intel Mesa Vulkan driver (a known Bevy issue class), not the sprite art:
+> solid-color quads flicker identically, and the `NoIndirectDrawing` /
+> `NoAutomaticBatching` opt-outs did not fix it. A Bevy/driver update is in
+> progress (Craig). The doll and pack icons and the buttons render correctly
+> in pixel probes; button- and slot-hover feedback lands with task 6.2.
 
 ## 5. Drag & drop
 

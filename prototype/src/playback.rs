@@ -122,8 +122,18 @@ pub struct Playback {
     essence_gained: i32,
     /// Stage header text.
     pub header: String,
+    /// Bumped whenever the inventory overlay must be rebuilt: raised or
+    /// lowered, the loadout or pack changed, the manage selection moved, or
+    /// the autobattle setting flipped.
+    inventory_generation: u32,
+    /// Whether the inventory overlay is raised over the center panel by the
+    /// player's toggle; the manage phase raises it regardless.
+    inventory_open: bool,
     /// Battle log lines, oldest first.
     pub log: Vec<String>,
+    /// Whether the bottom panel's battle log is visible; it starts hidden and
+    /// the player toggles it (prototype-playable-ui, design decision 6).
+    log_visible: bool,
     /// Which list the manage selection reads.
     manage_focus: ManageFocus,
     /// The manage phase's last action or rejection notice.
@@ -188,7 +198,10 @@ impl Playback {
             done: false,
             essence_gained: 0,
             header,
+            inventory_generation: 0,
+            inventory_open: false,
             log: Vec::new(),
+            log_visible: false,
             manage_focus: ManageFocus::Loadout,
             manage_notice: String::new(),
             manage_selected: 0,
@@ -368,6 +381,47 @@ impl Playback {
         }
         self.manage_notice = run::toggle_autobattle(&mut self.run);
         self.refresh_manage();
+    }
+
+    /// Whether the player has the inventory overlay raised; the manage phase
+    /// raises it regardless, and the reward, between-rounds, and end phases
+    /// keep their own center content.
+    pub const fn inventory_open(&self) -> bool {
+        self.inventory_open
+    }
+
+    /// Raises or lowers the inventory overlay over the center panel.
+    pub fn toggle_inventory(&mut self) {
+        self.inventory_open = !self.inventory_open;
+        self.inventory_generation += 1;
+    }
+
+    /// The inventory overlay's rebuild generation, for the scene's sync key.
+    pub const fn inventory_generation(&self) -> u32 {
+        self.inventory_generation
+    }
+
+    /// Whether the battle log is visible in the bottom panel.
+    pub const fn log_visible(&self) -> bool {
+        self.log_visible
+    }
+
+    /// Shows or hides the battle log; it starts hidden (prototype-playable-ui,
+    /// design decision 6).
+    pub fn toggle_log(&mut self) {
+        self.log_visible = !self.log_visible;
+    }
+
+    /// The pause control's shared path — the `Space` key and the top panel's
+    /// pause button both call it: during a battle the pause is the
+    /// between-rounds belt pause (design decision 4a, `combat-agency`);
+    /// outside one it freezes the clock.
+    pub fn toggle_pause(&mut self) {
+        if self.has_battle() && !self.done {
+            self.request_belt_pause();
+        } else {
+            self.paused = !self.paused;
+        }
     }
 
     /// Whether the between-rounds pause is waiting for the player's actions
@@ -614,12 +668,13 @@ impl Playback {
         }
     }
 
-    /// Rebuilds the manage banner and refreshes the header, so the loadout
-    /// folds (sets, affinity, summary) read the new arrangement live (design
-    /// decision 6, `inventory-swap`).
+    /// Rebuilds the inventory overlay and refreshes the header, so the
+    /// loadout folds (sets, affinity, summary) read the new arrangement live
+    /// (design decision 6, `inventory-swap`). The generation bump is what
+    /// tells the scene the doll, pack, belt, and highlights changed.
     fn refresh_manage(&mut self) {
-        self.banner = manage_banner(self);
         self.header = stage_header(&self.stage, &self.run);
+        self.inventory_generation += 1;
     }
 
     /// The battle's belt length, for the between-rounds selection.
@@ -868,6 +923,26 @@ impl Playback {
         self.battle.as_ref()
     }
 
+    /// The manage phase's focused list, for the doll overlay's highlights.
+    pub const fn manage_focus(&self) -> ManageFocus {
+        self.manage_focus
+    }
+
+    /// The manage phase's selection within the focused list.
+    pub const fn manage_selected(&self) -> usize {
+        self.manage_selected
+    }
+
+    /// The manage phase's last action or rejection notice.
+    pub fn manage_notice(&self) -> &str {
+        &self.manage_notice
+    }
+
+    /// The carried run state, for the doll overlay's doll, pack, and belt.
+    pub const fn run(&self) -> &Run {
+        &self.run
+    }
+
     /// The top panel's title line: the wave number and the stage's name.
     pub fn wave_title(&self) -> String {
         format!("Wave {} — {}", self.wave_index, self.stage.name)
@@ -1013,34 +1088,6 @@ fn contribution_text(item: &Item) -> String {
         return String::from("no combat effect");
     }
     parts.join(" · ")
-}
-
-/// The manage phase's banner: all three lists with the selection marked, the
-/// autobattle setting, the last action or rejection, and the keybindings.
-fn manage_banner(playback: &Playback) -> String {
-    let mut lines = vec!["=== MANAGE — out of combat ===".to_owned()];
-    lines.push(manage_list(
-        "loadout",
-        &playback.run.items,
-        playback.manage_focus == ManageFocus::Loadout,
-        playback.manage_selected,
-    ));
-    lines.push(manage_list(
-        "pack",
-        &playback.run.pack,
-        playback.manage_focus == ManageFocus::Pack,
-        playback.manage_selected,
-    ));
-    lines.push(belt_list(playback));
-    lines.push(run::autobattle_line(&playback.run));
-    if !playback.manage_notice.is_empty() {
-        lines.push(playback.manage_notice.clone());
-    }
-    lines.push(
-        "[tab switch · ↑/↓ select · u unequip · e equip · p drink · a autobattle · enter continue]"
-            .to_owned(),
-    );
-    lines.join("\n")
 }
 
 /// The between-rounds banner: the battle state, the formation with the
@@ -1213,53 +1260,6 @@ fn step_status_lines(playback: &Playback, battle: &Battle) -> Vec<String> {
         .and_then(|id| battle.enemies.iter().find(|foe| foe.id == id))
         .map_or("none", |foe| foe.entry.name);
     vec![format!("designated: {designated}")]
-}
-
-/// The belt's list lines: a header with its capacity, then each potion with
-/// the selection marked when the belt is focused.
-fn belt_list(playback: &Playback) -> String {
-    let focused = playback.manage_focus == ManageFocus::Belt;
-    let mut lines = vec![format!(
-        "belt ({}/{})",
-        playback.run.potions.len(),
-        balance::POTION_BELT_CAPACITY
-    )];
-    if playback.run.potions.is_empty() {
-        lines.push("  (empty)".to_owned());
-        return lines.join("\n");
-    }
-    for (index, potion) in playback.run.potions.iter().enumerate() {
-        let definition = potions::potion_definition(potion.id);
-        let marker = if focused && index == playback.manage_selected {
-            ">"
-        } else {
-            " "
-        };
-        lines.push(format!(
-            "  {marker} [{index}] {} — {}",
-            definition.name, definition.blurb
-        ));
-    }
-    lines.join("\n")
-}
-
-/// One manage list's lines: a header with its count, then each item with the
-/// selection marked when this list is focused.
-fn manage_list(name: &str, items: &[Item], focused: bool, selected: usize) -> String {
-    let mut lines = vec![format!("{name} ({})", items.len())];
-    if items.is_empty() {
-        lines.push("  (empty)".to_owned());
-        return lines.join("\n");
-    }
-    for (index, item) in items.iter().enumerate() {
-        let marker = if focused && index == selected {
-            ">"
-        } else {
-            " "
-        };
-        lines.push(format!("  {marker} [{index}] {}", run::item_line(item)));
-    }
-    lines.join("\n")
 }
 
 /// The encounter header: the wave name, the formation, and the loadout.

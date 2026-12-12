@@ -19,11 +19,15 @@
 )]
 
 use bevy::camera::ScalingMode;
+use bevy::picking::Pickable;
+use bevy::picking::events::PointerClick;
 use bevy::prelude::*;
 use bevy::sprite::Anchor;
+use game::balance;
 use game::battle::BattleCombatant;
+use game::components::Slot;
 
-use crate::playback::{Layer, Playback};
+use crate::playback::{Layer, ManageFocus, Playback};
 use crate::run;
 use crate::sprites::Sprites;
 
@@ -98,6 +102,29 @@ const CARD_HEIGHT: f32 = 120.0;
 const CARD_FIRST_Y: f32 = 150.0;
 const CARD_STEP: f32 = 140.0;
 
+// ===== top-panel buttons =====
+const BUTTON_COLOR: Color = Color::srgb(0.17, 0.18, 0.23);
+const BUTTON_ACTIVE: Color = Color::srgb(0.3, 0.42, 0.6);
+const BUTTON_HEIGHT: f32 = 28.0;
+
+// ===== inventory overlay =====
+/// The doll's cell size; the icons scale inside.
+const DOLL_CELL: (f32, f32) = (84.0, 58.0);
+/// The doll's three column centers — the compact 3×3 of design decision 3.
+const DOLL_COLS: [f32; 3] = [-300.0, -192.0, -84.0];
+/// The doll's three row centers: neck and head, hands and chest, rings and
+/// legs.
+const DOLL_ROWS: [f32; 3] = [216.0, 138.0, 60.0];
+/// The icon inside a doll cell or pack slot.
+const DOLL_ICON: f32 = 40.0;
+const PACK_SLOT: f32 = 46.0;
+const PACK_ICON: f32 = 34.0;
+const BELT_SLOT: f32 = 40.0;
+/// The doll's cell backdrop, its selected brightening, and the pack/belt
+/// slot backdrop.
+const SLOT_COLOR: Color = Color::srgb(0.14, 0.15, 0.18);
+const SLOT_SELECTED: Color = Color::srgb(0.26, 0.32, 0.4);
+
 /// Marks the root entities of the current battle's visuals.
 #[derive(Component)]
 pub struct BattleRoot;
@@ -168,6 +195,66 @@ pub struct Overlay;
 #[derive(Component)]
 pub struct OverlayLabel;
 
+/// A doll cell: the body slot it wears and, for paired slots, which of the
+/// pair it is (0 = left, 1 = right). The top-right cell of the compact 3×3
+/// stays empty and spawns nothing.
+#[derive(Component)]
+pub struct DollCell {
+    /// The body slot this cell wears.
+    slot: Slot,
+    /// Which of a paired slot's two cells this is; 0 for single slots.
+    pair: usize,
+}
+
+/// A pack slot, keyed by the carried item's index.
+#[derive(Component)]
+pub struct PackSlot {
+    /// The carried item's index in the run's pack.
+    index: usize,
+}
+
+/// A belt slot, keyed by the potion's index.
+#[derive(Component)]
+pub struct BeltSlot {
+    /// The potion's index in the run's belt.
+    index: usize,
+}
+
+/// Marks the autobattle chip; clicking it flips the setting during the
+/// manage phase.
+#[derive(Component)]
+pub struct AutobattleChip;
+
+/// A top-panel button and the playback action it performs.
+#[derive(Component)]
+pub struct UiButton {
+    /// What pressing the button does to the playback.
+    pub action: ButtonAction,
+}
+
+/// What a top-panel button does.
+#[derive(Component)]
+pub enum ButtonAction {
+    /// The pause control's shared path (belt pause in battle, clock freeze
+    /// outside one).
+    Pause,
+    /// Sets the playback speed.
+    Speed(f32),
+    /// Raises or lowers the inventory overlay.
+    Inventory,
+    /// Shows or hides the battle log.
+    Log,
+}
+
+/// Marks a button's backdrop so the state system can light the active one.
+#[derive(Component)]
+pub struct ButtonBg;
+
+/// Marks the bottom panel's backdrop and log text so the log toggle hides
+/// them together.
+#[derive(Component)]
+pub struct LogPanel;
+
 /// Spawns the camera and the persistent panel chrome.
 pub fn setup(mut commands: Commands) {
     // A near-black distinct from every panel, so any margin left by the layout
@@ -188,7 +275,18 @@ pub fn setup(mut commands: Commands) {
         }),
     ));
     spawn_panel_bg(&mut commands, TOP_PANEL, PANEL_COLOR);
-    spawn_panel_bg(&mut commands, BOTTOM_PANEL, PANEL_COLOR);
+    // The bottom panel is the battle log; the log toggle hides it wholesale
+    // (design decision 6: hidden means not drawn, nothing reflows).
+    commands.spawn((
+        LogPanel,
+        Visibility::Visible,
+        Sprite {
+            color: PANEL_COLOR,
+            custom_size: Some(Vec2::new(BOTTOM_PANEL.2, BOTTOM_PANEL.3)),
+            ..default()
+        },
+        Transform::from_xyz(BOTTOM_PANEL.0, BOTTOM_PANEL.1, -10.0),
+    ));
     spawn_panel_bg(&mut commands, LEFT_PANEL, PANEL_COLOR);
     spawn_panel_bg(&mut commands, RIGHT_PANEL, PANEL_COLOR);
     spawn_panel_bg(&mut commands, CENTER_PANEL, STAGE_COLOR);
@@ -212,16 +310,19 @@ pub fn setup(mut commands: Commands) {
             color: TEXT_DIM,
         },
     );
-    spawn_panel_text(
-        &mut commands,
+    commands.spawn((
         PanelText::BottomLog,
-        (-625.0, -218.0),
-        PanelTextStyle {
-            anchor: Anchor::TOP_LEFT,
-            size: 12.0,
-            color: TEXT_LOG,
+        LogPanel,
+        Visibility::Visible,
+        Text2d(String::new()),
+        TextFont {
+            font_size: FontSize::Px(12.0),
+            ..default()
         },
-    );
+        TextColor(TEXT_LOG),
+        Anchor::TOP_LEFT,
+        Transform::from_xyz(-625.0, -218.0, 1.0),
+    ));
     spawn_panel_text(
         &mut commands,
         PanelText::LeftStats,
@@ -232,6 +333,7 @@ pub fn setup(mut commands: Commands) {
             color: TEXT_INVENTORY,
         },
     );
+    spawn_buttons(&mut commands);
 }
 
 /// Spawns one panel's background rectangle.
@@ -317,25 +419,41 @@ pub fn sync_offer_cards(
     }
 }
 
-/// Shows the center overlay (the manage/agency banner) while the phase wants
-/// it and keeps its text current; the opaque backdrop hides the combatants.
+/// Shows the center overlay while the phase wants it — the inventory doll,
+/// the between-rounds banner, or the epilogue — and keeps it current; the
+/// opaque backdrop hides the combatants.
 pub fn sync_overlay(
     mut commands: Commands,
     playback: Res<Playback>,
+    sprites: Res<Sprites>,
     overlay: Query<Entity, With<Overlay>>,
     mut labels: Query<&mut Text2d, With<OverlayLabel>>,
-    mut shown: Local<bool>,
+    mut shown: Local<(OverlayKind, u32)>,
 ) {
-    let want = playback.in_manage() || playback.awaiting_step() || playback.done;
-    if want != *shown {
-        *shown = want;
+    let kind = overlay_kind(&playback);
+    // The inventory overlay rebuilds whenever its generation bumps (the doll,
+    // pack, belt, selection, or notice changed); the banners rebuild only on
+    // a kind change and follow the playback's banner string between them.
+    let generation = match kind {
+        OverlayKind::Inventory(_) => playback.inventory_generation(),
+        OverlayKind::None | OverlayKind::Step | OverlayKind::Done => 0,
+    };
+    let key = (kind, generation);
+    if *shown != key {
+        *shown = key;
         for entity in &overlay {
             commands.entity(entity).despawn();
         }
-        if want {
-            spawn_overlay(&mut commands, &playback);
+        match kind {
+            OverlayKind::None => {}
+            OverlayKind::Inventory(interactive) => {
+                spawn_inventory_overlay(&mut commands, &playback, &sprites, interactive);
+            }
+            OverlayKind::Step | OverlayKind::Done => {
+                spawn_banner_overlay(&mut commands, &playback);
+            }
         }
-    } else if want {
+    } else if matches!(kind, OverlayKind::Step | OverlayKind::Done) {
         let banner = &playback.banner;
         for mut label in &mut labels {
             if label.0 != *banner {
@@ -344,6 +462,68 @@ pub fn sync_overlay(
             }
         }
     }
+}
+
+/// What the center overlay shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum OverlayKind {
+    /// Nothing — the bare stage or the reward cards own the center.
+    #[default]
+    None,
+    /// The inventory overlay; the flag is whether it is interactive (the
+    /// manage phase) or view-only (design decision 4).
+    Inventory(bool),
+    /// The between-rounds banner.
+    Step,
+    /// The end-of-run epilogue.
+    Done,
+}
+
+/// The overlay the current phase wants: the manage phase raises the inventory
+/// overlay interactively; the reward, between-rounds, and end phases keep
+/// their own center content; otherwise the player's toggle raises it
+/// view-only.
+fn overlay_kind(playback: &Playback) -> OverlayKind {
+    if playback.in_manage() {
+        OverlayKind::Inventory(true)
+    } else if playback.awaiting_step() {
+        OverlayKind::Step
+    } else if playback.done {
+        OverlayKind::Done
+    } else if playback.awaiting_reward() {
+        OverlayKind::None
+    } else if playback.inventory_open() {
+        OverlayKind::Inventory(false)
+    } else {
+        OverlayKind::None
+    }
+}
+
+/// Spawns the center overlay's banner: an opaque backdrop and the banner
+/// text (the between-rounds pause and the epilogue).
+fn spawn_banner_overlay(commands: &mut Commands, playback: &Playback) {
+    let (cx, cy, width, height) = CENTER_PANEL;
+    commands.spawn((
+        Overlay,
+        Sprite {
+            color: OVERLAY_COLOR,
+            custom_size: Some(Vec2::new(width, height)),
+            ..default()
+        },
+        Transform::from_xyz(cx, cy, 10.0),
+    ));
+    commands.spawn((
+        Overlay,
+        OverlayLabel,
+        Text2d(playback.banner.clone()),
+        TextFont {
+            font_size: FontSize::Px(14.0),
+            ..default()
+        },
+        TextColor(TEXT_OVERLAY),
+        Anchor::TOP_LEFT,
+        Transform::from_xyz(cx - width / 2.0 + 24.0, cy + height / 2.0 - 20.0, 11.0),
+    ));
 }
 
 /// Tints each foe's sprite: white while the battle still holds it standing,
@@ -733,8 +913,16 @@ fn rarity_color(tier: &str) -> Color {
     }
 }
 
-/// Spawns the center overlay: an opaque backdrop and the banner text.
-fn spawn_overlay(commands: &mut Commands, playback: &Playback) {
+/// Spawns the inventory overlay over the center panel: the equipment doll in
+/// its compact 3×3, the pack grid, the belt row, the autobattle chip, the
+/// key hints, and the last action or rejection. `interactive` is the manage
+/// phase — outside it the overlay is view-only (design decision 4).
+fn spawn_inventory_overlay(
+    commands: &mut Commands,
+    playback: &Playback,
+    sprites: &Sprites,
+    interactive: bool,
+) {
     let (cx, cy, width, height) = CENTER_PANEL;
     commands.spawn((
         Overlay,
@@ -745,16 +933,367 @@ fn spawn_overlay(commands: &mut Commands, playback: &Playback) {
         },
         Transform::from_xyz(cx, cy, 10.0),
     ));
-    commands.spawn((
+    let title = if interactive {
+        "INVENTORY — manage"
+    } else {
+        "INVENTORY (view-only)"
+    };
+    spawn_overlay_text(
+        commands,
+        title,
+        (cx - width / 2.0 + 16.0, cy + height / 2.0 - 14.0),
+        14.0,
+        TEXT_OVERLAY,
+    );
+    spawn_doll(commands, playback, sprites, interactive);
+    spawn_pack(commands, playback, sprites, interactive);
+    spawn_belt(commands, playback, sprites, interactive);
+    spawn_autobattle_chip(commands, playback, interactive);
+    let hint = if interactive {
+        "[tab focus · ↑↓ select · u unequip · e equip · p drink · a autobattle · enter continue]"
+    } else {
+        "view-only — the manage phase swaps items"
+    };
+    spawn_overlay_text(
+        commands,
+        hint,
+        (cx - width / 2.0 + 16.0, cy - height / 2.0 + 46.0),
+        10.0,
+        TEXT_DIM,
+    );
+    if !playback.manage_notice().is_empty() {
+        spawn_overlay_text(
+            commands,
+            playback.manage_notice(),
+            (cx - width / 2.0 + 16.0, cy - height / 2.0 + 28.0),
+            10.0,
+            TEXT_OVERLAY,
+        );
+    }
+}
+
+/// The doll's eight cells in row-major order: necklace and head in the top
+/// row (the top-right cell stays empty), hands flanking the chest, rings
+/// flanking the legs — the compact 3×3 of design decision 3. A paired slot
+/// fills left then right; a two-handed item displays in the left hand cell.
+const DOLL_CELLS: [Option<(Slot, usize)>; 9] = [
+    Some((Slot::Necklace, 0)),
+    Some((Slot::Helmet, 0)),
+    None,
+    Some((Slot::Hand, 0)),
+    Some((Slot::Body, 0)),
+    Some((Slot::Hand, 1)),
+    Some((Slot::Ring, 0)),
+    Some((Slot::Boots, 0)),
+    Some((Slot::Ring, 1)),
+];
+
+/// Spawns the doll: one cell per body slot with the worn item's generic icon
+/// and the manage selection highlighted.
+fn spawn_doll(commands: &mut Commands, playback: &Playback, sprites: &Sprites, interactive: bool) {
+    let items = &playback.run().items;
+    let selected = if interactive && playback.manage_focus() == ManageFocus::Loadout {
+        items.get(playback.manage_selected())
+    } else {
+        None
+    };
+    for (index, cell) in DOLL_CELLS.iter().enumerate() {
+        let Some((slot, pair)) = cell else {
+            continue;
+        };
+        let x = DOLL_COLS[index % 3];
+        let y = DOLL_ROWS[index / 3];
+        // The item for this cell: the pair'th loadout item wearing this slot.
+        let item = items
+            .iter()
+            .filter(|item| item.slot == Some(*slot))
+            .nth(*pair);
+        let is_selected =
+            item.is_some_and(|item| selected.is_some_and(|selected| std::ptr::eq(selected, item)));
+        commands.spawn((
+            Overlay,
+            DollCell {
+                slot: *slot,
+                pair: *pair,
+            },
+            Sprite {
+                color: if is_selected {
+                    SLOT_SELECTED
+                } else {
+                    SLOT_COLOR
+                },
+                custom_size: Some(Vec2::new(DOLL_CELL.0, DOLL_CELL.1)),
+                ..default()
+            },
+            Transform::from_xyz(x, y, 12.0),
+        ));
+        if let Some(item) = item {
+            commands.spawn((
+                Overlay,
+                Sprite {
+                    image: sprites.item(item.archetype).clone(),
+                    color: Color::WHITE,
+                    custom_size: Some(Vec2::new(DOLL_ICON, DOLL_ICON)),
+                    ..default()
+                },
+                Transform::from_xyz(x, y, 13.0),
+            ));
+        }
+        spawn_overlay_text(
+            commands,
+            slot_label(*slot),
+            (x - DOLL_CELL.0 / 2.0, y - DOLL_CELL.1 / 2.0 - 4.0),
+            9.0,
+            TEXT_DIM,
+        );
+    }
+}
+
+/// A slot's doll label.
+fn slot_label(slot: Slot) -> &'static str {
+    match slot {
+        Slot::Helmet => "Head",
+        Slot::Body => "Chest",
+        Slot::Boots => "Legs",
+        Slot::Hand => "Hand",
+        Slot::Ring => "Ring",
+        Slot::Necklace => "Neck",
+    }
+}
+
+/// Spawns the pack grid: one slot per carried item with its generic icon,
+/// the manage selection highlighted.
+fn spawn_pack(commands: &mut Commands, playback: &Playback, sprites: &Sprites, interactive: bool) {
+    let pack = &playback.run().pack;
+    let focused = interactive && playback.manage_focus() == ManageFocus::Pack;
+    spawn_overlay_text(
+        commands,
+        &format!("PACK ({}/{})", pack.len(), balance::pack_capacity()),
+        (16.0, 262.0),
+        12.0,
+        TEXT_MAIN,
+    );
+    if pack.is_empty() {
+        spawn_overlay_text(commands, "(empty)", (20.0, 236.0), 10.0, TEXT_DIM);
+        return;
+    }
+    for (index, item) in pack.iter().enumerate() {
+        let x = 16.0 + PACK_SLOT / 2.0 + u16_to_f32(index % 4) * (PACK_SLOT + 10.0);
+        let y = 236.0 - u16_to_f32(index / 4) * (PACK_SLOT + 10.0);
+        let selected = focused && index == playback.manage_selected();
+        commands.spawn((
+            Overlay,
+            PackSlot { index },
+            Sprite {
+                color: if selected { SLOT_SELECTED } else { SLOT_COLOR },
+                custom_size: Some(Vec2::new(PACK_SLOT, PACK_SLOT)),
+                ..default()
+            },
+            Transform::from_xyz(x, y, 12.0),
+        ));
+        commands.spawn((
+            Overlay,
+            Sprite {
+                image: sprites.item(item.archetype).clone(),
+                color: Color::WHITE,
+                custom_size: Some(Vec2::new(PACK_ICON, PACK_ICON)),
+                ..default()
+            },
+            Transform::from_xyz(x, y, 13.0),
+        ));
+    }
+}
+
+/// Spawns the belt row: one bottle per carried potion, color-coded per type,
+/// the manage selection highlighted.
+fn spawn_belt(commands: &mut Commands, playback: &Playback, sprites: &Sprites, interactive: bool) {
+    let potions = &playback.run().potions;
+    let focused = interactive && playback.manage_focus() == ManageFocus::Belt;
+    spawn_overlay_text(
+        commands,
+        &format!("BELT ({}/{})", potions.len(), balance::POTION_BELT_CAPACITY),
+        (16.0, -14.0),
+        12.0,
+        TEXT_MAIN,
+    );
+    if potions.is_empty() {
+        spawn_overlay_text(commands, "(empty)", (20.0, -40.0), 10.0, TEXT_DIM);
+        return;
+    }
+    for (index, potion) in potions.iter().enumerate() {
+        let x = 16.0 + BELT_SLOT / 2.0 + u16_to_f32(index) * (BELT_SLOT + 12.0);
+        let y = -50.0;
+        let selected = focused && index == playback.manage_selected();
+        commands.spawn((
+            Overlay,
+            BeltSlot { index },
+            Sprite {
+                color: if selected { SLOT_SELECTED } else { SLOT_COLOR },
+                custom_size: Some(Vec2::new(BELT_SLOT, BELT_SLOT)),
+                ..default()
+            },
+            Transform::from_xyz(x, y, 12.0),
+        ));
+        commands.spawn((
+            Overlay,
+            Sprite {
+                image: sprites.potion(potion.id).clone(),
+                color: Color::WHITE,
+                custom_size: Some(Vec2::new(BELT_SLOT - 6.0, BELT_SLOT - 6.0)),
+                ..default()
+            },
+            Transform::from_xyz(x, y, 13.0),
+        ));
+    }
+}
+
+/// Spawns the autobattle chip; it is clickable only in the manage phase.
+fn spawn_autobattle_chip(commands: &mut Commands, playback: &Playback, interactive: bool) {
+    let state = if playback.autobattle() { "on" } else { "off" };
+    let mut entity = commands.spawn((
         Overlay,
-        OverlayLabel,
-        Text2d(playback.banner.clone()),
-        TextFont {
-            font_size: FontSize::Px(14.0),
+        AutobattleChip,
+        Sprite {
+            color: SLOT_COLOR,
+            custom_size: Some(Vec2::new(170.0, 26.0)),
             ..default()
         },
-        TextColor(TEXT_OVERLAY),
-        Anchor::TOP_LEFT,
-        Transform::from_xyz(cx - width / 2.0 + 24.0, cy + height / 2.0 - 20.0, 11.0),
+        Text2d(format!("autobattle: {state}")),
+        TextFont {
+            font_size: FontSize::Px(11.0),
+            ..default()
+        },
+        TextColor(TEXT_MAIN),
+        Anchor::CENTER,
+        Transform::from_xyz(100.0, -98.0, 12.0),
     ));
+    if interactive {
+        entity.insert(Pickable::default());
+    }
+}
+
+/// Spawns one overlay text line.
+fn spawn_overlay_text(
+    commands: &mut Commands,
+    text: &str,
+    pos: (f32, f32),
+    size: f32,
+    color: Color,
+) {
+    commands.spawn((
+        Overlay,
+        Text2d(text.to_owned()),
+        TextFont {
+            font_size: FontSize::Px(size),
+            ..default()
+        },
+        TextColor(color),
+        Anchor::TOP_LEFT,
+        Transform::from_xyz(pos.0, pos.1, 11.0),
+    ));
+}
+
+/// An index as f32, for the grid layouts (indices never approach 2^24).
+#[allow(
+    clippy::cast_precision_loss,
+    reason = "grid indices are far below 2^24"
+)]
+fn u16_to_f32(value: usize) -> f32 {
+    value as f32
+}
+
+/// Spawns the top-panel buttons: pause, the three speeds, the inventory
+/// toggle, and the log toggle (task 4.2).
+fn spawn_buttons(commands: &mut Commands) {
+    spawn_button(commands, ButtonAction::Pause, "Pause", -337.0, 46.0);
+    spawn_button(commands, ButtonAction::Speed(0.5), "0.5×", -285.0, 42.0);
+    spawn_button(commands, ButtonAction::Speed(1.0), "1×", -240.0, 32.0);
+    spawn_button(commands, ButtonAction::Speed(2.0), "2×", -200.0, 32.0);
+    spawn_button(commands, ButtonAction::Inventory, "Inventory", -128.0, 88.0);
+    spawn_button(commands, ButtonAction::Log, "Log", -54.0, 44.0);
+}
+
+/// Spawns one top-panel button: backdrop, label, and the click wiring.
+fn spawn_button(commands: &mut Commands, action: ButtonAction, label: &str, x: f32, width: f32) {
+    commands.spawn((
+        UiButton { action },
+        ButtonBg,
+        Pickable::default(),
+        Sprite {
+            color: BUTTON_COLOR,
+            custom_size: Some(Vec2::new(width, BUTTON_HEIGHT)),
+            ..default()
+        },
+        Text2d(label.to_owned()),
+        TextFont {
+            font_size: FontSize::Px(11.0),
+            ..default()
+        },
+        TextColor(TEXT_MAIN),
+        Anchor::CENTER,
+        Transform::from_xyz(x, 336.0, -8.0),
+    ));
+}
+
+/// Dispatches button clicks and autobattle-chip clicks to the playback
+/// (design decision 7: the scene resolves nothing, and every path calls the
+/// same playback methods the keys call).
+pub fn handle_ui_clicks(
+    mut clicks: MessageReader<PointerClick>,
+    buttons: Query<&UiButton>,
+    chips: Query<&AutobattleChip>,
+    mut playback: ResMut<Playback>,
+) {
+    for click in clicks.read() {
+        if let Ok(button) = buttons.get(click.entity) {
+            match button.action {
+                ButtonAction::Pause => playback.toggle_pause(),
+                ButtonAction::Speed(speed) => playback.speed = speed,
+                ButtonAction::Inventory => playback.toggle_inventory(),
+                ButtonAction::Log => playback.toggle_log(),
+            }
+        } else if chips.get(click.entity).is_ok() {
+            playback.toggle_autobattle();
+        }
+    }
+}
+
+/// Lights the active button: the pause button while paused, the matching
+/// speed button, the inventory button while the overlay is raised, and the
+/// log button while the log shows.
+pub fn update_button_states(
+    mut bgs: Query<(&UiButton, &mut Sprite), With<ButtonBg>>,
+    playback: Res<Playback>,
+) {
+    for (button, mut sprite) in &mut bgs {
+        let active = match button.action {
+            ButtonAction::Pause => playback.paused,
+            ButtonAction::Speed(speed) => (playback.speed - speed).abs() < f32::EPSILON,
+            ButtonAction::Inventory => {
+                playback.in_manage()
+                    || (playback.inventory_open()
+                        && !playback.awaiting_step()
+                        && !playback.done
+                        && !playback.awaiting_reward())
+            }
+            ButtonAction::Log => playback.log_visible(),
+        };
+        sprite.color = if active { BUTTON_ACTIVE } else { BUTTON_COLOR };
+    }
+}
+
+/// Hides or shows the bottom panel's battle log (design decision 6: hidden
+/// means not drawn, nothing reflows).
+pub fn update_log_visibility(
+    mut panels: Query<(&LogPanel, &mut Visibility)>,
+    playback: Res<Playback>,
+) {
+    let visibility = if playback.log_visible() {
+        Visibility::Visible
+    } else {
+        Visibility::Hidden
+    };
+    for (_, mut panel) in &mut panels {
+        *panel = visibility;
+    }
 }

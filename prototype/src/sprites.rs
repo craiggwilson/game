@@ -70,11 +70,6 @@ impl Sprites {
         }
     }
 
-    /// The gray placeholder handle, for a combatant without dedicated art.
-    pub const fn placeholder(&self) -> &Handle<Image> {
-        &self.placeholder
-    }
-
     /// The player's sprite handle.
     pub const fn player(&self) -> &Handle<Image> {
         &self.player

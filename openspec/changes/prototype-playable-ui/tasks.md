@@ -68,18 +68,30 @@
 
 ## 5. Drag & drop
 
-- [ ] 5.1 Add the playback wrappers and legality computation (design
+- [x] 5.1 Add the playback wrappers and legality computation (design
   decision 5): item-based equip/unequip around
   `itemization::equip_from_pack` / `unequip_to_pack`, and per-slot legality
   for a dragged item (slot match, slot full, weight). Verify with
   `cargo check -p bevy_prototype` and that the existing `U`/`E` keyboard
   paths log identically.
-- [ ] 5.2 Implement the drag itself in the scene: pick up on press over a
+- [x] 5.2 Implement the drag itself in the scene: pick up on press over a
   pack item or doll slot, outline legal slots and dim illegal ones while
   dragging, drop calls the wrapper and shows rejection reasons as today.
   Verify by hand: a legal drop equips/unequips with the same log line as the
   key path; an illegal drop is refused with its reason; a dragged item over
   an illegal slot never highlights it.
+
+> **5.1/5.2 verification (2026-12-12):** `cargo check -p bevy_prototype` is
+> clean apart from one transient `dead_code` warning — `BeltSlot.index`, which
+> the drag does not use (potions are not drag sources) and task 6.1's belt
+> clicks will consume. `U`/`E` now delegate to the item-based wrappers, so the
+> log lines are identical by construction. A headless smoke run (autoplay +
+> `PROTO_INVENTORY`) confirms the per-frame drag systems and the manage-phase
+> overlay spawn do not panic and the run still progresses, and a wave-2 capture
+> confirms the overlay backdrop, doll cells, and the equipped item's icon all
+> render after the `spawn_doll`/`spawn_pack` refactor. The drag interaction
+> itself (press → outline/dim → drop) needs a mouse and is left for hand
+> verification.
 
 ## 6. Mouse layer and polish
 

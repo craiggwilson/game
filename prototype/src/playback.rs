@@ -21,7 +21,7 @@ use game::battle::{
     RoundOutcome, StepEvent, StepOutcome, Strike,
 };
 use game::catalog;
-use game::components::{Item, UniquenessState};
+use game::components::{Item, Slot, UniquenessState};
 use game::itemization;
 use game::items::{self, EffectKind, ShieldKind};
 use game::potions;
@@ -48,6 +48,18 @@ const STRIKE_SECS: f32 = STRIKE_PAUSE_MS as f32 / 1000.0;
 const ROUND_END_SECS: f32 = ROUND_PAUSE_MS as f32 / 1000.0;
 /// Pause on the battle result, in seconds.
 const BATTLE_END_SECS: f32 = 0.9;
+
+/// Where a dragged carried item can drop and whether the core accepts it,
+/// computed from the itemization rules on drag start (design decision 5).
+/// The scene outlines the doll slot matching `slot` when `legal` and dims
+/// the rest; it computes no legality itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PackItemDrag {
+    /// The doll slot the item equips into, if it has one.
+    pub slot: Option<Slot>,
+    /// Whether the core accepts the item into that slot right now.
+    pub legal: bool,
+}
 
 /// One phase of the run's presentation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -310,20 +322,15 @@ impl Playback {
         self.refresh_manage();
     }
 
-    /// Unequips the selected loadout item into the pack, or reports why the
-    /// move was rejected (`inventory-swap`).
-    pub fn unequip_selected(&mut self) {
-        if self.manage_focus != ManageFocus::Loadout {
-            return;
-        }
-        let Some(candidate) = self.run.items.get(self.manage_selected).cloned() else {
+    /// Unequips the loadout item at `loadout_index` into the pack, or reports
+    /// why the move was rejected (`inventory-swap`). The item-based core the
+    /// `U` key and drag-and-drop drops both call (design decision 5).
+    pub fn unequip_loadout_item(&mut self, loadout_index: usize) {
+        let Some(candidate) = self.run.items.get(loadout_index).cloned() else {
             return;
         };
-        let moved = itemization::unequip_to_pack(
-            &mut self.run.items,
-            &mut self.run.pack,
-            self.manage_selected,
-        );
+        let moved =
+            itemization::unequip_to_pack(&mut self.run.items, &mut self.run.pack, loadout_index);
         self.manage_notice = match moved {
             Ok(item) => format!("unequipped {}", run::item_line(&item)),
             Err(rejection) => run::move_rejection_reason(&self.run, rejection, &candidate),
@@ -332,19 +339,17 @@ impl Playback {
         self.refresh_manage();
     }
 
-    /// Equips the selected pack item into the loadout, or reports why the
-    /// move was rejected (`inventory-swap`).
-    pub fn equip_selected(&mut self) {
-        if self.manage_focus != ManageFocus::Pack {
-            return;
-        }
-        let Some(candidate) = self.run.pack.get(self.manage_selected).cloned() else {
+    /// Equips the pack item at `pack_index` into the loadout, or reports why
+    /// the move was rejected (`inventory-swap`). The item-based core the `E`
+    /// key and drag-and-drop drops both call (design decision 5).
+    pub fn equip_pack_item(&mut self, pack_index: usize) {
+        let Some(candidate) = self.run.pack.get(pack_index).cloned() else {
             return;
         };
         let moved = itemization::equip_from_pack(
             &mut self.run.items,
             &mut self.run.pack,
-            self.manage_selected,
+            pack_index,
             self.run.stats.stability,
         );
         self.manage_notice = match moved {
@@ -353,6 +358,52 @@ impl Playback {
         };
         self.clamp_manage_selection();
         self.refresh_manage();
+    }
+
+    /// Unequips the selected loadout item into the pack (the `U` key), or
+    /// reports why the move was rejected (`inventory-swap`).
+    pub fn unequip_selected(&mut self) {
+        if self.manage_focus != ManageFocus::Loadout {
+            return;
+        }
+        self.unequip_loadout_item(self.manage_selected);
+    }
+
+    /// Equips the selected pack item into the loadout (the `E` key), or
+    /// reports why the move was rejected (`inventory-swap`).
+    pub fn equip_selected(&mut self) {
+        if self.manage_focus != ManageFocus::Pack {
+            return;
+        }
+        self.equip_pack_item(self.manage_selected);
+    }
+
+    /// Drag-and-drop legality for the carried item at `pack_index`: the doll
+    /// slot it would equip into and whether the core accepts it right now,
+    /// computed from the itemization rules (design decision 5).
+    pub fn pack_item_drag(&self, pack_index: usize) -> PackItemDrag {
+        match self.run.pack.get(pack_index) {
+            Some(item) => PackItemDrag {
+                slot: item.slot,
+                legal: itemization::equip_rejection(
+                    &self.run.items,
+                    item,
+                    self.run.stats.stability,
+                )
+                .is_none(),
+            },
+            None => PackItemDrag {
+                slot: None,
+                legal: false,
+            },
+        }
+    }
+
+    /// Whether a dragged loadout item can drop into the pack right now: the
+    /// pack carries by count, so legality is just pack room (design decision
+    /// 5).
+    pub fn can_unequip_to_pack(&self) -> bool {
+        itemization::can_pack(&self.run.pack)
     }
 
     /// Drinks the selected belt potion during the manage phase, or reports

@@ -62,6 +62,7 @@ fn main() {
         // prototype never spawns, so they idle (design decision 7).
         .add_plugins(GamePlugin)
         .insert_resource(playback::Playback::new())
+        .insert_resource(scene::DragState::default())
         .add_systems(
             Startup,
             (scene::setup, sprites::load_sprites, sprite_picking_settings),
@@ -77,6 +78,8 @@ fn main() {
                 scene::sync_offer_cards,
                 scene::sync_overlay,
                 scene::handle_ui_clicks,
+                scene::handle_drag_press,
+                scene::update_drag,
                 scene::update_button_states,
                 scene::update_log_visibility,
                 scene::update_foes,

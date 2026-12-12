@@ -21,6 +21,8 @@
 use bevy::camera::ScalingMode;
 use bevy::picking::Pickable;
 use bevy::picking::events::PointerClick;
+use bevy::picking::events::PointerPress;
+use bevy::picking::pointer::PointerButton;
 use bevy::prelude::*;
 use bevy::sprite::Anchor;
 use game::balance;
@@ -124,6 +126,11 @@ const BELT_SLOT: f32 = 40.0;
 /// slot backdrop.
 const SLOT_COLOR: Color = Color::srgb(0.14, 0.15, 0.18);
 const SLOT_SELECTED: Color = Color::srgb(0.26, 0.32, 0.4);
+/// The border a drag's drop target gets while the core accepts the move, and
+/// the dim it takes while it refuses (task 5.2: legal slots outline, illegal
+/// ones dim). Both sit behind the slot backdrop, so only the border shows.
+const DRAG_LEGAL: Color = Color::srgb(0.35, 0.8, 0.45);
+const DRAG_ILLEGAL: Color = Color::srgb(0.5, 0.22, 0.22);
 
 /// Marks the root entities of the current battle's visuals.
 #[derive(Component)]
@@ -195,15 +202,13 @@ pub struct Overlay;
 #[derive(Component)]
 pub struct OverlayLabel;
 
-/// A doll cell: the body slot it wears and, for paired slots, which of the
-/// pair it is (0 = left, 1 = right). The top-right cell of the compact 3×3
-/// stays empty and spawns nothing.
+/// A doll cell wearing an item, keyed by the loadout index of the item it
+/// wears. The drag press reads it to pick the item up (task 5.2). The top-right
+/// cell of the compact 3×3 stays empty and spawns nothing.
 #[derive(Component)]
 pub struct DollCell {
-    /// The body slot this cell wears.
-    slot: Slot,
-    /// Which of a paired slot's two cells this is; 0 for single slots.
-    pair: usize,
+    /// The loadout index of the item this cell wears.
+    loadout_index: usize,
 }
 
 /// A pack slot, keyed by the carried item's index.
@@ -219,6 +224,30 @@ pub struct BeltSlot {
     /// The potion's index in the run's belt.
     index: usize,
 }
+
+/// Where a dragged item was picked up from (task 5.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DragSource {
+    /// A carried item at this pack index.
+    Pack(usize),
+    /// A loadout item at this loadout index.
+    Loadout(usize),
+}
+
+/// What is currently being dragged, if anything (task 5.2). It holds only the
+/// source index — the drag system re-resolves the item and its legality from
+/// the playback every frame, so an overlay rebuild mid-drag cannot strand it.
+#[derive(Resource, Default)]
+pub struct DragState {
+    /// The item in hand, or `None` when nothing is dragged.
+    source: Option<DragSource>,
+}
+
+/// Marks a transient drag outline or ghost. The drag system despawns every
+/// [`DragVisual`] each frame and re-spawns the current drag's, so the feedback
+/// always matches the live legality (task 5.2).
+#[derive(Component)]
+pub struct DragVisual;
 
 /// Marks the autobattle chip; clicking it flips the setting during the
 /// manage phase.
@@ -1003,19 +1032,18 @@ fn spawn_doll(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
         };
         let x = DOLL_COLS[index % 3];
         let y = DOLL_ROWS[index / 3];
-        // The item for this cell: the pair'th loadout item wearing this slot.
-        let item = items
+        // The item for this cell: the pair'th loadout item wearing this slot,
+        // with its loadout index — the drag press picks the item up by that
+        // index (task 5.2).
+        let found = items
             .iter()
-            .filter(|item| item.slot == Some(*slot))
+            .enumerate()
+            .filter(|(_, item)| item.slot == Some(*slot))
             .nth(*pair);
-        let is_selected =
-            item.is_some_and(|item| selected.is_some_and(|selected| std::ptr::eq(selected, item)));
-        commands.spawn((
+        let is_selected = found
+            .is_some_and(|(_, item)| selected.is_some_and(|selected| std::ptr::eq(selected, item)));
+        let mut background = commands.spawn((
             Overlay,
-            DollCell {
-                slot: *slot,
-                pair: *pair,
-            },
             Sprite {
                 color: if is_selected {
                     SLOT_SELECTED
@@ -1027,7 +1055,12 @@ fn spawn_doll(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
             },
             Transform::from_xyz(x, y, 12.0),
         ));
-        if let Some(item) = item {
+        if let Some((loadout_index, item)) = found {
+            // Only a cell that wears an item is a drag source, and only in the
+            // interactive (manage) overlay.
+            if interactive {
+                background.insert((DollCell { loadout_index }, Pickable::default()));
+            }
             commands.spawn((
                 Overlay,
                 Sprite {
@@ -1081,7 +1114,7 @@ fn spawn_pack(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
         let x = 16.0 + PACK_SLOT / 2.0 + u16_to_f32(index % 4) * (PACK_SLOT + 10.0);
         let y = 236.0 - u16_to_f32(index / 4) * (PACK_SLOT + 10.0);
         let selected = focused && index == playback.manage_selected();
-        commands.spawn((
+        let mut slot = commands.spawn((
             Overlay,
             PackSlot { index },
             Sprite {
@@ -1091,6 +1124,10 @@ fn spawn_pack(commands: &mut Commands, playback: &Playback, sprites: &Sprites, i
             },
             Transform::from_xyz(x, y, 12.0),
         ));
+        // A pack item is a drag source, but only in the interactive overlay.
+        if interactive {
+            slot.insert(Pickable::default());
+        }
         commands.spawn((
             Overlay,
             Sprite {
@@ -1256,6 +1293,161 @@ pub fn handle_ui_clicks(
             playback.toggle_autobattle();
         }
     }
+}
+
+/// Picks up a carried or equipped item on a left press over it (task 5.2).
+/// Only pack and doll cells carry [`Pickable`] and [`DollCell`]/[`PackSlot`],
+/// and only in the interactive (manage) overlay, so a press landing anywhere
+/// else is ignored; the source index is all that is recorded, so an overlay
+/// rebuild mid-drag cannot strand the drag.
+pub fn handle_drag_press(
+    mut presses: MessageReader<PointerPress>,
+    pack_slots: Query<&PackSlot>,
+    doll_cells: Query<&DollCell>,
+    mut drag: ResMut<DragState>,
+    playback: Res<Playback>,
+) {
+    if !playback.in_manage() || drag.source.is_some() {
+        return;
+    }
+    for press in presses.read() {
+        if press.button != PointerButton::Primary {
+            continue;
+        }
+        if let Ok(slot) = pack_slots.get(press.entity) {
+            drag.source = Some(DragSource::Pack(slot.index));
+        } else if let Ok(cell) = doll_cells.get(press.entity) {
+            drag.source = Some(DragSource::Loadout(cell.loadout_index));
+        }
+    }
+}
+
+/// Renders the active drag's feedback and resolves its drop (task 5.2). Each
+/// frame it clears the previous frame's outlines and ghost, outlines the drop
+/// target — brightening it when the core accepts the move and dimming it when
+/// it refuses — draws the dragged item's icon at the cursor, and, on release,
+/// calls the same playback wrapper the keyboard calls. The scene computes no
+/// legality itself; every verdict comes from the playback (design decision 5).
+pub fn update_drag(
+    mut commands: Commands,
+    mut drag: ResMut<DragState>,
+    mut playback: ResMut<Playback>,
+    sprites: Res<Sprites>,
+    visuals: Query<Entity, With<DragVisual>>,
+    mouse: Res<ButtonInput<MouseButton>>,
+    window: Single<&Window>,
+    camera: Single<(&Camera, &GlobalTransform)>,
+) {
+    // Clear last frame's feedback first; the current drag re-spawns below.
+    for entity in &visuals {
+        commands.entity(entity).despawn();
+    }
+    let Some(source) = drag.source else {
+        return;
+    };
+    // A drag only lives in the manage phase; cancel if the phase moved on.
+    if !playback.in_manage() {
+        drag.source = None;
+        return;
+    }
+    // Outline the drop target from the core's verdict: legal brightens, illegal
+    // dims. A pack item targets its doll slot; a loadout item targets the pack.
+    match source {
+        DragSource::Pack(index) => {
+            let verdict = playback.pack_item_drag(index);
+            let outline = if verdict.legal {
+                DRAG_LEGAL
+            } else {
+                DRAG_ILLEGAL
+            };
+            if let Some(slot) = verdict.slot {
+                for (index, cell) in DOLL_CELLS.iter().enumerate() {
+                    if cell.is_some_and(|(cell_slot, _)| cell_slot == slot) {
+                        let x = DOLL_COLS[index % 3];
+                        let y = DOLL_ROWS[index / 3];
+                        spawn_drag_outline(
+                            &mut commands,
+                            outline,
+                            x,
+                            y,
+                            DOLL_CELL.0 + 8.0,
+                            DOLL_CELL.1 + 8.0,
+                        );
+                    }
+                }
+            }
+        }
+        DragSource::Loadout(_) => {
+            let outline = if playback.can_unequip_to_pack() {
+                DRAG_LEGAL
+            } else {
+                DRAG_ILLEGAL
+            };
+            // The pack grid is one row of four slots from x=16, centred here.
+            spawn_drag_outline(
+                &mut commands,
+                outline,
+                123.0,
+                236.0,
+                224.0,
+                PACK_SLOT + 10.0,
+            );
+        }
+    }
+    // The ghost: the dragged item's icon riding the cursor. The camera is
+    // pinned to the identity, so the standard cursor-to-world conversion is
+    // exact (and is the same one sprite picking hits targets with).
+    let (camera, camera_transform) = *camera;
+    let cursor = window
+        .cursor_position()
+        .and_then(|pos| camera.viewport_to_world_2d(camera_transform, pos).ok());
+    let archetype = match source {
+        DragSource::Pack(index) => playback.run().pack.get(index).map(|item| item.archetype),
+        DragSource::Loadout(index) => playback.run().items.get(index).map(|item| item.archetype),
+    };
+    if let (Some(archetype), Some(cursor)) = (archetype, cursor) {
+        commands.spawn((
+            DragVisual,
+            Sprite {
+                image: sprites.item(archetype).clone(),
+                color: Color::WHITE,
+                custom_size: Some(Vec2::new(DOLL_ICON, DOLL_ICON)),
+                ..default()
+            },
+            Transform::from_xyz(cursor.x, cursor.y, 20.0),
+        ));
+    }
+    // Release drops: call the wrapper the keyboard calls, so the log line is
+    // identical; the wrapper enforces legality and reports its reason.
+    if mouse.just_released(MouseButton::Left) {
+        match source {
+            DragSource::Pack(index) => playback.equip_pack_item(index),
+            DragSource::Loadout(index) => playback.unequip_loadout_item(index),
+        }
+        drag.source = None;
+    }
+}
+
+/// Spawns one transient drag outline: a border quad that sits just behind the
+/// slot backdrop (task 5.2), so only the margin beyond the slot shows and the
+/// slot's own icon stays readable.
+fn spawn_drag_outline(
+    commands: &mut Commands,
+    color: Color,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) {
+    commands.spawn((
+        DragVisual,
+        Sprite {
+            color,
+            custom_size: Some(Vec2::new(width, height)),
+            ..default()
+        },
+        Transform::from_xyz(x, y, 11.5),
+    ));
 }
 
 /// Lights the active button: the pause button while paused, the matching

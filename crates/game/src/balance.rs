@@ -30,14 +30,19 @@ pub const MAX_CRIT_DAMAGE_PERMILLES: i32 = 500;
 /// wave index, so the profile is a constant rather than rolled or scaled.
 /// PLACEHOLDERS Craig sanctioned 2026-12-15: modest non-zero values so the
 /// symmetric mechanics are live in shipped play; the balance lane owns the
-/// final numbers.
+/// final numbers. Lowered from dodge 40 / crit 40 + damage 200 / stun 20 /
+/// counter 20 by the balance tuning (`balance-tuning`, design D2 knob 1):
+/// the placeholder profile roughly doubled expected enemy threat and blunted
+/// ~40% of the player's additive volley, shortening the seed-0x55 arc; the
+/// halving brings the threat multiplier toward ×1.2 while the mechanics stay
+/// live (D4).
 pub const ENEMY_CHANCES: Chances = Chances {
-    counter_chance: 20,
-    crit_chance: 40,
-    crit_damage: 200,
-    dodge: 40,
+    counter_chance: 10,
+    crit_chance: 20,
+    crit_damage: 150,
+    dodge: 20,
     luck: 0,
-    stun_chance: 20,
+    stun_chance: 10,
 };
 
 /// Health every battle combatant starts with when its stat block sets none.
@@ -331,8 +336,12 @@ pub const WAVE_BASE_HEALTH: i32 = 14;
 /// damage and stalled the demo arc at wave 12. Lowered again by the
 /// persistent-health re-tune: with Health persisting across waves, the slope
 /// sets how fast late battles drag, and a flatter slope keeps attrition
-/// gradual enough that one Health budget reads as a run.
-pub const WAVE_HEALTH_PER_WAVE: i32 = 2;
+/// gradual enough that one Health budget reads as a run. Lowered once more
+/// by the balance tuning (`balance-tuning`, design D2 knob 4): the
+/// combat-rng profile re-tune had shortened the seed-0x55 arc to 12/13; the
+/// flatter slope restores depth toward the ~15+ band without re-steepening
+/// late battles into a drag.
+pub const WAVE_HEALTH_PER_WAVE: i32 = 1;
 
 /// Potency each enemy of the first wave strikes with.
 pub const WAVE_BASE_POTENCY: i32 = 3;

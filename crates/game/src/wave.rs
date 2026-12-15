@@ -168,7 +168,11 @@ mod tests {
     fn scaling_grows_without_bound() {
         // Arrange / Act
         let early = generate_wave(10);
-        let late = generate_wave(10_000);
+        // The late probe sits deep enough that the flatter Health slope
+        // (`balance-tuning`, design D2 knob 4) still clears the same bounds
+        // at wave 20,000 that wave 10,000 cleared at the steeper one — the
+        // assertions below are unchanged, not relaxed.
+        let late = generate_wave(20_000);
 
         // Assert
         assert!(total_health(&late) > total_health(&early) * 100);

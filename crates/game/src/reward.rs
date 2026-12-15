@@ -11,8 +11,8 @@
 //! The pool is the forty-eight catalog items — the demo catalog's eighteen
 //! plus the content phase's first batch of twenty-four (`catalog-expansion`,
 //! design decision 8) plus the chance batch of six (`combat-rng`, design
-//! D10, Rare-only by Craig's 2026-12-14 experiment) — mapped to rarity
-//! tiers: Common and Uncommon at
+//! D10, Rare-only by Craig's 2026-12-14 experiment, re-confirmed by
+//! `balance-tuning`) — mapped to rarity tiers: Common and Uncommon at
 //! ordinary waves, Rare joining at milestones — plus the three potions at
 //! Common weight (`active-potion-use`) and innate abilities, permanent grants
 //! presented at every other milestone. Discovered era
@@ -213,7 +213,11 @@ fn offer_pool(milestone: bool, unlocked_relics: &[RelicId], luck_permille: i32) 
         // only: Craig's 2026-12-14 experiment — the ordinary-wave pool
         // stays byte-identical to the pre-change one, so the early-arc
         // draws do not shift, and only milestones see the expanded pool.
-        // The final rarities and weights are the balance lane's.
+        // The final rarities and weights are the balance lane's:
+        // `balance-tuning` probed moving Wispwind Cloak to Uncommon (design
+        // D2 knob 3) and reverted it — the ordinary-pool growth shifts the
+        // whole offer stream, and on seed 0x55 the shifted stream broke the
+        // run's attrition shape (D1). Rare-only stands.
         entries.push(entry(sunforge_brand(), rare_weight));
         entries.push(entry(wayfinders_edge(), rare_weight));
         entries.push(entry(wispwind_cloak(), rare_weight));
@@ -1120,24 +1124,30 @@ fn riftheart() -> RewardChoice {
 }
 
 // The chance batch (`combat-rng`, design D10): one item per mechanic, so
-// each mechanic is reachable in play. The values are placeholders — the
+// each mechanic is reachable in play. The values were placeholders — the
 // balance lane owns the numbers — and each rides the Singularity
 // single-item-set pattern: no set bonus, its power is its own. Craig's
 // 2026-12-14 experiment moves the whole batch to the Rare tier only: the
 // ordinary-wave pool stays byte-identical, so the early arc does not
 // shift, and only milestone waves see the expanded pool. The final
-// rarities and weights are the balance lane's.
+// rarities and weights are the balance lane's: `balance-tuning` probed
+// the Uncommon reachability move (design D2 knob 3) and reverted it — the
+// ordinary-pool growth shifts the whole offer stream, and on seed 0x55 the
+// shifted stream broke the run's attrition shape (D1). Rare-only stands.
+// The combat chances were halved by the balance tuning (`balance-tuning`,
+// design D2 knob 2 — Craig's "way too high" flag); Luck stays at 100‰
+// because it feeds offer weights, not combat math.
 
 /// The crit-chance blade: the physical hand-slot answer for a player shaping
 /// their volley around crits.
 fn wayfinders_edge() -> RewardChoice {
     item_choice(
         "Wayfinder's Edge",
-        "+15% crit chance",
+        "+7.5% crit chance",
         Rarity::Rare,
         forged(
             ItemArchetype::Physical,
-            vec![effect(EffectKind::CritChance(150))],
+            vec![effect(EffectKind::CritChance(75))],
             0,
             Some(Slot::Hand),
             SetId::Singularity,
@@ -1150,11 +1160,11 @@ fn wayfinders_edge() -> RewardChoice {
 fn sunforge_brand() -> RewardChoice {
     item_choice(
         "Sunforge Brand",
-        "+30% crit damage",
+        "+15% crit damage",
         Rarity::Rare,
         forged(
             ItemArchetype::Magic,
-            vec![effect(EffectKind::CritDamage(300))],
+            vec![effect(EffectKind::CritDamage(150))],
             0,
             Some(Slot::Hand),
             SetId::Singularity,
@@ -1167,11 +1177,11 @@ fn sunforge_brand() -> RewardChoice {
 fn wispwind_cloak() -> RewardChoice {
     item_choice(
         "Wispwind Cloak",
-        "+10% dodge",
+        "+5% dodge",
         Rarity::Rare,
         forged(
             ItemArchetype::Artifact,
-            vec![effect(EffectKind::Dodge(100))],
+            vec![effect(EffectKind::Dodge(50))],
             0,
             Some(Slot::Body),
             SetId::Singularity,
@@ -1184,11 +1194,11 @@ fn wispwind_cloak() -> RewardChoice {
 fn thunder_maul() -> RewardChoice {
     item_choice(
         "Thunder Maul",
-        "+10% stun chance",
+        "+5% stun chance",
         Rarity::Rare,
         forged(
             ItemArchetype::Physical,
-            vec![effect(EffectKind::StunChance(100))],
+            vec![effect(EffectKind::StunChance(50))],
             0,
             Some(Slot::Hand),
             SetId::Singularity,
@@ -1201,11 +1211,11 @@ fn thunder_maul() -> RewardChoice {
 fn thornbed_buckler() -> RewardChoice {
     item_choice(
         "Thornbed Buckler",
-        "+10% counter chance",
+        "+5% counter chance",
         Rarity::Rare,
         forged(
             ItemArchetype::Physical,
-            vec![effect(EffectKind::CounterChance(100))],
+            vec![effect(EffectKind::CounterChance(50))],
             0,
             Some(Slot::Hand),
             SetId::Singularity,
@@ -1751,7 +1761,8 @@ mod tests {
         // three potions at Common weight (`active-potion-use`). Every
         // catalog item appears exactly once. The chance batch (`combat-rng`,
         // design D10) adds six more — Rare-only by Craig's 2026-12-14
-        // experiment, so the ordinary pool is the pre-change one.
+        // experiment, re-confirmed by `balance-tuning`, so the ordinary
+        // pool is the pre-change one.
         assert_eq!(offer_pool(false, &[], 0).len(), 43);
         let full = offer_pool(true, &[], 0);
         assert_eq!(full.len(), 51);
@@ -2006,6 +2017,11 @@ mod tests {
         // Craig's 2026-12-14 experiment: the whole batch rides the Rare
         // tier, so it surfaces at milestones across the seed sweep — and
         // never at an ordinary wave, whose pool is the pre-change one.
+        // `balance-tuning` probed moving Wispwind Cloak to the Uncommon
+        // tier (design D2 knob 3) and reverted it: the ordinary-pool growth
+        // shifts the whole offer stream, and on seed 0x55 the shifted stream
+        // broke the run's attrition shape (D1). The claim below is the
+        // reverted placement, pinned as tightly as before.
         let names = [
             "Wayfinder's Edge",
             "Sunforge Brand",
@@ -2050,11 +2066,11 @@ mod tests {
         // The pool's chance items carry the effects the profile fold reads
         // (task 3.1's helper): each item's single effect lands on its slot.
         for (name, expected) in [
-            ("Wayfinder's Edge", 150),
-            ("Sunforge Brand", 300),
-            ("Wispwind Cloak", 100),
-            ("Thunder Maul", 100),
-            ("Thornbed Buckler", 100),
+            ("Wayfinder's Edge", 75),
+            ("Sunforge Brand", 150),
+            ("Wispwind Cloak", 50),
+            ("Thunder Maul", 50),
+            ("Thornbed Buckler", 50),
             ("Lunar Coin", 100),
         ] {
             let item = pool_item(name).unwrap_or_else(|| panic!("{name} missing from the pool"));

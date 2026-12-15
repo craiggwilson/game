@@ -83,14 +83,17 @@ const ROUND_PAUSE_MS: u64 = 700;
 /// the combat RNG layer (`combat-rng`, design D11): Craig's 2026-12-15
 /// decision shipped a modest non-zero `ENEMY_CHANCES` placeholder profile so
 /// the symmetric mechanics are live in shipped play, and the seed-0x55 arc
-/// now clears 12 waves and falls at wave 13 — the run corrupts at wave 5
-/// (answered by wave 6's Purifying Locket), ascends to Uniqueness by wave 6,
-/// Massive Rift completes at wave 5's reward, and the auto-drink saves the
-/// run at wave 9 before the 3-foe waves grind the budget down. The shift
-/// from the prior 14/15 baseline comes from the live enemy profile, not the
-/// combat-RNG machinery (a zero-chance battle is byte-identical); the
-/// balance lane owns the final enemy numbers. Change it to see a different
-/// offer stream (the tuning lever for the beat timing).
+/// then cleared 12 waves and fell at wave 13. Re-baselined again by the
+/// balance tuning (`balance-tuning`, design D1): the enemy chance profile
+/// halved and the wave Health slope flattened (design D2 knobs 1 and 4),
+/// and the seed-0x55 arc now clears 15 waves and falls at wave 16 — the run
+/// corrupts at wave 5 (answered by wave 6's Purifying Locket), ascends to
+/// Uniqueness by wave 6, Massive Rift completes at wave 5's reward, and the
+/// auto-drink saves the run at wave 11 before the 3-foe waves grind the
+/// budget down. History: 17/18 (pre-combat-rng) → 14/15 (the Rare-only
+/// experiment) → 12/13 (the live enemy profile) → 15/16 (this baseline).
+/// Change it to see a different offer stream (the tuning lever for the beat
+/// timing).
 const RUN_SEED: u64 = 0x55;
 
 /// The player state that carries from battle to battle.

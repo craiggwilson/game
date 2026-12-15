@@ -1,0 +1,9 @@
+schema: spec-driven
+created: 2026-12-15
+# Balance tuning moves constants and content magnitudes only: wave scaling
+# stays monotonic and uncapped (wave-progression's own requirements hold by
+# construction), the chance mechanics are already specced (combat-chances),
+# and magnitudes are content. No specced behavior changes, so there is no
+# spec delta. See design.md decision D3 and the 2026-12-08-balance-pass
+# precedent.
+skip_specs: true

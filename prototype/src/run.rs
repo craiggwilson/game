@@ -11,7 +11,7 @@ use game::catalog;
 use game::combat::effective_power_with_item_bonus;
 use game::components::{Health, Item, UniquenessState};
 use game::itemization;
-use game::items::potency_bonus;
+use game::items::{chances, potency_bonus};
 use game::potions::{self, Potion, PotionId};
 use game::reward::{self, InnateAbility, Rarity, RewardChoice, RewardKind};
 use game::rules::{self, CharacterStats};
@@ -385,11 +385,18 @@ pub fn loadout_summary(run: &Run) -> String {
 }
 
 /// The reward choices presented after a victory at `wave_index`: the seeded
-/// 1-of-3 offer from the core. The prototype ships with an empty unlock set
-/// this change — meta-progression integration (save slot, spend) is a later
-/// change (design decision 11, `meta-progression`).
-pub fn offers_for(wave_index: i32) -> Vec<RewardChoice> {
-    reward::offer_rewards(RUN_SEED, wave_index, &[])
+/// 1-of-3 offer from the core, carrying the run's total luck (design D8,
+/// `combat-rng`). The prototype ships with an empty unlock set this change —
+/// meta-progression integration (save slot, spend) is a later change
+/// (design decision 11, `meta-progression`).
+pub fn offers_for(run: &Run, wave_index: i32) -> Vec<RewardChoice> {
+    reward::offer_rewards(RUN_SEED, wave_index, &[], run_luck(run))
+}
+
+/// The run's total luck: the loadout's fold — equipped and packed alike,
+/// the same aggregation the combat chances use (design D8, `combat-rng`).
+fn run_luck(run: &Run) -> i32 {
+    chances(run.items.iter().chain(&run.pack)).luck
 }
 
 /// Builds the player's battle state from the carried-over run.

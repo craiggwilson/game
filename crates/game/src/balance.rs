@@ -9,8 +9,36 @@
 //! Percentage-style constants are expressed in per-mille (1000 = 100%) so
 //! the whole combat loop stays in exact integer math.
 
+use crate::battle::Chances;
 use crate::combat::Reward;
 use crate::components::{ItemArchetype, Slot};
+
+/// Divisor converting the loadout's luck into the Rare tier's offer weight.
+///
+/// (`combat-rng`, design D8): every 100 per-mille of luck adds one point
+/// of draw weight. Uncapped — stacking luck is a legitimate exploit.
+pub const LUCK_WEIGHT_DIVISOR: i32 = 100;
+
+/// Cap on the crit damage bonus a physical strike can carry, in per-mille
+/// (the same ceiling potency enjoys): the fold stops here so stacking crit
+/// damage items cannot run away with the combat math.
+pub const MAX_CRIT_DAMAGE_PERMILLES: i32 = 500;
+
+/// The fixed base chance profile every enemy carries at every wave.
+///
+/// (`combat-rng`, design D3): wave generation stays a pure function of the
+/// wave index, so the profile is a constant rather than rolled or scaled.
+/// PLACEHOLDERS Craig sanctioned 2026-12-15: modest non-zero values so the
+/// symmetric mechanics are live in shipped play; the balance lane owns the
+/// final numbers.
+pub const ENEMY_CHANCES: Chances = Chances {
+    counter_chance: 20,
+    crit_chance: 40,
+    crit_damage: 200,
+    dodge: 40,
+    luck: 0,
+    stun_chance: 20,
+};
 
 /// Health every battle combatant starts with when its stat block sets none.
 pub const BATTLE_START_HEALTH: i32 = 30;

@@ -97,6 +97,10 @@ pub struct CombatOutcome {
 /// defender's effective defense; ties go to the defender. The outcome
 /// always carries the encounter's first reward option so callers can
 /// present a choice without changing resolution.
+///
+/// The seeded, chance-driven round model lives in [`crate::battle`] (the
+/// `combat-chances` capability); this instant primitive stays RNG-free
+/// (design D12, `combat-rng`).
 #[must_use]
 pub fn resolve_combat(
     attacker: &Combatant,

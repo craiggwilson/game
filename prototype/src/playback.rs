@@ -26,6 +26,7 @@ use game::itemization;
 use game::items::{self, EffectKind, ShieldKind};
 use game::potions;
 use game::reward::RewardChoice;
+use game::rng::battle_seed;
 
 use crate::run::{self, PLAYER_SOURCE, ROUND_PAUSE_MS, Run, STRIKE_PAUSE_MS, Stage};
 
@@ -842,7 +843,14 @@ impl Playback {
     fn begin_battle(&mut self) {
         self.stage = run::stage_at(self.wave_index);
         self.pre_signature = self.run.stats.signature();
-        let battle = Battle::new(run::player_combatant(&self.run), self.stage.foes.clone());
+        // Each fight is seeded from the run seed and the wave index
+        // (design D2/D11, `combat-rng`), the same derivation the text POC
+        // uses, so a run's chance outcomes replay the same arc.
+        let battle = Battle::new_with_seed(
+            run::player_combatant(&self.run),
+            self.stage.foes.clone(),
+            battle_seed(run::RUN_SEED, self.wave_index),
+        );
         self.step_outcome = RoundOutcome::Ongoing;
         self.belt_selected = 0;
         // The pack selection rides the battle, not the pause: the pack is
@@ -1022,7 +1030,7 @@ impl Playback {
             self.enter_epilogue();
             return;
         }
-        self.offers = run::offers_for(self.wave_index);
+        self.offers = run::offers_for(&self.run, self.wave_index);
         self.offers_generation += 1;
         self.banner.clear();
         self.banner.push_str("choose a reward — 1 / 2 / 3");
@@ -1245,6 +1253,14 @@ fn contribution_text(item: &Item) -> String {
             EffectKind::ApplyPoison(_) => parts.push(String::from("poisons")),
             EffectKind::Purify => parts.push(String::from("purifies")),
             EffectKind::Stability(amount) => parts.push(format!("stability {amount:+}")),
+            // The chance batch (`combat-rng`, design D9): passive folds
+            // into the combatant's profile, listed like the other grants.
+            EffectKind::CounterChance(amount) => parts.push(format!("counter +{amount}‰")),
+            EffectKind::CritChance(amount) => parts.push(format!("crit chance +{amount}‰")),
+            EffectKind::CritDamage(amount) => parts.push(format!("crit damage +{amount}‰")),
+            EffectKind::Dodge(amount) => parts.push(format!("dodge +{amount}‰")),
+            EffectKind::Luck(amount) => parts.push(format!("luck +{amount}‰")),
+            EffectKind::StunChance(amount) => parts.push(format!("stun chance +{amount}‰")),
         }
     }
     if item.energy_modifier != 0 {
@@ -1456,12 +1472,18 @@ fn round_header_line(battle: &Battle) -> String {
 }
 
 /// One exchange's log line, from the step event the core recorded (design
-/// decision 3, `incremental-battle-stepping`).
+/// decision 3, `incremental-battle-stepping`). The chance exchanges
+/// (`combat-rng`, design D13) name their actors like every other line.
 fn step_line(event: &StepEvent) -> String {
     match event {
         StepEvent::AutoDrink(drink) => {
             format!("you drink a healing potion — +{} health", drink.restored)
         }
+        StepEvent::Dodge(dodge) => format!(
+            "{} dodges {} — the strike is nullified",
+            label_name(&dodge.attacker),
+            label_name(&dodge.victim)
+        ),
         StepEvent::ItemTrigger(trigger) => trigger_line(trigger),
         StepEvent::QueuedDrink(drink) => {
             let definition = potions::potion_definition(drink.potion);
@@ -1475,17 +1497,22 @@ fn step_line(event: &StepEvent) -> String {
             }
         }
         StepEvent::Strike(strike) => strike_line(strike),
+        StepEvent::Stun(stun) => format!(
+            "{} is stunned — it holds its next attack",
+            label_name(&stun.target)
+        ),
     }
 }
 
 /// One strike's log line: who struck, what it carried, and — the per-hit
 /// identity the trace now records — whom it landed on, labeling the
-/// player's own as "You".
+/// player's own as "You" and marking the crits (`combat-rng`, design D5).
 fn strike_line(strike: &Strike) -> String {
     let who = label_name(&strike.source);
     let target = label_name(&strike.target);
+    let crit = if strike.crit { " — crit!" } else { "" };
     format!(
-        "{who:<7} {:<8} power {:>2} -> shield {:>2} · health {:>2} on {target}",
+        "{who:<7} {:<8} power {:>2} -> shield {:>2} · health {:>2} on {target}{crit}",
         format!("{:?}", strike.damage_type).to_lowercase(),
         strike.damage.power,
         strike.damage.shield,

@@ -1,7 +1,8 @@
 //! The active-use potion layer (`active-potion-use`): a typed consumable,
 //! the belt that carries it, and the pure use rules.
 //!
-//! A potion is its own typed [`PotionId`] consumable — not an [`Item`]
+//! A potion is its own typed [`PotionId`] consumable — not an
+//! [`Item`](crate::components::Item)
 //! (design decision 1): it occupies no equipment slot, never enters the
 //! backpack's aura fold, and rides a dedicated count-capped
 //! [`PotionBelt`]. [`potion_definition`] is the compile-time anchor, the

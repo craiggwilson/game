@@ -47,10 +47,11 @@ use game::catalog;
 use game::combat::effective_power_with_item_bonus;
 use game::components::{Health, Item, UniquenessState};
 use game::itemization;
-use game::items::{EffectKind, potency_bonus};
+use game::items::{EffectKind, chances, potency_bonus};
 use game::meta::{self, PerkId, RelicId, SaveSlot};
 use game::potions::{self, Potion, PotionId};
 use game::reward::{self, InnateAbility, Rarity, RewardChoice, RewardKind};
+use game::rng::battle_seed;
 use game::rules::{self, CharacterStats};
 use game::wave;
 use serde::{Deserialize, Serialize};
@@ -78,13 +79,18 @@ const STRIKE_PAUSE_MS: u64 = 300;
 /// Pacing: pause after a full round resolves, in milliseconds.
 const ROUND_PAUSE_MS: u64 = 700;
 /// This frontend's fixed run seed. Offers are a pure function of this seed
-/// and the wave index, so every run replays the same arc. Under the potion
-/// layer the seed-0x55 arc clears 17 waves and falls at wave 18: the run
-/// corrupts at wave 5 (answered by wave 6's Purifying Locket), ascends to
-/// Uniqueness by wave 7, Massive Rift completes at wave 7's reward, the Era
-/// 6 Elixir is offered at wave 12, and the belt's healing potions save the
-/// run at waves 13 and 16 before attrition ends it. Change it to see a
-/// different offer stream (the tuning lever for the beat timing).
+/// and the wave index, so every run replays the same arc. Re-baselined by
+/// the combat RNG layer (`combat-rng`, design D11): Craig's 2026-12-15
+/// decision shipped a modest non-zero `ENEMY_CHANCES` placeholder profile so
+/// the symmetric mechanics are live in shipped play, and the seed-0x55 arc
+/// now clears 12 waves and falls at wave 13 — the run corrupts at wave 5
+/// (answered by wave 6's Purifying Locket), ascends to Uniqueness by wave 6,
+/// Massive Rift completes at wave 5's reward, and the auto-drink saves the
+/// run at wave 9 before the 3-foe waves grind the budget down. The shift
+/// from the prior 14/15 baseline comes from the live enemy profile, not the
+/// combat-RNG machinery (a zero-chance battle is byte-identical); the
+/// balance lane owns the final enemy numbers. Change it to see a different
+/// offer stream (the tuning lever for the beat timing).
 const RUN_SEED: u64 = 0x55;
 
 /// The player state that carries from battle to battle.
@@ -367,7 +373,7 @@ fn play_stage(run: &mut Run, stage: &Stage, index: i32, fast: bool) -> BattleRes
             "  ◆ an artifact shard glimmers at this depth — discovery credited at the run's end"
         );
     }
-    let result = fight(run, stage, fast);
+    let result = fight(run, stage, index, fast);
     print_result(result);
     if result == BattleResult::Victory {
         take_reward(run, index);
@@ -412,13 +418,19 @@ fn print_result(result: BattleResult) {
 /// Resolves one battle, replays its trace, and folds the outcome back into the
 /// run. Returns the battle result.
 ///
-/// `--fast` keeps today's full-auto resolve regardless of the autobattle
-/// setting: the probe harness must not stall on agency prompts, and the
-/// committed arc stays reproducible. Interactive runs step through
+/// Each fight is seeded from the run seed and the wave index
+/// (design D2/D11, `combat-rng`), so the run's chance outcomes replay the
+/// same arc. `--fast` keeps today's full-auto resolve regardless of the
+/// autobattle setting: the probe harness must not stall on agency prompts,
+/// and the committed arc stays reproducible. Interactive runs step through
 /// [`fight_interactive`] instead.
-fn fight(run: &mut Run, stage: &Stage, fast: bool) -> BattleResult {
+fn fight(run: &mut Run, stage: &Stage, index: i32, fast: bool) -> BattleResult {
     let before = run.stats.signature();
-    let mut battle = Battle::new(player_combatant(run), stage.foes.clone());
+    let mut battle = Battle::new_with_seed(
+        player_combatant(run),
+        stage.foes.clone(),
+        battle_seed(RUN_SEED, index),
+    );
     let result = if fast {
         battle.resolve()
     } else {
@@ -733,12 +745,19 @@ fn carry_back(run: &mut Run, battle: Battle) {
     run.potency_buff = 0;
 }
 
+/// The run's total luck: the loadout's fold — equipped and packed alike,
+/// the same aggregation the combat chances use (design D8, `combat-rng`).
+fn run_luck(run: &Run) -> i32 {
+    chances(run.items.iter().chain(&run.pack)).luck
+}
+
 /// Generates the wave's seeded offers, prints them, and auto-picks: among the
 /// options that fit (innates always fit; items face the equip check), the best
 /// build — completing a set, then starting one, then anything — else the first
 /// that packs, else the first — which the routing then reports as left behind.
+/// The run's total luck rides the offer generation (design D8, `combat-rng`).
 fn take_reward(run: &mut Run, index: i32) {
-    let offers = reward::offer_rewards(RUN_SEED, index, &run.unlocked_relics);
+    let offers = reward::offer_rewards(RUN_SEED, index, &run.unlocked_relics, run_luck(run));
     println!("  reward choice:");
     for offer in &offers {
         println!("    {}", offer_line(offer));
@@ -974,6 +993,19 @@ fn print_round(round: &RoundLog, fast: bool) {
         print_strike(strike);
         pause(STRIKE_PAUSE_MS, fast);
     }
+    for dodge in &round.dodges {
+        println!(
+            "     {} dodges {} — the strike is nullified",
+            who(dodge.attacker.as_str()),
+            who(dodge.victim.as_str())
+        );
+    }
+    for stun in &round.stuns {
+        println!(
+            "     {} is stunned — it holds its next attack",
+            who(stun.target.as_str())
+        );
+    }
     for trigger in &round.item_triggers {
         print_trigger(trigger);
     }
@@ -983,21 +1015,23 @@ fn print_round(round: &RoundLog, fast: bool) {
     pause(ROUND_PAUSE_MS, fast);
 }
 
-/// Prints one strike, labeling the player's own as "You".
+/// Prints one strike, labeling the player's own as "You" and marking the
+/// crits (`combat-rng`, design D5).
 fn print_strike(strike: &Strike) {
-    let who = if strike.source == PLAYER_SOURCE {
-        "You"
-    } else {
-        strike.source.as_str()
-    };
+    let crit = if strike.crit { " — crit!" } else { "" };
     println!(
-        "    {:<7} {:<8} power {:>2} -> shield {:>2} · health {:>2}",
-        who,
+        "    {:<7} {:<8} power {:>2} -> shield {:>2} · health {:>2}{crit}",
+        who(strike.source.as_str()),
         type_name(strike.damage_type),
         strike.damage.power,
         strike.damage.shield,
         strike.damage.health,
     );
+}
+
+/// A combatant's name for the log, labeling the player's own as "You".
+fn who(name: &str) -> &str {
+    if name == PLAYER_SOURCE { "You" } else { name }
 }
 
 /// Prints one triggered item effect.

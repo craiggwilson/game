@@ -2,15 +2,17 @@
 //! and innate abilities.
 //!
 //! A victory presents [`balance::REWARD_OFFER_COUNT`] distinct options —
-//! pick 1-of-3 every wave. The offers come from the tiny seeded PRNG below,
-//! the core's first randomness, confined to reward offers: [`offer_rewards`]
-//! is a pure function of the run seed, the wave index, and the unlocked
-//! relic set ([`crate::meta`], `meta-progression`), so the same triple always
-//! replay the same offers. Wave generation ([`crate::wave`]) stays RNG-free.
+//! pick 1-of-3 every wave. The offers come from the core's seeded PRNG
+//! ([`crate::rng`]): [`offer_rewards`] is a pure function of the run seed,
+//! the wave index, and the unlocked relic set ([`crate::meta`],
+//! `meta-progression`), so the same triple always replays the same offers.
+//! Wave generation ([`crate::wave`]) stays RNG-free.
 //!
-//! The pool is the forty-two catalog items — the demo catalog's eighteen
+//! The pool is the forty-eight catalog items — the demo catalog's eighteen
 //! plus the content phase's first batch of twenty-four (`catalog-expansion`,
-//! design decision 8) — mapped to rarity tiers: Common and Uncommon at
+//! design decision 8) plus the chance batch of six (`combat-rng`, design
+//! D10, Rare-only by Craig's 2026-12-14 experiment) — mapped to rarity
+//! tiers: Common and Uncommon at
 //! ordinary waves, Rare joining at milestones — plus the three potions at
 //! Common weight (`active-potion-use`) and innate abilities, permanent grants
 //! presented at every other milestone. Discovered era
@@ -28,10 +30,7 @@ use crate::components::{Item, ItemArchetype, SetId, Slot};
 use crate::items::{EffectKind, ItemEffect, ShieldKind};
 use crate::meta::{self, RelicId};
 use crate::potions::{self, PotionId};
-
-/// The splitmix64 golden-ratio constant: advances the PRNG state and seeds
-/// the per-wave offer seed.
-const SPLITMIX_GOLDEN: u64 = 0x9E37_79B9_7F4A_7C15;
+use crate::rng::{self, Rng};
 
 /// A permanent stat grant, awakened at some milestones rather than equipped.
 ///
@@ -97,43 +96,6 @@ pub enum RewardKind {
     Potion(PotionId),
 }
 
-/// A tiny deterministic PRNG (a splitmix64 stream) — the core's first
-/// randomness, confined to reward offers.
-///
-/// Not cryptographic and not for gameplay simulation: it exists so offer
-/// generation stays a pure, reproducible function of the run seed without
-/// pulling in a dependency. A future swap to a seeded `rand` crate absorbs
-/// into the same pure-function shape.
-#[derive(Debug, Clone)]
-pub struct Rng(u64);
-
-impl Rng {
-    /// Creates a stream from `seed`. A zero seed is kicked off with the
-    /// golden-ratio constant so the stream never stalls at zero.
-    #[must_use]
-    pub const fn new(seed: u64) -> Self {
-        Self(if seed == 0 { SPLITMIX_GOLDEN } else { seed })
-    }
-
-    /// The next value in the stream.
-    pub const fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(SPLITMIX_GOLDEN);
-        mix64(self.0)
-    }
-
-    /// A value in `0..bound`, or zero for a zero bound.
-    ///
-    /// The modulo bias is negligible at offer-pool sizes. The `try_from`
-    /// guards 32-bit platforms, where a full `u64` would not fit a `usize`;
-    /// the fallback keeps the draw in range there rather than panicking.
-    pub fn below(&mut self, bound: usize) -> usize {
-        if bound == 0 {
-            return 0;
-        }
-        usize::try_from(self.next_u64()).unwrap_or_default() % bound
-    }
-}
-
 /// The total innate attack potency granted, in per-mille.
 #[must_use]
 pub fn innate_potency(innates: &[InnateAbility]) -> i32 {
@@ -159,27 +121,31 @@ pub const fn is_milestone(wave_index: i32) -> bool {
 
 /// Generates the reward choices presented after a victory at `wave_index`.
 ///
-/// Pure and deterministic: the same run seed, wave, and unlocked-relic set
-/// always produce the same options (design decision 10, `meta-progression`),
-/// and every offer holds exactly [`balance::REWARD_OFFER_COUNT`] distinct
-/// options. Ordinary waves draw from the Common and Uncommon tiers; milestone
-/// waves draw the fuller pool including Rare; every other milestone (waves
-/// 10, 20, ...) also presents an innate ability. Unlocked relics join the
-/// milestone pool at Rare weight; locked relics are never offered; the base
-/// pool is unaffected by unlocks. Offers may repeat items the player already
-/// carries — distinctness is only within an offer.
+/// Pure and deterministic: the same run seed, wave, unlocked-relic set, and
+/// luck total always produce the same options (design decision 10,
+/// `meta-progression`; design D8, `combat-rng`), and every offer holds
+/// exactly [`balance::REWARD_OFFER_COUNT`] distinct options. Ordinary waves
+/// draw from the Common and Uncommon tiers; milestone waves draw the fuller
+/// pool including Rare; every other milestone (waves 10, 20, ...) also
+/// presents an innate ability. Unlocked relics join the milestone pool at
+/// Rare weight; locked relics are never offered; the base pool is unaffected
+/// by unlocks. The loadout's luck adds to the Rare tier's draw weight
+/// uncapped (stacked luck is a legitimate exploit); ordinary waves offer no
+/// Rare tier, so luck is inert there. Offers may repeat items the player
+/// already carries — distinctness is only within an offer.
 #[must_use]
 pub fn offer_rewards(
     run_seed: u64,
     wave_index: i32,
     unlocked_relics: &[RelicId],
+    luck_permille: i32,
 ) -> Vec<RewardChoice> {
     let mut rng = Rng::new(offer_seed(run_seed, wave_index));
     let mut choices = Vec::new();
     if offers_innate(wave_index) {
         choices.push(innate_choice(&mut rng));
     }
-    let pool = offer_pool(is_milestone(wave_index), unlocked_relics);
+    let pool = offer_pool(is_milestone(wave_index), unlocked_relics, luck_permille);
     for choice in draw_items(&mut rng, &pool, balance::REWARD_OFFER_COUNT - choices.len()) {
         choices.push(choice);
     }
@@ -194,7 +160,7 @@ pub fn offer_rewards(
 /// unrelated parts of the stream.
 fn offer_seed(run_seed: u64, wave_index: i32) -> u64 {
     let wave = u64::try_from(wave_index.max(1)).unwrap_or_default();
-    mix64(run_seed ^ wave.wrapping_mul(SPLITMIX_GOLDEN))
+    rng::mix64(run_seed ^ wave.wrapping_mul(rng::SPLITMIX_GOLDEN))
 }
 
 /// Whether the milestone at `wave_index` also presents innate abilities:
@@ -223,14 +189,49 @@ fn innate_choice(rng: &mut Rng) -> RewardChoice {
 }
 
 /// The offer pool for a wave: the Common and Uncommon tiers always, with the
-/// Rare tier joining at milestones. Forty-two catalog items in all (design
-/// decision 8, `catalog-expansion`), plus the three potions at Common weight
-/// (`active-potion-use`): offers stay purely random, so the pool growth
-/// shifts the draw composition. Unlocked era relics join the
-/// milestone pool at Rare weight (design decision 10, `meta-progression`),
-/// iterated in canonical order so the draw is a pure function of the
-/// unlocked set, not its order.
-fn offer_pool(milestone: bool, unlocked_relics: &[RelicId]) -> Vec<PoolEntry> {
+/// Rare tier joining at milestones. Forty-eight catalog items in all (design
+/// decision 8, `catalog-expansion`; the chance batch of `combat-rng`, design
+/// D10), plus the three potions at Common weight (`active-potion-use`):
+/// offers stay purely random, so the pool growth shifts the draw
+/// composition. Unlocked era relics join the milestone pool at Rare weight
+/// (design decision 10, `meta-progression`), iterated in canonical order so
+/// the draw is a pure function of the unlocked set, not its order. The
+/// loadout's luck adds to the Rare tier's weight, uncapped (design D8,
+/// `combat-rng`) — a milestone pool's draw modulus and the whole stream
+/// downstream of it shift with it, while an ordinary pool carries no Rare
+/// tier and stays inert.
+fn offer_pool(milestone: bool, unlocked_relics: &[RelicId], luck_permille: i32) -> Vec<PoolEntry> {
+    let mut entries = base_entries();
+    if milestone {
+        // Luck adds to the Rare tier's weight, uncapped: stacked luck can
+        // come to dominate milestone offers, and that exploit surface is
+        // the player's to take (design D8, `combat-rng`).
+        let rare_weight = balance::OFFER_WEIGHT_RARE + luck_permille / balance::LUCK_WEIGHT_DIVISOR;
+        entries.push(entry(chaos_orb(), rare_weight));
+        entries.push(entry(riftheart(), rare_weight));
+        // The chance batch (`combat-rng`, design D10) rides the Rare tier
+        // only: Craig's 2026-12-14 experiment — the ordinary-wave pool
+        // stays byte-identical to the pre-change one, so the early-arc
+        // draws do not shift, and only milestones see the expanded pool.
+        // The final rarities and weights are the balance lane's.
+        entries.push(entry(sunforge_brand(), rare_weight));
+        entries.push(entry(wayfinders_edge(), rare_weight));
+        entries.push(entry(wispwind_cloak(), rare_weight));
+        entries.push(entry(thunder_maul(), rare_weight));
+        entries.push(entry(thornbed_buckler(), rare_weight));
+        entries.push(entry(lunar_coin(), rare_weight));
+        for relic in meta::ALL_RELICS {
+            if unlocked_relics.contains(&relic) {
+                entries.push(entry(relic_choice(relic), rare_weight));
+            }
+        }
+    }
+    entries
+}
+
+/// The ordinary-wave pool: the Common and Uncommon tiers plus the potions.
+/// Catalog order keeps the draw stable.
+fn base_entries() -> Vec<PoolEntry> {
     let mut entries = vec![
         entry(iron_sword(), balance::OFFER_WEIGHT_COMMON),
         entry(arcane_focus(), balance::OFFER_WEIGHT_COMMON),
@@ -274,15 +275,6 @@ fn offer_pool(milestone: bool, unlocked_relics: &[RelicId]) -> Vec<PoolEntry> {
         entry(aegis_of_embers(), balance::OFFER_WEIGHT_UNCOMMON),
     ];
     entries.extend(potion_entries());
-    if milestone {
-        entries.push(entry(chaos_orb(), balance::OFFER_WEIGHT_RARE));
-        entries.push(entry(riftheart(), balance::OFFER_WEIGHT_RARE));
-        for relic in meta::ALL_RELICS {
-            if unlocked_relics.contains(&relic) {
-                entries.push(entry(relic_choice(relic), balance::OFFER_WEIGHT_RARE));
-            }
-        }
-    }
     entries
 }
 
@@ -1127,6 +1119,117 @@ fn riftheart() -> RewardChoice {
     )
 }
 
+// The chance batch (`combat-rng`, design D10): one item per mechanic, so
+// each mechanic is reachable in play. The values are placeholders — the
+// balance lane owns the numbers — and each rides the Singularity
+// single-item-set pattern: no set bonus, its power is its own. Craig's
+// 2026-12-14 experiment moves the whole batch to the Rare tier only: the
+// ordinary-wave pool stays byte-identical, so the early arc does not
+// shift, and only milestone waves see the expanded pool. The final
+// rarities and weights are the balance lane's.
+
+/// The crit-chance blade: the physical hand-slot answer for a player shaping
+/// their volley around crits.
+fn wayfinders_edge() -> RewardChoice {
+    item_choice(
+        "Wayfinder's Edge",
+        "+15% crit chance",
+        Rarity::Rare,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::CritChance(150))],
+            0,
+            Some(Slot::Hand),
+            SetId::Singularity,
+        ),
+    )
+}
+
+/// The crit-damage brand: the milestone-tier Rare grant that scales a
+/// crit's power before mitigation.
+fn sunforge_brand() -> RewardChoice {
+    item_choice(
+        "Sunforge Brand",
+        "+30% crit damage",
+        Rarity::Rare,
+        forged(
+            ItemArchetype::Magic,
+            vec![effect(EffectKind::CritDamage(300))],
+            0,
+            Some(Slot::Hand),
+            SetId::Singularity,
+        ),
+    )
+}
+
+/// The dodge cloak: the cheapest defensive chance, carried as an artifact
+/// aura or worn in the body slot.
+fn wispwind_cloak() -> RewardChoice {
+    item_choice(
+        "Wispwind Cloak",
+        "+10% dodge",
+        Rarity::Rare,
+        forged(
+            ItemArchetype::Artifact,
+            vec![effect(EffectKind::Dodge(100))],
+            0,
+            Some(Slot::Body),
+            SetId::Singularity,
+        ),
+    )
+}
+
+/// The stun maul: the physical hand-slot answer for a player shaping their
+/// volley around stuns.
+fn thunder_maul() -> RewardChoice {
+    item_choice(
+        "Thunder Maul",
+        "+10% stun chance",
+        Rarity::Rare,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::StunChance(100))],
+            0,
+            Some(Slot::Hand),
+            SetId::Singularity,
+        ),
+    )
+}
+
+/// The counter buckler: answers landed strikes with the volley's first
+/// attack.
+fn thornbed_buckler() -> RewardChoice {
+    item_choice(
+        "Thornbed Buckler",
+        "+10% counter chance",
+        Rarity::Rare,
+        forged(
+            ItemArchetype::Physical,
+            vec![effect(EffectKind::CounterChance(100))],
+            0,
+            Some(Slot::Hand),
+            SetId::Singularity,
+        ),
+    )
+}
+
+/// The luck coin: the run layer's lever — its luck feeds offer generation,
+/// shifting the milestone pool's Rare weight (design D8).
+fn lunar_coin() -> RewardChoice {
+    item_choice(
+        "Lunar Coin",
+        "+10% luck",
+        Rarity::Rare,
+        forged(
+            ItemArchetype::Artifact,
+            vec![effect(EffectKind::Luck(100))],
+            0,
+            Some(Slot::Necklace),
+            SetId::Singularity,
+        ),
+    )
+}
+
 /// An unlocked era relic as a milestone offer: discovered at Rare tier, its
 /// definition lives in [`crate::meta`] (name, blurb, item, shard cost).
 fn relic_choice(relic: RelicId) -> RewardChoice {
@@ -1236,14 +1339,6 @@ pub(crate) const fn forged(
     }
 }
 
-/// The splitmix64 finalizer: avalanches every input bit into every output
-/// bit, so nearby seeds draw from unrelated parts of the stream.
-const fn mix64(mut value: u64) -> u64 {
-    value = (value ^ (value >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
-    value = (value ^ (value >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
-    value ^ (value >> 31)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1267,29 +1362,162 @@ mod tests {
         offers.iter().map(|offer| offer.name).collect()
     }
 
+    /// The committed pre-move stream baseline: the first eight draws of
+    /// `Rng::new(offer_seed(0x55, wave))` for waves 1..10, captured before
+    /// the `Rng` move (task 1.1, `combat-rng`). The pool is the offer
+    /// stream's input, so the pool-growth batch (task 6.1) shifts the
+    /// offered names by design — the raw stream is what the move had to
+    /// preserve, and it is what this pin guards from then on.
+    const BASELINE_STREAM: [[u64; 8]; 10] = [
+        [
+            1556_4542_4165_9471_9046,
+            208_6907_9555_5411_7588,
+            466_9686_3401_7768_6227,
+            404_0327_7893_5316_6523,
+            957_9318_0660_0767_3400,
+            1065_4974_7538_3628_7628,
+            1341_5690_6226_7911_9224,
+            1417_8497_8509_5986_4659,
+        ],
+        [
+            157_3244_5632_4826_4194,
+            99_6712_8462_5948_5246,
+            807_1024_7660_5953_9478,
+            1329_2568_8127_6614_0964,
+            268_6697_0226_3153_5651,
+            1221_3174_2171_2728_7556,
+            294_6909_3394_0537_7364,
+            1229_4415_7544_9137_6297,
+        ],
+        [
+            221_9533_1886_7285_2195,
+            1444_3856_4072_0579_0187,
+            807_3898_0585_6578_1938,
+            1643_7207_6848_4092_6096,
+            831_6314_2813_4328_6769,
+            590_1446_8471_1992_1925,
+            772_3000_9698_4545_3811,
+            1634_6374_0803_3310_2288,
+        ],
+        [
+            1336_2980_7060_1828_3049,
+            324_1475_6618_6502_6353,
+            1376_9592_0915_6312_4806,
+            836_7707_0762_8939_6904,
+            741_5870_7809_4206_5986,
+            1589_0416_5297_9810_7884,
+            1643_2064_7552_4615_6603,
+            1209_3256_6970_3827_1861,
+        ],
+        [
+            1776_2004_0043_5009_6130,
+            148_8730_6588_2790_2365,
+            401_1936_3343_2925_2529,
+            442_4236_2944_9222_6413,
+            995_7324_6331_4691_4131,
+            1059_9264_9613_6397_5828,
+            84_6763_8960_5172_1513,
+            880_9797_8484_5188_1179,
+        ],
+        [
+            1110_6022_6861_4771_2076,
+            293_6068_3485_3125_4828,
+            1348_2761_5462_8343_1587,
+            810_4091_2496_5520_4097,
+            916_5172_1432_7919_2012,
+            628_3400_6708_9415_7784,
+            1165_4170_5504_3179_7331,
+            1704_6061_7431_3846_5710,
+        ],
+        [
+            1792_8897_2060_6282_2617,
+            64_0231_1474_0616_6151,
+            1633_9665_1015_4812_4150,
+            70_2951_9562_5454_8001,
+            506_3404_7685_3308_4596,
+            249_9670_9361_6209_9337,
+            637_3032_8926_2213_4512,
+            426_4030_2339_3191_1725,
+        ],
+        [
+            1433_6665_1688_4571_8206,
+            11_6856_6986_3531_3731,
+            1413_3663_7251_6386_8252,
+            448_9420_1537_5215_6243,
+            448_7768_0193_2787_5624,
+            1313_1823_1964_3767_1897,
+            49_1039_9156_7562_5499,
+            456_3893_0250_9325_1252,
+        ],
+        [
+            406_3058_4292_5631_3795,
+            1174_8497_0870_1278_7521,
+            934_7016_7436_5217_2012,
+            451_4054_8710_8846_4666,
+            1106_3350_8598_6355_1267,
+            1689_1592_9836_1511_1104,
+            393_2006_9856_6141_0244,
+            1514_5414_2209_6613_2088,
+        ],
+        [
+            1833_0609_6808_3331_6128,
+            44_2693_3328_9292_1422,
+            721_7021_6996_8392_5588,
+            1005_4443_1426_8929_3728,
+            274_4275_2758_6642_3443,
+            217_2381_8410_9918_5973,
+            283_2466_4531_0245_7058,
+            1491_7171_0195_2926_3074,
+        ],
+    ];
+
     #[test]
-    fn the_prng_stream_is_deterministic_and_in_range() {
-        let mut first = Rng::new(42);
-        let mut second = Rng::new(42);
-        assert_eq!(first.next_u64(), second.next_u64());
-        assert_eq!(first.next_u64(), second.next_u64());
-        // Different seeds draw from unrelated streams.
-        assert_ne!(Rng::new(1).next_u64(), Rng::new(2).next_u64());
-        // A zero seed kicks off rather than stalling.
-        let mut zeroed = Rng::new(0);
-        assert_ne!(zeroed.next_u64(), zeroed.next_u64());
-        // Draws stay inside the bound, including the zero edge.
-        let mut rng = Rng::new(7);
-        for bound in 1..=8 {
-            assert!(rng.below(bound) < bound);
+    fn the_move_preserved_the_offer_stream_bit_for_bit() {
+        // The `Rng` move out of `reward.rs` changed nothing the offers see:
+        // the per-wave stream replays the committed baseline draws exactly.
+        for (offset, expected) in BASELINE_STREAM.into_iter().enumerate() {
+            let wave = i32::try_from(offset + 1).unwrap_or_default();
+            let mut rng = Rng::new(offer_seed(0x55, wave));
+            for (draw, draw_expected) in expected.into_iter().enumerate() {
+                assert_eq!(
+                    rng.next_u64(),
+                    draw_expected,
+                    "wave {wave} draw {draw} drifted"
+                );
+            }
         }
-        assert_eq!(rng.below(0), 0);
+    }
+
+    #[test]
+    fn luck_shifts_milestone_offers_and_leaves_ordinary_ones_alone() {
+        // Design D8, `combat-rng`: stacked luck shifts the milestone pool's
+        // Rare weight — across the seed sweep, a heavily stacked loadout
+        // changes what milestones present — while ordinary waves offer no
+        // Rare tier, so their offers are identical at any luck.
+        let stacked = 10_000;
+        let mut milestone_shifted = false;
+        for seed in 0..100u64 {
+            let plain = offer_rewards(seed, 5, &[], 0);
+            let lucky = offer_rewards(seed, 5, &[], stacked);
+            assert_eq!(offer_rewards(seed, 5, &[], stacked), lucky);
+            milestone_shifted |= plain != lucky;
+        }
+        assert!(milestone_shifted, "luck never shifted a milestone offer");
+        for seed in 0..100u64 {
+            for wave in [1, 2, 3, 4] {
+                assert_eq!(
+                    offer_rewards(seed, wave, &[], 0),
+                    offer_rewards(seed, wave, &[], stacked),
+                    "wave {wave} seed {seed} drifted on an ordinary wave"
+                );
+            }
+        }
     }
 
     #[test]
     fn the_same_seed_and_wave_always_yield_the_same_offers() {
-        let first = offer_rewards(0x2026_1207, 4, &[]);
-        let second = offer_rewards(0x2026_1207, 4, &[]);
+        let first = offer_rewards(0x2026_1207, 4, &[], 0);
+        let second = offer_rewards(0x2026_1207, 4, &[], 0);
         assert_eq!(names(&first), names(&second));
         assert_eq!(first, second);
     }
@@ -1297,13 +1525,13 @@ mod tests {
     #[test]
     fn offers_vary_across_waves_and_seeds() {
         // The same seed at different waves draws different offers.
-        let wave_two = offer_rewards(0x2026_1207, 2, &[]);
-        let wave_five = offer_rewards(0x2026_1207, 5, &[]);
+        let wave_two = offer_rewards(0x2026_1207, 2, &[], 0);
+        let wave_five = offer_rewards(0x2026_1207, 5, &[], 0);
         assert_ne!(names(&wave_two), names(&wave_five));
         // Different seeds at the same wave draw different offers (the odds
         // of a collision across a 100-seed sweep are negligible).
         let differing = (0..100u64)
-            .any(|seed| offer_rewards(seed, 3, &[]) != offer_rewards(0x2026_1207, 3, &[]));
+            .any(|seed| offer_rewards(seed, 3, &[], 0) != offer_rewards(0x2026_1207, 3, &[], 0));
         assert!(differing);
     }
 
@@ -1311,7 +1539,7 @@ mod tests {
     fn an_offer_holds_exactly_three_distinct_options() {
         for seed in 0..40u64 {
             for wave in 1..=12 {
-                let offers = offer_rewards(seed, wave, &[]);
+                let offers = offer_rewards(seed, wave, &[], 0);
                 assert_eq!(offers.len(), 3);
                 let distinct = names(&offers);
                 let mut unique = distinct.clone();
@@ -1326,7 +1554,7 @@ mod tests {
     fn ordinary_waves_never_offer_the_rare_tier() {
         for seed in 0..40u64 {
             for wave in [1, 2, 3, 4, 6, 7, 8, 9, 11] {
-                let offers = offer_rewards(seed, wave, &[]);
+                let offers = offer_rewards(seed, wave, &[], 0);
                 assert!(
                     offers
                         .iter()
@@ -1343,7 +1571,7 @@ mod tests {
         // milestones across the seed sweep.
         let mut rare_seen = false;
         for seed in 0..200u64 {
-            let offers = offer_rewards(seed, 5, &[]);
+            let offers = offer_rewards(seed, 5, &[], 0);
             if offers
                 .iter()
                 .any(|offer| tier_of(offer) == Some(Rarity::Rare))
@@ -1361,14 +1589,14 @@ mod tests {
         // and the ordinary waves never do.
         for seed in 0..40u64 {
             for wave in [10, 20] {
-                let offers = offer_rewards(seed, wave, &[]);
+                let offers = offer_rewards(seed, wave, &[], 0);
                 assert!(
                     offers.iter().any(is_innate),
                     "wave {wave} seed {seed} offered no innate ability"
                 );
             }
             for wave in [5, 1, 2, 3, 4] {
-                let offers = offer_rewards(seed, wave, &[]);
+                let offers = offer_rewards(seed, wave, &[], 0);
                 assert!(
                     offers.iter().all(|offer| !is_innate(offer)),
                     "wave {wave} seed {seed} offered an innate outside its cadence"
@@ -1388,8 +1616,8 @@ mod tests {
         let mut seen_potency = false;
         for seed in 0..200u64 {
             for wave in 1..=9 {
-                let offers = offer_rewards(seed, wave, &[]);
-                assert_eq!(offer_rewards(seed, wave, &[]), offers);
+                let offers = offer_rewards(seed, wave, &[], 0);
+                assert_eq!(offer_rewards(seed, wave, &[], 0), offers);
                 for offer in &offers {
                     let RewardKind::Potion(potion) = &offer.reward else {
                         continue;
@@ -1444,7 +1672,7 @@ mod tests {
         let mut seen_deep_sea_charm = false;
         for seed in 0..200u64 {
             for wave in 1..=9 {
-                for offer in offer_rewards(seed, wave, &[]) {
+                for offer in offer_rewards(seed, wave, &[], 0) {
                     let RewardKind::Item(item) = &offer.reward else {
                         continue;
                     };
@@ -1468,7 +1696,7 @@ mod tests {
 
     /// The pool's item with the given name, if any.
     fn pool_item(name: &str) -> Option<Item> {
-        offer_pool(true, &[])
+        offer_pool(true, &[], 0)
             .into_iter()
             .find(|entry| entry.choice.name == name)
             .and_then(|entry| match entry.choice.reward {
@@ -1518,13 +1746,15 @@ mod tests {
 
     #[test]
     fn the_pool_holds_the_full_catalog() {
-        // Design decision 8, `catalog-expansion`: forty items at ordinary
-        // waves, the two Rare-tier powerhouses joining at milestones, and
-        // the three potions at Common weight (`active-potion-use`). Every
-        // catalog item appears exactly once.
-        assert_eq!(offer_pool(false, &[]).len(), 43);
-        let full = offer_pool(true, &[]);
-        assert_eq!(full.len(), 45);
+        // Design decision 8, `catalog-expansion`: the items at ordinary
+        // waves, the Rare-tier powerhouses joining at milestones, and the
+        // three potions at Common weight (`active-potion-use`). Every
+        // catalog item appears exactly once. The chance batch (`combat-rng`,
+        // design D10) adds six more — Rare-only by Craig's 2026-12-14
+        // experiment, so the ordinary pool is the pre-change one.
+        assert_eq!(offer_pool(false, &[], 0).len(), 43);
+        let full = offer_pool(true, &[], 0);
+        assert_eq!(full.len(), 51);
         let names: Vec<&str> = full.iter().map(|entry| entry.choice.name).collect();
         for name in [
             "Iron Sword",
@@ -1570,6 +1800,13 @@ mod tests {
             "Cinderward Signet",
             "Emberward Charm",
             "Riftheart",
+            // The chance batch.
+            "Wayfinder's Edge",
+            "Sunforge Brand",
+            "Wispwind Cloak",
+            "Thunder Maul",
+            "Thornbed Buckler",
+            "Lunar Coin",
         ] {
             assert!(names.contains(&name), "{name} missing from the pool");
         }
@@ -1582,7 +1819,7 @@ mod tests {
         // Guard, three Blightbound, the two demo single-item sets, and the
         // first batch's five each for Cinderfall/Moonveil/Stillwater, four
         // each for Venomsoak/Emberguard, and one Riftheart.
-        let full = offer_pool(true, &[]);
+        let full = offer_pool(true, &[], 0);
         let members = |set: SetId| {
             full.iter()
                 .filter(|entry| {
@@ -1594,7 +1831,9 @@ mod tests {
         assert_eq!(members(SetId::DeepSea), 4);
         assert_eq!(members(SetId::Petrificant), 4);
         assert_eq!(members(SetId::Blightbound), 3);
-        assert_eq!(members(SetId::Singularity), 1);
+        // The chance batch rides the single-item-set pattern: six more
+        // Singularity members whose power is their own.
+        assert_eq!(members(SetId::Singularity), 7);
         assert_eq!(members(SetId::Era6Relics), 1);
         assert_eq!(members(SetId::CinderfallPact), 5);
         assert_eq!(members(SetId::MoonveilWards), 5);
@@ -1679,7 +1918,7 @@ mod tests {
         let relics = relic_names();
         for seed in 0..100u64 {
             for wave in 1..=20 {
-                for offer in offer_rewards(seed, wave, &[]) {
+                for offer in offer_rewards(seed, wave, &[], 0) {
                     assert!(
                         !relics.contains(&offer.name),
                         "wave {wave} seed {seed} offered locked relic {}",
@@ -1698,7 +1937,7 @@ mod tests {
         let mut seen: Vec<&'static str> = Vec::new();
         for seed in 0..300u64 {
             for wave in [5, 10, 15, 20] {
-                for offer in offer_rewards(seed, wave, all) {
+                for offer in offer_rewards(seed, wave, all, 0) {
                     if relic_names().contains(&offer.name) {
                         assert_eq!(
                             offer.rarity,
@@ -1724,7 +1963,7 @@ mod tests {
         let relics = relic_names();
         for seed in 0..100u64 {
             for wave in [1, 2, 3, 4, 6, 7, 8, 9, 11] {
-                for offer in offer_rewards(seed, wave, all) {
+                for offer in offer_rewards(seed, wave, all, 0) {
                     assert!(
                         !relics.contains(&offer.name),
                         "wave {wave} seed {seed} offered relic {} outside a milestone",
@@ -1742,21 +1981,102 @@ mod tests {
         // unlock set can change them.
         let all = &meta::ALL_RELICS;
         for wave in [5, 10] {
-            let first = offer_rewards(0x2026_1207, wave, all);
-            let second = offer_rewards(0x2026_1207, wave, all);
+            let first = offer_rewards(0x2026_1207, wave, all, 0);
+            let second = offer_rewards(0x2026_1207, wave, all, 0);
             assert_eq!(first, second);
         }
-        let differing =
-            (0..100u64).any(|seed| offer_rewards(seed, 5, &[]) != offer_rewards(seed, 5, all));
+        let differing = (0..100u64)
+            .any(|seed| offer_rewards(seed, 5, &[], 0) != offer_rewards(seed, 5, all, 0));
         assert!(differing, "unlocks never changed the pool");
     }
 
     #[test]
     fn an_empty_unlock_set_leaves_the_base_pool_untouched() {
         // The committed arc's invariant: with no unlocks, the pool is
-        // exactly the base pool at milestones, potions included.
-        assert_eq!(offer_pool(false, &[]).len(), 43);
-        assert_eq!(offer_pool(true, &[]).len(), 45);
-        assert_eq!(offer_pool(true, &meta::ALL_RELICS).len(), 51);
+        // exactly the base pool at milestones, potions included. The
+        // chance batch rides the Rare tier only, so the ordinary pool is
+        // byte-identical to the pre-change one.
+        assert_eq!(offer_pool(false, &[], 0).len(), 43);
+        assert_eq!(offer_pool(true, &[], 0).len(), 51);
+        assert_eq!(offer_pool(true, &meta::ALL_RELICS, 0).len(), 57);
+    }
+
+    #[test]
+    fn the_chance_batch_is_reachable_at_the_milestone_tier_only() {
+        // Craig's 2026-12-14 experiment: the whole batch rides the Rare
+        // tier, so it surfaces at milestones across the seed sweep — and
+        // never at an ordinary wave, whose pool is the pre-change one.
+        let names = [
+            "Wayfinder's Edge",
+            "Sunforge Brand",
+            "Wispwind Cloak",
+            "Thunder Maul",
+            "Thornbed Buckler",
+            "Lunar Coin",
+        ];
+        let mut seen = std::collections::HashSet::new();
+        // A wide sweep: at Rare weight one point in a ~200-weight expanded
+        // pool, a single item's per-seed chance is small, and reachability
+        // is the claim under test.
+        for seed in 0..1200u64 {
+            for offer in offer_rewards(seed, 5, &[], 0) {
+                if names.contains(&offer.name) {
+                    assert_eq!(
+                        offer.rarity,
+                        Some(Rarity::Rare),
+                        "{} offered outside Rare",
+                        offer.name
+                    );
+                    seen.insert(offer.name);
+                }
+            }
+            for wave in [1, 2, 3, 4, 6, 7, 8, 9] {
+                for offer in offer_rewards(seed, wave, &[], 0) {
+                    assert!(
+                        !names.contains(&offer.name),
+                        "{} offered at ordinary wave {wave}",
+                        offer.name
+                    );
+                }
+            }
+        }
+        for name in names {
+            assert!(seen.contains(&name), "{name} never surfaced at a milestone");
+        }
+    }
+
+    #[test]
+    fn each_chance_item_folds_its_effect_end_to_end() {
+        // The pool's chance items carry the effects the profile fold reads
+        // (task 3.1's helper): each item's single effect lands on its slot.
+        for (name, expected) in [
+            ("Wayfinder's Edge", 150),
+            ("Sunforge Brand", 300),
+            ("Wispwind Cloak", 100),
+            ("Thunder Maul", 100),
+            ("Thornbed Buckler", 100),
+            ("Lunar Coin", 100),
+        ] {
+            let item = pool_item(name).unwrap_or_else(|| panic!("{name} missing from the pool"));
+            let profile = items::chances(std::iter::once(&item));
+            let folded = match name {
+                "Wayfinder's Edge" => profile.crit_chance,
+                "Sunforge Brand" => profile.crit_damage,
+                "Wispwind Cloak" => profile.dodge,
+                "Thunder Maul" => profile.stun_chance,
+                "Thornbed Buckler" => profile.counter_chance,
+                "Lunar Coin" => profile.luck,
+                other => panic!("{other} is not a chance item"),
+            };
+            assert_eq!(folded, expected, "{name} folded wrong");
+            // And the item's effects are passive: nothing fires in the
+            // item phase.
+            assert!(
+                item.effects
+                    .iter()
+                    .all(|effect| !effect.kind.is_triggered()),
+                "{name} carries a triggered effect"
+            );
+        }
     }
 }

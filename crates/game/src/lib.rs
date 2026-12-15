@@ -15,6 +15,7 @@ pub mod meta;
 pub mod plugins;
 pub mod potions;
 pub mod reward;
+pub mod rng;
 pub mod rules;
 pub mod systems;
 pub mod wave;

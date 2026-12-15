@@ -9,6 +9,16 @@
 > too high, to be dealt with in the balance lane. D3–D8, D10, and D13 carry
 > the revision; the rest stands.
 
+> **Revision 2 (apply phase, 2026-12-15):** three decisions recorded from
+> the implementation and review passes — D14 (innate poison rides attack
+> execution), D15 (Craig sanctions a modest non-zero `ENEMY_CHANCES`
+> placeholder profile so the symmetric mechanics are live in shipped play;
+> the balance lane owns the numbers), and the counter player-death tail
+> routing to `Position::Close` (a felled player cannot be revived by the
+> auto-drink policy on that path; the pre-existing poison-death-revives
+> hole in the potion policy stays out of scope, recorded for a later
+> change).
+
 ## Context
 
 See proposal.md — Why. The constraints that shape the approach:
@@ -278,6 +288,24 @@ is complete and committed; the edit is additive). Alternative: flag dodge
 and stun on `Strike` instead (rejected: neither is a strike, and a
 three-flag `Strike` degrades the self-contained log's honesty for a match
 arm saved).
+
+### D14 — Innate poison rides attack execution (rev 2)
+
+A foe's innate poison lands with its last strike, however the strike
+landed: a stun-skipped phase means the attack never happened (no poison),
+while a dodged strike means it happened but was nullified (the poison
+still lands). The governing line is *execution, not impact* — the enemy
+acted; whether the action connected is the strike's affair. Vetoable
+against the stricter reading of the enemy-entry doc ("poison it applies
+to whatever it strikes"), under which a dodged strike would apply nothing.
+
+### D15 — `ENEMY_CHANCES` ships a modest placeholder profile (rev 2, Craig)
+
+Craig sanctioned a non-zero enemy base profile — dodge 40‰, crit chance
+40‰ / crit damage 200‰, stun 20‰, counter 20‰ — so the symmetric
+mechanics are live in shipped play rather than inert until the balance
+lane acts. The numbers are placeholders; the balance lane owns the final
+values and re-tunes the arc from the profile's re-baseline.
 
 ## Risks / Trade-offs
 

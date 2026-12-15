@@ -9,7 +9,12 @@
 //! [`EffectKind::GrantAttack`] — shape the player continuously and are folded
 //! into the existing combat resolution by [`crate::battle`]: they join the
 //! loadout, the per-mille potency modifier, and the resistance profile rather
-//! than opening a new math path. The triggered kinds —
+//! than opening a new math path. The chance kinds — [`EffectKind::CritChance`],
+//! [`EffectKind::CritDamage`], [`EffectKind::Dodge`], [`EffectKind::StunChance`],
+//! [`EffectKind::CounterChance`], and [`EffectKind::Luck`] — fold into the
+//! combatant's [`Chances`] profile the way resistances do
+//! ([`apply_chances`]); luck additionally feeds the run layer's offer
+//! generation. The triggered kinds —
 //! [`EffectKind::RebuildShield`] and [`EffectKind::ApplyPoison`] — fire in the
 //! round's item phase. Two further kinds fold outside combat:
 //! [`EffectKind::Stability`] joins the loadout's stability modifier in
@@ -21,7 +26,7 @@
 
 use crate::balance;
 use crate::battle::{
-    Attack, BattleCombatant, DamageResponse, DamageType, PoisonStatus, Resistances,
+    Attack, BattleCombatant, Chances, DamageResponse, DamageType, PoisonStatus, Resistances,
 };
 use crate::components::Item;
 
@@ -76,8 +81,27 @@ pub enum EffectKind {
     /// Afflicts the target with a poison status, giving the player a poison
     /// source it does not carry innately.
     ApplyPoison(PoisonStatus),
+    /// Raises the player's counterattack chance by `amount` per-mille: the
+    /// slot rolled per landed incoming strike. Folds through
+    /// [`apply_chances`].
+    CounterChance(i32),
+    /// Raises the player's crit chance by `amount` per-mille: the slot
+    /// rolled per physical strike. Folds through [`apply_chances`].
+    CritChance(i32),
+    /// Raises the player's crit damage by `amount` per-mille: the bonus
+    /// added to a crit's power before mitigation, capped by
+    /// [`balance::MAX_CRIT_DAMAGE_PERMILLES`]. Folds through
+    /// [`apply_chances`].
+    CritDamage(i32),
+    /// Raises the player's dodge by `amount` per-mille: the slot rolled
+    /// per incoming strike. Folds through [`apply_chances`].
+    Dodge(i32),
     /// Adds an attack to the player's loadout, fired with the volley.
     GrantAttack(Attack),
+    /// Raises the player's luck by `amount` per-mille: feeds the run layer's
+    /// offer generation, shifting the milestone pool's Rare weight. Folds
+    /// through [`apply_chances`].
+    Luck(i32),
     /// Raises the player's attack power by `potency` per-mille.
     Potency(i32),
     /// Marks a purification charm: a corrupted character carrying such an
@@ -105,6 +129,9 @@ pub enum EffectKind {
     /// [`crate::itemization::net_stability_modifier`] alongside the archetype
     /// profiles — a picked lever on the corruption line.
     Stability(i32),
+    /// Raises the player's stun chance by `amount` per-mille: the slot
+    /// rolled per landed strike. Folds through [`apply_chances`].
+    StunChance(i32),
 }
 
 impl EffectKind {
@@ -216,6 +243,39 @@ pub fn apply_resistance<'a>(
         };
         add_resistance(resistances, damage_type, amount);
     }
+}
+
+/// The chance profile the given items stack into, the crit damage bonus
+/// capped by [`balance::MAX_CRIT_DAMAGE_PERMILLES`].
+///
+/// Takes any iterator of items, so equipped and carried items stack into the
+/// same profile when chained (see [`granted_attacks`]).
+#[must_use]
+pub fn chances<'a>(items: impl IntoIterator<Item = &'a Item>) -> Chances {
+    let mut profile = Chances::default();
+    apply_chances(items, &mut profile);
+    profile
+}
+
+/// Adds the given items' chance effects to a chance profile.
+///
+/// Stacking across items is additive, and the crit damage bonus stops at
+/// [`balance::MAX_CRIT_DAMAGE_PERMILLES`] so stacking cannot run away with
+/// the combat math. Takes any iterator of items, so equipped and carried
+/// items fold into the same profile when chained (see [`granted_attacks`]).
+pub fn apply_chances<'a>(items: impl IntoIterator<Item = &'a Item>, chances: &mut Chances) {
+    for effect in items.into_iter().flat_map(|item| &item.effects) {
+        match effect.kind {
+            EffectKind::CounterChance(amount) => chances.counter_chance += amount,
+            EffectKind::CritChance(amount) => chances.crit_chance += amount,
+            EffectKind::CritDamage(amount) => chances.crit_damage += amount,
+            EffectKind::Dodge(amount) => chances.dodge += amount,
+            EffectKind::Luck(amount) => chances.luck += amount,
+            EffectKind::StunChance(amount) => chances.stun_chance += amount,
+            _ => {}
+        }
+    }
+    chances.crit_damage = chances.crit_damage.min(balance::MAX_CRIT_DAMAGE_PERMILLES);
 }
 
 #[cfg(test)]
@@ -439,6 +499,67 @@ mod tests {
                 plain.response(damage_type),
                 DamageResponse::Resistant(balance::DEFAULT_RESISTANCE)
             );
+        }
+    }
+
+    #[test]
+    fn the_chance_kinds_fold_additively_per_variant() {
+        // Each chance variant folds into its own profile slot (design D9,
+        // `combat-rng`), the same aggregation point an equipped and a
+        // carried item share.
+        let items = vec![
+            item_with(EffectKind::CounterChance(100)),
+            item_with(EffectKind::CritChance(150)),
+            item_with(EffectKind::CritDamage(120)),
+            item_with(EffectKind::Dodge(100)),
+            item_with(EffectKind::Luck(100)),
+            item_with(EffectKind::StunChance(100)),
+        ];
+        let profile = chances(&items);
+        assert_eq!(profile.counter_chance, 100);
+        assert_eq!(profile.crit_chance, 150);
+        assert_eq!(profile.crit_damage, 120);
+        assert_eq!(profile.dodge, 100);
+        assert_eq!(profile.luck, 100);
+        assert_eq!(profile.stun_chance, 100);
+        // Stacking two of a kind adds...
+        let stacked = chances(&[
+            item_with(EffectKind::CritChance(150)),
+            item_with(EffectKind::CritChance(150)),
+        ]);
+        assert_eq!(stacked.crit_chance, 300);
+        // ...and an empty loadout folds nothing.
+        let empty: Vec<Item> = Vec::new();
+        assert_eq!(chances(&empty), Chances::default());
+    }
+
+    #[test]
+    fn the_crit_damage_fold_stops_at_the_cap() {
+        // Stacking crit damage past the cap stops at it rather than growing
+        // unbounded (design D5).
+        let items = vec![
+            item_with(EffectKind::CritDamage(1000)),
+            item_with(EffectKind::CritDamage(1000)),
+        ];
+        assert_eq!(
+            chances(&items).crit_damage,
+            balance::MAX_CRIT_DAMAGE_PERMILLES
+        );
+    }
+
+    #[test]
+    fn the_chance_kinds_never_fire_in_the_item_phase() {
+        // The chance kinds are passive: they fold into the profile, never
+        // firing in the round's item phase (design D9).
+        for kind in [
+            EffectKind::CounterChance(1),
+            EffectKind::CritChance(1),
+            EffectKind::CritDamage(1),
+            EffectKind::Dodge(1),
+            EffectKind::Luck(1),
+            EffectKind::StunChance(1),
+        ] {
+            assert!(!kind.is_triggered(), "{kind:?} should be passive");
         }
     }
 }

@@ -73,12 +73,14 @@ them reachable in play.
 
 ## Impact
 
-- `crates/game/src/rng.rs` (new), `reward.rs` (Rng moves out; luck parameter),
+- `crates/game/src/rng.rs` (new), `reward.rs` (Rng moves out; luck
+  parameter; the first chance-item batch lands here as `RewardChoice`
+  builders beside the existing item builders, not in `catalog.rs`),
   `battle.rs` (seeded stream, `Chances`, mechanics, log shapes), `items.rs`
-  (chance aggregation + new `EffectKind` variants), `catalog.rs` (first
-  chance-item batch), `balance.rs` (chance constants + the enemy base
-  profile), `combat.rs` (doc note:
-  the instant primitive stays RNG-free).
+  (chance aggregation + new `EffectKind` variants), `balance.rs` (chance
+  constants + the enemy base profile), `combat.rs` (doc note:
+  the instant primitive stays RNG-free), `potions.rs` (one-line
+  intra-doc-link fix required by task 1.2's `cargo doc` gate).
 - `crates/game/examples/gameplay.rs` (seed wiring, luck, log lines, arc
   re-baseline), `crates/game/examples/sim.rs` (unchanged by the additive
   constructor).

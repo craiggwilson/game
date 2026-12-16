@@ -97,8 +97,14 @@
   // Set on the reward → manage transition: drives the "Wave N — Prepare"
   // interstitial and the one-time attention pulse on Start Battle.
   let manageAttention = false;
+  // Wall-clock battle timing for the manage briefing: startBattle stamps the
+  // start; the battle → reward/runEnd transition stamps the duration. The
+  // engine carries no clocks, so the UI measures its own.
+  let battleStartMs = 0;
+  let lastBattleMs = null;
 
   const TYPE_DOT = { physical: '#e8e4c8', solar: '#e6b450', lunar: '#a98ae0', poison: '#77c85a' };
+  const TYPE_FULL = { physical: 'Physical', solar: 'Solar', lunar: 'Lunar', poison: 'Poison' };
 
   async function boot() {
     cacheDom();
@@ -116,8 +122,24 @@
     // a no-op, so one path covers the wasm bridge, the JS engine, and the mock.
     game = await createGame({ seed: 85 });
     scene = GAME.scene.create(dom.scene);
+    // Kill essence orbs fly to the REAL HUD counter (its rect is measured at
+    // spawn — the HUD wraps), and pulse on arrival so every kill reads the
+    // same way: burst → flight → counter pulse.
+    scene.setOrbTarget(dom.hudEssence);
+    scene.onOrbArrive = pulseHudEssence;
+    // Test hook: headless probes assert scene internals (unit counts after
+    // deaths, orb targeting) without a public API for it.
+    GAME.debugScene = scene;
     game.subscribe((next) => {
       snapshot = next;
+      // Clear the previous battle's units BEFORE the new snapshot spawns its
+      // own — clearing after would wipe the live formation for a frame. A
+      // retreat rebuilds the battle mid-phase (round resets to 0), so the
+      // revived formation clears its own corpses too.
+      const enteringBattle = prevPhase !== 'battle' && next.phase === 'battle';
+      const battleRestarted = prevPhase === 'battle' && next.phase === 'battle'
+        && next.battle && next.battle.round === 0;
+      if (enteringBattle || battleRestarted) scene.clearUnits();
       scene.setSnapshot(next);
       render();
     });
@@ -151,7 +173,7 @@
       'pack-slots', 'pack-count', 'belt-slots', 'innates-list', 'scene', 'center', 'action-bar',
       'wave-banner', 'reward-overlay', 'runend-overlay', 'log', 'log-panel', 'banner', 'tooltip',
       'drag-ghost', 'foe-title', 'foe-list', 'trash-zone', 'player-block', 'char-sheet',
-      'sets-section']) {
+      'sets-section', 'manage-briefing', 'compare-popup', 'belt-count']) {
       dom[id.replace(/-(\w)/g, (m, c) => c.toUpperCase())] = document.getElementById(id);
     }
     dom.tooltip.hidden = true;
@@ -232,6 +254,13 @@
     dom.banner.classList.add('flash');
     if (bannerTimer) clearTimeout(bannerTimer);
     bannerTimer = setTimeout(() => dom.banner.classList.remove('flash'), 2400);
+  }
+
+  let essencePulseTimer = null;
+  function pulseHudEssence() {
+    dom.hudEssence.classList.add('pulse');
+    if (essencePulseTimer) clearTimeout(essencePulseTimer);
+    essencePulseTimer = setTimeout(() => dom.hudEssence.classList.remove('pulse'), 350);
   }
 
   // ===== battle pacing =====
@@ -339,6 +368,12 @@
       manageAttention = true;
       showPrepareInterstitial();
     }
+    // The battle → reward/runEnd transition stamps the wall-clock duration
+    // the manage briefing reports alongside the engine's battleSummary.
+    if (prevPhase === 'battle' && snapshot.phase !== 'battle' && battleStartMs) {
+      lastBattleMs = performance.now() - battleStartMs;
+      battleStartMs = 0;
+    }
     if (snapshot.phase !== 'manage') manageAttention = false;
     renderHud();
     renderDoll();
@@ -348,12 +383,14 @@
     renderBestiary();
     renderPlayerBlock();
     renderActionBar();
+    renderManageBriefing();
     renderLog();
     renderOverlays();
-    // The trash is a manage-phase affordance only.
-    dom.trashZone.classList.toggle('hidden', snapshot.phase !== 'manage');
+    // The trash is a manage-and-reward affordance: a blocked reward is
+    // trashed, not endured (the engine extends discard to both phases).
+    dom.trashZone.classList.toggle('hidden',
+      snapshot.phase !== 'manage' && snapshot.phase !== 'reward');
     if (prevPhase !== 'battle' && snapshot.phase === 'battle') {
-      scene.clearUnits();
       showWaveBanner();
     }
     prevPhase = snapshot.phase;
@@ -365,6 +402,86 @@
     // ResizeObserver would leave the canvas stale over the bar. resize()
     // is a no-op when nothing moved.
     if (scene) scene.resize();
+  }
+
+  // ----- manage-phase briefing: the big Start Battle call-to-action plus
+  // the last-battle and session summaries (engine battleSummary/sessionTotals
+  // when present; the wall-clock duration is measured here) -----
+
+  function doStartBattle() {
+    battleStartMs = performance.now();
+    act(game.startBattle());
+  }
+
+  function renderManageBriefing() {
+    const wrap = dom.manageBriefing;
+    const s = snapshot;
+    if (s.phase !== 'manage') {
+      wrap.classList.add('hidden');
+      wrap.replaceChildren();
+      return;
+    }
+    wrap.classList.remove('hidden');
+    wrap.replaceChildren();
+    // The unmistakable next action: a giant primary button centered over the
+    // scene, with the incoming formation visible behind it.
+    const center = el('div', 'briefing-center');
+    const start = button('mega-start' + (manageAttention ? ' attention' : ''), '⚔ START BATTLE', doStartBattle);
+    center.appendChild(start);
+    wrap.appendChild(center);
+    const strip = el('div', 'briefing-strip');
+    strip.appendChild(briefingBlock('Last battle', lastBattleRows(s)));
+    strip.appendChild(briefingBlock('Session so far', sessionRows(s)));
+    wrap.appendChild(strip);
+  }
+
+  function briefingBlock(title, rows) {
+    const block = el('div', 'briefing-block');
+    block.appendChild(el('div', 'briefing-title', title));
+    if (rows.length === 0) {
+      block.appendChild(el('div', 'briefing-empty', '(nothing recorded yet)'));
+      return block;
+    }
+    for (const [label, value] of rows) {
+      const row = el('div', 'briefing-row');
+      row.appendChild(el('span', 'briefing-label', label));
+      row.appendChild(el('span', 'briefing-value', value));
+      block.appendChild(row);
+    }
+    return block;
+  }
+
+  function lastBattleRows(s) {
+    const rows = [];
+    const sum = s.battleSummary;
+    if (sum) {
+      rows.push(['wave', `${sum.wave}`]);
+      rows.push(['rounds', `${sum.rounds}`]);
+      rows.push(['damage dealt', `${sum.damageDealt}`]);
+      rows.push(['damage taken', `${sum.damageTaken}`]);
+      rows.push(['kills', `${sum.kills}`]);
+      rows.push(['essence gained', `☀${sum.essenceSolar} ☾${sum.essenceLunar}`]);
+    } else {
+      rows.push(['note', 'the engine reports no summary']);
+    }
+    if (lastBattleMs !== null) {
+      rows.push(['duration', `${(lastBattleMs / 1000).toFixed(1)}s`]);
+    }
+    return rows;
+  }
+
+  function sessionRows(s) {
+    const tot = s.sessionTotals;
+    if (!tot) return [];
+    return [
+      ['battles won', `${tot.battlesWon}`],
+      ['retreats', `${tot.retreats}`],
+      ['rewards taken', `${tot.rewardsTaken}`],
+      ['rewards skipped', `${tot.rewardsSkipped}`],
+      ['damage dealt', `${tot.damageDealt}`],
+      ['damage taken', `${tot.damageTaken}`],
+      ['kills', `${tot.kills}`],
+    ];
   }
 
   function showPrepareInterstitial() {
@@ -489,7 +606,7 @@
       ['solar', `${solar}`],
       ['lunar', `${lunar}`],
       ['signature', `${solar + lunar}`],
-      ['state', `${stateLabel(state)} — ${stateMeaning(state)}`],
+      ['state', `${stateLabel(state)} — ${stateMeaning(state)}`, true],
       ['stability', s.effectiveStability !== s.stability
         ? `${s.stability} → ${s.effectiveStability}` : `${s.stability}`],
     ]));
@@ -501,12 +618,16 @@
   function sheetGroup(header, rows) {
     const group = el('div', 'sheet-group');
     group.appendChild(el('div', 'sheet-header', header));
-    for (const [label, value] of rows) {
-      const row = el('div', 'sheet-row');
+    // Two-column grid rows keep the sheet short enough that the right pane
+    // rarely scrolls; a `wide` row spans both columns (long values).
+    const grid = el('div', 'sheet-rows');
+    for (const [label, value, wide] of rows) {
+      const row = el('div', 'sheet-row' + (wide ? ' wide' : ''));
       row.appendChild(el('span', 'sheet-label', label));
       row.appendChild(el('span', 'sheet-value', value));
-      group.appendChild(row);
+      grid.appendChild(row);
     }
+    group.appendChild(grid);
     return group;
   }
 
@@ -586,6 +707,10 @@
       dom.packSlots.appendChild(slot);
     }
     dom.beltSlots.replaceChildren();
+    // Belt capacity: the contract's snapshot carries no capacity field and
+    // the engine exposes no balance constants, so the fixed
+    // POTION_BELT_CAPACITY (3, potions.rs) is hardcoded until it does.
+    dom.beltCount.textContent = `${snapshot.belt.length}/3`;
     snapshot.belt.forEach((potion, i) => {
       const slot = el('div', 'slot belt-slot filled');
       slot.appendChild(icon(POTION_ICON[potion.id], 30));
@@ -691,15 +816,20 @@
       shields.appendChild(shieldBar('mag', foe.magicalShield, 'sb-mag'));
     }
     if (shields.childElementCount) card.appendChild(shields);
+    // Attacks: the damage type named in full, in the type's color — the
+    // wave generator gives every enemy a single physical strike today, so
+    // the display states that honestly instead of implying variety.
     for (const attack of foe.attacks || []) {
       const row = el('div', 'foe-attack');
-      const dot = el('span', 'foe-dot');
-      dot.style.background = TYPE_DOT[attack.damageType] || '#e8e4c8';
-      row.appendChild(dot);
-      row.appendChild(el('span', '', `${abbr(attack.damageType)} ${attack.potency}`));
+      const color = TYPE_DOT[attack.damageType] || '#e8e4c8';
+      const type = el('span', 'foe-attack-type', TYPE_FULL[attack.damageType] || attack.damageType);
+      type.style.color = color;
+      row.appendChild(type);
+      row.appendChild(el('span', 'foe-attack-potency', String(attack.potency)));
       card.appendChild(row);
     }
-    card.appendChild(el('div', 'foe-res', resistSummary(foe.resistances)));
+    const res = resistSummary(foe.resistances);
+    card.appendChild(el('div', 'foe-res', res === 'neutral' ? 'res: neutral' : `res: ${res}`));
     if (live) {
       card.addEventListener('click', () => act(game.designate(foe.id)));
     }
@@ -759,7 +889,9 @@
   function attachItemHandlers(slot, item) {
     attachTooltip(slot, { type: 'item', item });
     slot.addEventListener('pointerdown', (event) => {
-      if (snapshot.phase !== 'manage') return;
+      // Drags work in manage AND reward: a blocked reward is made room for
+      // by dragging things to the trash.
+      if (snapshot.phase !== 'manage' && snapshot.phase !== 'reward') return;
       event.preventDefault();
       slot.setPointerCapture(event.pointerId);
       const startX = event.clientX;
@@ -786,27 +918,42 @@
   }
 
   function clickSelect(kind, index, item) {
-    if (snapshot.phase !== 'manage') {
+    if (snapshot.phase === 'battle') {
       // In battle the pack fires carried items; the doll is view-only.
-      if (snapshot.phase === 'battle' && kind === 'pack') act(game.firePackItem(index));
+      if (kind === 'pack') act(game.firePackItem(index));
+      return;
+    }
+    if (snapshot.phase === 'reward') {
+      // Reward phase: selection exists only to feed the trash paths.
+      const selectedReward = drag.selected;
+      if (selectedReward && selectedReward.kind === kind && selectedReward.index === index) {
+        drag.selected = null;
+        render();
+        return;
+      }
+      if (item) {
+        drag.selected = { kind, index, item };
+        render();
+        showBanner(`${item.name} selected — drag it to the trash to make room`);
+      }
       return;
     }
     const selected = drag.selected;
     // Click-select → click-target: a selected item drops onto the clicked zone.
+    // An occupied target flip-flops the two items (the engine's swap rule);
+    // an empty target is the plain equip/move path.
     if (selected) {
       if (selected.kind === 'pack' && kind === 'loadout') {
-        const result = game.equipFromPack(selected.index);
         drag.selected = null;
-        if (!result.ok) showBanner(result.message);
-        else act(result);
+        if (item) swapItems({ zone: 'pack', index: selected.index }, { zone: 'loadout', index });
+        else equipOrReject(selected.index);
         render();
         return;
       }
       if (selected.kind === 'loadout' && kind === 'pack') {
-        const result = game.unequipToPack(selected.index);
         drag.selected = null;
-        if (!result.ok) showBanner(result.message);
-        else act(result);
+        if (item) swapItems({ zone: 'loadout', index: selected.index }, { zone: 'pack', index });
+        else unequipOrReject(selected.index);
         render();
         return;
       }
@@ -826,6 +973,30 @@
     showBanner(`${item.name} selected — click a ${kind === 'pack' ? 'doll slot' : 'pack slot'} to move it`);
   }
 
+  function equipOrReject(packIndex) {
+    const result = game.equipFromPack(packIndex);
+    if (!result.ok) showBanner(result.message);
+    else act(result);
+  }
+
+  function unequipOrReject(loadoutIndex) {
+    const result = game.unequipToPack(loadoutIndex);
+    if (!result.ok) showBanner(result.message);
+    else act(result);
+  }
+
+  // The drag-and-drop flip-flop seam: the engine's rules decide, and its
+  // refusal reason banners (builds without swap banner the gap).
+  function swapItems(from, to) {
+    if (typeof game.swap !== 'function') {
+      showBanner('this engine build has no swap action — the items stay');
+      return;
+    }
+    const result = game.swap(from, to);
+    if (!result.ok) showBanner(result.message);
+    else act(result);
+  }
+
   function beginDrag(kind, index, item) {
     drag.active = true;
     drag.source = { kind, index, item };
@@ -838,6 +1009,94 @@
   function moveDrag(event) {
     dom.dragGhost.style.left = `${event.clientX + 12}px`;
     dom.dragGhost.style.top = `${event.clientY + 12}px`;
+    updateComparePopup(event);
+  }
+
+  // Drag-over comparison: hovering an occupied slot pops a side-by-side of
+  // the dragged item and the one under the cursor.
+  function updateComparePopup(event) {
+    if (!drag.source) return;
+    const under = document.elementFromPoint(event.clientX, event.clientY);
+    const slot = under && under.closest ? under.closest('.slot') : null;
+    const sourceItem = drag.source.item;
+    const targetItem = slot && slot._tipData && slot._tipData.item;
+    if (!slot || !targetItem || targetItem === sourceItem) {
+      hideComparePopup();
+      return;
+    }
+    showComparePopup(sourceItem, targetItem, event.clientX, event.clientY);
+  }
+
+  function hideComparePopup() {
+    dom.comparePopup.hidden = true;
+  }
+
+  function showComparePopup(a, b, x, y) {
+    const pop = dom.comparePopup;
+    pop.replaceChildren();
+    pop.appendChild(compareColumn(a, 'dragging'));
+    pop.appendChild(compareColumn(b, 'under cursor'));
+    pop.hidden = false;
+    const rect = pop.getBoundingClientRect();
+    pop.style.left = `${Math.min(x + 16, window.innerWidth - rect.width - 8)}px`;
+    pop.style.top = `${Math.min(y + 16, window.innerHeight - rect.height - 8)}px`;
+  }
+
+  function compareColumn(item, role) {
+    const col = el('div', 'compare-col');
+    col.appendChild(el('div', 'compare-role', role));
+    col.appendChild(el('div', 'compare-name', item.name));
+    if (item.rarity) {
+      col.appendChild(el('div', 'compare-tier ' + (RARITY_TIER_CLASS[item.rarity] || ''),
+        RARITY_LABEL[item.rarity] || item.rarity));
+    }
+    for (const effect of item.effects || []) {
+      col.appendChild(el('div', 'compare-effect',
+        EFFECT_TEXT[effect.kind] ? EFFECT_TEXT[effect.kind](effect) : effect.kind));
+    }
+    col.appendChild(el('div', 'compare-meta', `wt ${item.weight} · condition ${item.condition}`));
+    if (item.set) col.appendChild(el('div', 'compare-set', item.set.name));
+    return col;
+  }
+
+  function endDrag(event) {
+    drag.active = false;
+    dom.dragGhost.hidden = true;
+    hideComparePopup();
+    clearDropHighlights();
+    const target = document.elementFromPoint(event.clientX, event.clientY);
+    const source = drag.source;
+    drag.source = null;
+    if (target && target.closest && target.closest('#trash-zone')) {
+      discardItem(source);
+      return;
+    }
+    const slot = target && target.closest ? target.closest('.slot') : null;
+    if (!slot) {
+      render();
+      return;
+    }
+    const zone = slot.dataset.zone;
+    const occupied = slot.dataset.index !== undefined;
+    const sourceZone = source.kind === 'pack' ? 'pack' : 'loadout';
+    const targetZone = zone === 'doll' ? 'loadout' : 'pack';
+    if (occupied) {
+      // Flip-flop: the engine's swap rule decides, and its refusal banners.
+      swapItems({ zone: sourceZone, index: source.index }, { zone: targetZone, index: Number(slot.dataset.index) });
+      return;
+    }
+    if (source.kind === 'pack' && zone === 'doll') {
+      const result = game.equipFromPack(source.index);
+      if (!result.ok) rejectSlot(slot, result.message);
+      else act(result);
+    } else if (source.kind === 'loadout' && zone === 'pack') {
+      const result = game.unequipToPack(source.index);
+      if (!result.ok) rejectSlot(slot, result.message);
+      else act(result);
+    } else {
+      showBanner('that drop does not fit — items move between pack and doll');
+      render();
+    }
   }
 
   function highlightDropZones(item, kind) {
@@ -863,37 +1122,6 @@
     dom.trashZone.classList.remove('drop-ok');
   }
 
-  function endDrag(event) {
-    drag.active = false;
-    dom.dragGhost.hidden = true;
-    clearDropHighlights();
-    const target = document.elementFromPoint(event.clientX, event.clientY);
-    const source = drag.source;
-    drag.source = null;
-    if (target && target.closest && target.closest('#trash-zone')) {
-      discardItem(source);
-      return;
-    }
-    const slot = target && target.closest ? target.closest('.slot') : null;
-    if (!slot) {
-      render();
-      return;
-    }
-    const zone = slot.dataset.zone;
-    if (source.kind === 'pack' && zone === 'doll') {
-      const result = game.equipFromPack(source.index);
-      if (!result.ok) rejectSlot(slot, result.message);
-      else act(result);
-    } else if (source.kind === 'loadout' && zone === 'pack') {
-      const result = game.unequipToPack(source.index);
-      if (!result.ok) rejectSlot(slot, result.message);
-      else act(result);
-    } else {
-      showBanner('that drop does not fit — items move between pack and doll');
-      render();
-    }
-  }
-
   function rejectSlot(slot, message) {
     slot.classList.add('reject');
     setTimeout(() => slot.classList.remove('reject'), 450);
@@ -907,8 +1135,8 @@
     bar.replaceChildren();
     const s = snapshot;
     if (s.phase === 'manage') {
-      const start = button('primary' + (manageAttention ? ' attention' : ''), '⚔ Start Battle', () => act(game.startBattle()));
-      bar.appendChild(start);
+      // Start Battle lives in the manage briefing's giant centered button;
+      // the bar keeps the setting and the affordance hints.
       bar.appendChild(button('', s.autobattle ? 'Autobattle: ON' : 'Autobattle: OFF', () => act(game.toggleAutobattle())));
       bar.appendChild(el('span', 'hint', 'drag items between pack and doll · click a potion to drink'));
     } else if (s.phase === 'battle') {
@@ -921,7 +1149,8 @@
         bar.appendChild(button('primary', '▶ Resolve Round', resolveRound));
         bar.appendChild(el('span', 'hint', 'click an enemy to designate · click a potion to drink · click a pack item to fire'));
       }
-      bar.appendChild(button('danger', s.retreatSpent ? 'Retreat (spent)' : 'Retreat', () => act(game.retreat())));
+      // No retreat button here: the HUD chip is the stable home (it never
+      // moves with the bar's content).
     }
   }
 
@@ -1020,6 +1249,12 @@
       row.appendChild(card);
     });
     wrap.appendChild(row);
+    // The pressure valve: skipping forfeits the offer, the wave still
+    // advances. A build without skipReward banners the gap.
+    wrap.appendChild(button('skip-reward', 'Skip reward — leave it behind', () => {
+      if (typeof game.skipReward === 'function') act(game.skipReward());
+      else showBanner('this engine build has no skip — the offer stays');
+    }));
   }
 
   function buildRunEnd() {

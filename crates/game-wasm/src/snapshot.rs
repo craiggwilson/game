@@ -40,6 +40,9 @@ pub fn run_snapshot(engine: &Engine) -> Value {
         "affinity": affinity_snapshot(engine),
         "autobattle": engine.autobattle,
         "battle": battle_snapshot(engine),
+        // The last COMPLETED fight (victory/defeat/retreat), null
+        // before the first.
+        "battleSummary": battle_summary_snapshot(engine),
         "belt": belt_snapshot(&engine.potions),
         "chances": chances_snapshot(&game::items::chances(
             engine.items.iter().chain(&engine.pack)
@@ -67,6 +70,8 @@ pub fn run_snapshot(engine: &Engine) -> Value {
         // One row per set with an equipped member (pack never counts):
         // the core-backed progress rows, sorted as engine.game.js pins.
         "sets": engine.set_progress(),
+        // Cumulative over the run (contract `sessionTotals`).
+        "sessionTotals": session_totals_snapshot(engine),
         "solar": player.map_or(engine.stats.solar, |live| live.stats.solar),
         "lunar": player.map_or(engine.stats.lunar, |live| live.stats.lunar),
         "stability": BASE_STABILITY,
@@ -98,6 +103,36 @@ fn affinity_snapshot(engine: &Engine) -> Value {
             "name": bonus.name,
             "potencyPermilles": bonus.potency_permilles,
         })
+    })
+}
+
+/// The last COMPLETED fight's summary (victory/defeat/retreat):
+/// direct-strike health damage only (poison ticks excluded), or null
+/// before the first completed fight.
+fn battle_summary_snapshot(engine: &Engine) -> Value {
+    engine.last_battle.map_or(Value::Null, |summary| {
+        json!({
+            "damageDealt": summary.damage_dealt,
+            "damageTaken": summary.damage_taken,
+            "essenceLunar": summary.essence_lunar,
+            "essenceSolar": summary.essence_solar,
+            "kills": summary.kills,
+            "rounds": summary.rounds,
+            "wave": summary.wave,
+        })
+    })
+}
+
+/// The run's cumulative totals (contract `sessionTotals`).
+fn session_totals_snapshot(engine: &Engine) -> Value {
+    json!({
+        "battlesWon": engine.session_totals.battles_won,
+        "damageDealt": engine.session_totals.damage_dealt,
+        "damageTaken": engine.session_totals.damage_taken,
+        "kills": engine.session_totals.kills,
+        "retreats": engine.session_totals.retreats,
+        "rewardsSkipped": engine.session_totals.rewards_skipped,
+        "rewardsTaken": engine.session_totals.rewards_taken,
     })
 }
 

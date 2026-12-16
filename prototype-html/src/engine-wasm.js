@@ -36,6 +36,7 @@ window.GAME = window.GAME || {};
     firePackItem: 'fire_pack_item',
     queuePotion: 'queue_potion',
     retreat: 'retreat',
+    skipReward: 'skip_reward',
     startBattle: 'start_battle',
     toggleAutobattle: 'toggle_autobattle',
     unequipToPack: 'unequip_to_pack',
@@ -119,6 +120,15 @@ window.GAME = window.GAME || {};
     // new_run carries the optional u64 seed like createGame.
     api.newRun = (seed) => {
       const result = JSON.parse(game.new_run(toBigInt(seed)));
+      notify(result);
+      return result;
+    };
+    // swap takes the contract's {zone, index} pair and flattens it:
+    // wasm-bindgen takes no JS objects.
+    api.swap = (from, to) => {
+      const result = JSON.parse(
+        game.swap(from.zone, from.index, to.zone, to.index),
+      );
       notify(result);
       return result;
     };

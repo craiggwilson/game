@@ -116,7 +116,7 @@ impl Game {
     }
 
     /// Discards the item at `index` in `zone` ("pack" or "loadout")
-    /// outright (manage phase). Returns `{ok, message}`.
+    /// outright (manage and reward phases). Returns `{ok, message}`.
     #[must_use]
     pub fn discard(&self, zone: &str, index: usize) -> String {
         self.engine.borrow_mut().discard(zone, index).to_string()
@@ -136,10 +136,36 @@ impl Game {
     }
 
     /// Applies the reward offer at `offer_index` (reward phase) and
-    /// advances to the next wave. Returns `{ok, message}`.
+    /// advances to the next wave. An item that fits nowhere is refused
+    /// (`ok: false`). Returns `{ok, message}`.
     #[must_use]
     pub fn choose_reward(&self, offer_index: usize) -> String {
         self.engine.borrow_mut().choose_reward(offer_index).to_string()
+    }
+
+    /// Forges the reward offer without taking anything (reward phase):
+    /// the wave still advances. Returns `{ok, message}`.
+    #[must_use]
+    pub fn skip_reward(&self) -> String {
+        self.engine.borrow_mut().skip_reward().to_string()
+    }
+
+    /// Swaps the items at (`from_zone`, `from_index`) and (`to_zone`,
+    /// `to_index`) — zones "pack" or "loadout" (manage phase). The
+    /// contract's `swap({zone, index}, {zone, index})` arrives flattened:
+    /// wasm-bindgen takes no JS objects. Returns `{ok, message}`.
+    #[must_use]
+    pub fn swap(
+        &self,
+        from_zone: &str,
+        from_index: usize,
+        to_zone: &str,
+        to_index: usize,
+    ) -> String {
+        self.engine
+            .borrow_mut()
+            .swap(from_zone, from_index, to_zone, to_index)
+            .to_string()
     }
 
     /// A fresh run: `seed` when given, the current seed otherwise.

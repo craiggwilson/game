@@ -151,7 +151,13 @@
       const choice = pickOffer(after);
       picks.push(choice.name);
       const applied = game.chooseReward(choice.index);
-      if (!applied.ok) throw new Error(`chooseReward: ${applied.message}`);
+      if (!applied.ok) {
+        // The offer fits nowhere: the engine refuses it (the silent
+        // left-behind is gone) — skip, which advances the wave exactly
+        // as a taken reward does, keeping the arc's trajectory.
+        const skipped = game.skipReward();
+        if (!skipped.ok) throw new Error(`skipReward: ${skipped.message}`);
+      }
     }
     return { cleared, picks, traces, final: game.getState() };
   };
@@ -485,15 +491,20 @@
       equipped.ok && game.getState().loadout.some((item) => item.id === 'moonveil-plate'),
       equipped.message);
 
-    // (b) Discard is manage-phase only.
+    // (b) Discard also works in the reward phase: make room while a
+    // reward is on screen.
     driveWave();
     const inReward = game.getState();
-    const rewardRejection = inReward.phase === 'reward' ? game.discard('pack', 0) : { ok: true };
-    check('gate 8: discard is refused in the reward phase',
-      inReward.phase === 'reward' && !rewardRejection.ok, rewardRejection.message);
-    game.chooseReward(stuffPicker(inReward));
-    // The freed pack room takes the next pack-routing reward (wave 11's
-    // Plaguecharm): the message proves the reward fits.
+    const rewardDiscard = inReward.phase === 'reward'
+      ? game.discard('pack', 0)
+      : { ok: false, message: 'no reward phase reached' };
+    check('gate 8: discard works in the reward phase',
+      inReward.phase === 'reward' && rewardDiscard.ok
+      && rewardDiscard.message.startsWith('discarded '),
+      rewardDiscard.message);
+    game.chooseReward(stuffPicker(game.getState()));
+    // The freed pack room takes the next pack-routing reward (a
+    // slot-full or slotless offer): the message proves the reward fits.
     let squired = null;
     for (let guard = 0; guard < 6 && game.getState().phase !== 'runEnd'; guard += 1) {
       if (driveWave() !== 'victory') break;
@@ -621,6 +632,412 @@
       riftItem !== null && riftItem.set.id === 'massiveRift'
       && riftItem.set.bonusName === rift3.bonusName
       && riftItem.set.bonusBlurb === rift3.bonusBlurb);
+  }
+
+  // ---- Gate 10: swap (the drag-and-drop "flip-flop" seam) -------------------
+  // Sub-block A: the eight-wave drive (seed 85) lands a loadout with a
+  // two-handed weapon in the pack and one-handed pairs in the hands:
+  //   w1 Granite Signet (ring) · w2 Lunar Signet (ring 2/2) · w3
+  //   Stonebound Charm (slotless → pack) · w4 Emberguard Plate (body) ·
+  //   w5 Venom Vial (hand) · w6 Lunar Signet (ring full → pack) · w7
+  //   Riftwrath Focus (hand 2/2) · w8 Iron Sword (two-handed, hands
+  //   full → pack).
+  //
+  // Rejection-class reachability notes: a same-slot swap's fit check
+  // reads the loadout WITHOUT the displaced item, so a plain one-handed
+  // slot-full is structurally unreachable (the displaced item frees a
+  // position of its own slot) — the reachable slot-full class is the
+  // two-handed one (a two-handed incoming needs both positions). The
+  // overweight class needs carried(without) + incoming > capacity (16
+  // at stability 60): the natural ceiling is carried 14 through w15,
+  // and a carried-16 arrangement requires equipping Calmstone Boots at
+  // the wave-16 reward — the wave the tuned seed's reference arc itself
+  // falls at. Sub-block B gates the weight arithmetic at its exact
+  // 16/16 boundary instead.
+  {
+    const game = engine.createGame({ seed: 85 });
+    const driveWave = () => {
+      game.startBattle();
+      let outcome = 'ongoing';
+      for (let guard = 0; guard < 5000 && outcome === 'ongoing'; guard += 1) {
+        const result = game.step();
+        if (result.kind === 'roundComplete') outcome = result.outcome;
+      }
+      return outcome;
+    };
+    const pickName = (name) => {
+      const snapshot = game.getState();
+      const index = snapshot.offers.findIndex((offer) => offer.name === name);
+      if (index < 0) throw new Error(`gate 10: no ${name} in wave ${snapshot.wave} offers`);
+      const result = game.chooseReward(index);
+      if (!result.ok) throw new Error(`gate 10: chooseReward(${name}): ${result.message}`);
+    };
+    const plan = ['Granite Signet', 'Lunar Signet', 'Stonebound Charm', 'Emberguard Plate',
+      'Venom Vial', 'Lunar Signet', 'Riftwrath Focus', 'Iron Sword'];
+    for (const name of plan) {
+      if (driveWave() !== 'victory') throw new Error(`gate 10: a drive wave was lost`);
+      pickName(name);
+    }
+    // Fresh indices per check: earlier swaps mutate the zones.
+    const li = (id) => game.getState().loadout.findIndex((item) => item.id === id);
+    const pi = (id) => game.getState().pack.findIndex((item) => item.id === id);
+
+    const loadoutSwap = game.swap(
+      { zone: 'loadout', index: li('granite-signet') },
+      { zone: 'loadout', index: li('emberguard-plate') },
+    );
+    check('gate 10: a loadout-to-loadout swap trades positions',
+      loadoutSwap.ok && loadoutSwap.message === 'swapped Granite Signet and Emberguard Plate'
+      && game.getState().loadout.map((item) => item.id).join(',')
+        === 'emberguard-plate,lunar-signet,granite-signet,venom-vial,riftwrath-focus',
+      `${loadoutSwap.message}, ${game.getState().loadout.map((item) => item.id).join(',')}`);
+
+    const packSwap = game.swap(
+      { zone: 'pack', index: pi('stonebound-charm') },
+      { zone: 'pack', index: pi('iron-sword') },
+    );
+    check('gate 10: a pack-to-pack swap trades positions',
+      packSwap.ok && packSwap.message === 'swapped Stonebound Charm and Iron Sword',
+      packSwap.message);
+
+    const wrongSlot = game.swap(
+      { zone: 'pack', index: pi('lunar-signet') },
+      { zone: 'loadout', index: li('emberguard-plate') },
+    );
+    check('gate 10: a wrong slot type is refused',
+      !wrongSlot.ok && wrongSlot.message === 'the slot types differ',
+      wrongSlot.message);
+
+    const twoHanded = game.swap(
+      { zone: 'pack', index: pi('iron-sword') },
+      { zone: 'loadout', index: li('venom-vial') },
+    );
+    check('gate 10: a two-handed swap into a held hand is refused',
+      !twoHanded.ok && twoHanded.message === 'hand slots full (1/2)',
+      twoHanded.message);
+
+    const noSlot = game.swap(
+      { zone: 'pack', index: pi('stonebound-charm') },
+      { zone: 'loadout', index: li('riftwrath-focus') },
+    );
+    check('gate 10: a slotless swap into the loadout is refused',
+      !noSlot.ok && noSlot.message === 'no slot — stays carried',
+      noSlot.message);
+
+    const validCross = game.swap(
+      { zone: 'pack', index: pi('lunar-signet') },
+      { zone: 'loadout', index: li('granite-signet') },
+    );
+    const crossState = game.getState();
+    check('gate 10: a pack-to-loadout swap lands when the rules allow',
+      validCross.ok && validCross.message === 'swapped Lunar Signet and Granite Signet'
+      && crossState.pack.some((item) => item.id === 'granite-signet')
+      && crossState.loadout.filter((item) => item.id === 'lunar-signet').length === 2,
+      `${validCross.message}, loadout ${crossState.loadout.map((item) => item.id).join(',')}`);
+
+    const badZone = game.swap({ zone: 'belly', index: 0 }, { zone: 'pack', index: 0 });
+    const badIndex = game.swap({ zone: 'pack', index: 99 }, { zone: 'pack', index: 0 });
+    check('gate 10: a bad zone is refused', !badZone.ok && badZone.message === 'the zone is pack or loadout',
+      badZone.message);
+    check('gate 10: a bad index is refused',
+      !badIndex.ok && badIndex.message === 'nothing at that position', badIndex.message);
+
+    game.startBattle();
+    const inBattle = game.swap({ zone: 'pack', index: 0 }, { zone: 'pack', index: 1 });
+    check('gate 10: the battle phase refuses',
+      !inBattle.ok && inBattle.message === 'the loadout is managed between waves',
+      inBattle.message);
+  }
+
+  // Sub-block B: the weight arithmetic at its 16/16 boundary — the arc's
+  // exact picks w1–w11 (the verified golden trajectory), then w12's
+  // Granite Signet routes to the pack (rings full). Swapping the pack's
+  // ring (3) for the loadout's Lunar Signet (1) leaves carried 16/16 —
+  // the constraint holds exactly at capacity.
+  {
+    const game = engine.createGame({ seed: 85 });
+    const driveWave = () => {
+      game.startBattle();
+      let outcome = 'ongoing';
+      for (let guard = 0; guard < 5000 && outcome === 'ongoing'; guard += 1) {
+        const result = game.step();
+        if (result.kind === 'roundComplete') outcome = result.outcome;
+      }
+      return outcome;
+    };
+    const picks = [
+      'Granite Signet', 'Lunar Signet', 'Nightsky Helm', 'Emberguard Plate',
+      'Iron Sword', 'Purifying Locket', 'Riftwrath Focus', 'Purifying Potion',
+      'Arcane Focus', 'Stillheart', 'Lunar Signet', 'Granite Signet',
+    ];
+    let cleared = true;
+    for (const name of picks) {
+      if (driveWave() !== 'victory') { cleared = false; break; }
+      const snapshot = game.getState();
+      const index = snapshot.offers.findIndex((offer) => offer.name === name);
+      const result = index < 0
+        ? { ok: false, message: `no ${name} in wave ${snapshot.wave} offers` }
+        : game.chooseReward(index);
+      if (!result.ok) { cleared = false; break; }
+    }
+    const boundary = cleared ? game.getState() : null;
+    const carriedBefore = boundary === null ? -1 : boundary.weight.carried;
+    let swapResult = { ok: false, message: 'the drive never completed' };
+    let carriedAfter = -1;
+    if (boundary !== null) {
+      const packIndex = boundary.pack.findIndex((item) => item.id === 'granite-signet');
+      const loadoutIndex = boundary.loadout.findIndex((item) => item.id === 'lunar-signet');
+      swapResult = game.swap(
+        { zone: 'pack', index: packIndex },
+        { zone: 'loadout', index: loadoutIndex },
+      );
+      carriedAfter = game.getState().weight.carried;
+    }
+    check('gate 10: the weight constraint holds at the 16/16 boundary',
+      cleared && carriedBefore === 14
+      && swapResult.ok && swapResult.message === 'swapped Granite Signet and Lunar Signet'
+      && carriedAfter === 16,
+      `carried ${carriedBefore} → ${carriedAfter}: ${swapResult.message}`);
+  }
+
+  // ---- Gate 11: skipReward, the chooseReward refusal, the potion belt ----
+  {
+    const driveWaveFor = (target) => {
+      target.startBattle();
+      let outcome = 'ongoing';
+      for (let guard = 0; guard < 5000 && outcome === 'ongoing'; guard += 1) {
+        const result = target.step();
+        if (result.kind === 'roundComplete') outcome = result.outcome;
+      }
+      return outcome;
+    };
+    // (a) skipReward forges the offer; the wave still advances.
+    const game = engine.createGame({ seed: 85 });
+    const driveWave = () => {
+      game.startBattle();
+      let outcome = 'ongoing';
+      for (let guard = 0; guard < 5000 && outcome === 'ongoing'; guard += 1) {
+        const result = game.step();
+        if (result.kind === 'roundComplete') outcome = result.outcome;
+      }
+      return outcome;
+    };
+    driveWave();
+    const inReward = game.getState();
+    const skipped = game.skipReward();
+    const afterSkip = game.getState();
+    check('gate 11: skipReward forges the offer and advances the wave',
+      inReward.phase === 'reward' && skipped.ok
+      && skipped.message === 'you leave the offer behind'
+      && afterSkip.wave === 2 && afterSkip.phase === 'manage'
+      && afterSkip.offers === null
+      && afterSkip.sessionTotals.rewardsSkipped === 1,
+      `${skipped.message}, wave ${afterSkip.wave}`);
+    const manageSkip = game.skipReward();
+    check('gate 11: skipReward refuses outside the reward phase',
+      !manageSkip.ok && manageSkip.message === 'there is no reward to skip',
+      manageSkip.message);
+
+    // (b) An item offer that fits nowhere is REFUSED — stuff the pack
+    // to capacity first (the gate-8 stuffing pattern), then pick an
+    // equip-rejected offer.
+    const stuffed = engine.createGame({ seed: 85 });
+    const stuffPicker = (snapshot) => {
+      for (let index = 0; index < snapshot.offers.length; index += 1) {
+        const reward = snapshot.offers[index].reward;
+        if (reward.kind === 'item'
+          && data.equipRejection(snapshot.loadout, reward.item, snapshot.stability) !== null) {
+          return index;
+        }
+      }
+      return pickOffer(snapshot).index;
+    };
+    let packed = false;
+    for (let wave = 1; wave <= 8 && !packed; wave += 1) {
+      if (driveWaveFor(stuffed) !== 'victory') break;
+      stuffed.chooseReward(stuffPicker(stuffed.getState()));
+      packed = stuffed.getState().pack.length === 4;
+    }
+    // From here on, an equip-rejected offer with a full pack is refused
+    // without mutating the run; a fitting offer still takes normally.
+    let refusal = null;
+    let refusalState = null;
+    for (let wave = 9; wave <= 15 && refusal === null; wave += 1) {
+      if (driveWaveFor(stuffed) !== 'victory') break;
+      const snapshot = stuffed.getState();
+      const doomed = snapshot.offers.findIndex((offer) => (
+        offer.reward.kind === 'item'
+        && data.equipRejection(snapshot.loadout, offer.reward.item, snapshot.stability) !== null
+      ));
+      if (doomed >= 0) {
+        const before = stuffed.getState();
+        const result = stuffed.chooseReward(doomed);
+        refusal = result;
+        refusalState = {
+          wave: stuffed.getState().wave,
+          offers: stuffed.getState().offers === null,
+          pack: stuffed.getState().pack.length,
+          beforeWave: before.wave,
+        };
+      } else {
+        stuffed.skipReward();
+      }
+    }
+    check('gate 11: the pack stuffs to capacity for the refusal', packed,
+      `pack ${stuffed.getState().pack.length}`);
+    check('gate 11: an item that fits nowhere is refused',
+      refusal !== null && !refusal.ok
+      && refusal.message.endsWith('— skip the reward or discard something first'),
+      refusal === null ? 'no equip-rejected offer appeared' : refusal.message);
+    check('gate 11: the refusal leaves the run untouched',
+      refusalState !== null && refusalState.wave === refusalState.beforeWave
+      && !refusalState.offers && refusalState.pack === 4,
+      JSON.stringify(refusalState));
+
+    // (c) The potion belt rule is unchanged: a full belt leaves the
+    // potion behind with its message (the choice still succeeds).
+    const belted = engine.createGame({ seed: 85 });
+    const pick = (name) => {
+      const snapshot = belted.getState();
+      const index = snapshot.offers.findIndex((offer) => offer.name === name);
+      if (index < 0) throw new Error(`gate 11: no ${name} in wave ${snapshot.wave} offers`);
+      return belted.chooseReward(index);
+    };
+    driveWaveFor(belted);
+    pick('Granite Signet');
+    driveWaveFor(belted);
+    pick('Draught of Potency'); // belt 3/3
+    driveWaveFor(belted);
+    belted.skipReward();
+    driveWaveFor(belted);
+    const full = pick('Healing Potion');
+    check('gate 11: a full belt leaves the potion behind',
+      full.ok && full.message.includes('belt full (3/3), left behind')
+      && belted.getState().wave === 5,
+      full.message);
+  }
+
+  // ---- Gate 12: battleSummary + sessionTotals ------------------------------
+  {
+    const game = engine.createGame({ seed: 85 });
+    const before = game.getState();
+    const driveWave = () => {
+      game.startBattle();
+      let outcome = 'ongoing';
+      for (let guard = 0; guard < 5000 && outcome === 'ongoing'; guard += 1) {
+        const result = game.step();
+        if (result.kind === 'roundComplete') outcome = result.outcome;
+      }
+      return outcome;
+    };
+    // The hand count: direct-strike health damage from the trace,
+    // poison ticks excluded.
+    const handCount = (trace) => {
+      let dealt = 0;
+      let taken = 0;
+      for (const entry of trace) {
+        for (const strike of entry.strikes) {
+          if (strike.damageType === 'poison') continue;
+          if (strike.source === 'player' && strike.target !== 'player') dealt += strike.damage.health;
+          else if (strike.target === 'player') taken += strike.damage.health;
+        }
+      }
+      return { dealt, taken };
+    };
+
+    check('gate 12: battleSummary is null before the first completed fight',
+      before.battleSummary === null
+      && before.sessionTotals.battlesWon === 0,
+      JSON.stringify(before.battleSummary));
+
+    driveWave();
+    const won = game.getState();
+    const counts = handCount(won.log);
+    const formation = data.generateWave(1).enemies.length;
+    const summary = won.battleSummary;
+    check('gate 12: battleSummary reconciles with the hand-counted trace',
+      summary !== null && summary.wave === 1 && summary.rounds === won.log.length
+      && summary.damageDealt === counts.dealt && summary.damageTaken === counts.taken
+      && summary.kills === formation && counts.dealt > 0,
+      JSON.stringify({ summary, counts, formation }));
+    check('gate 12: the essence grants are the deltas of the fight',
+      summary.essenceSolar === won.solar - before.solar
+      && summary.essenceLunar === won.lunar - before.lunar,
+      JSON.stringify({ summary, solar: [before.solar, won.solar], lunar: [before.lunar, won.lunar] }));
+
+    game.chooseReward(0);
+    const totalsAfterOne = game.getState().sessionTotals;
+    check('gate 12: one fight numbers sit in the session totals',
+      totalsAfterOne.battlesWon === 1 && totalsAfterOne.rewardsTaken === 1
+      && totalsAfterOne.damageDealt === summary.damageDealt
+      && totalsAfterOne.damageTaken === summary.damageTaken
+      && totalsAfterOne.kills === summary.kills,
+      JSON.stringify(totalsAfterOne));
+
+    driveWave();
+    const won2 = game.getState();
+    const counts2 = handCount(won2.log);
+    const totals = won2.sessionTotals;
+    check('gate 12: the totals accumulate across fights',
+      totals.battlesWon === 2
+      && totals.damageDealt === summary.damageDealt + won2.battleSummary.damageDealt
+      && totals.damageTaken === summary.damageTaken + won2.battleSummary.damageTaken
+      && totals.kills === summary.kills + won2.battleSummary.kills
+      && won2.battleSummary.damageDealt === counts2.dealt,
+      JSON.stringify({ totals, first: summary, second: won2.battleSummary }));
+
+    // A retreat is a completed fight too: break at the first round
+    // close (the battle still lives) and retreat between rounds.
+    const retreater = engine.createGame({ seed: 85 });
+    retreater.startBattle();
+    for (let guard = 0; guard < 5000; guard += 1) {
+      const result = retreater.step();
+      if (result.kind === 'roundComplete') break;
+    }
+    const retreated = retreater.retreat();
+    const afterRetreat = retreater.getState();
+    check('gate 12: a retreat records its fight and counts',
+      retreated.ok && afterRetreat.phase === 'manage'
+      && afterRetreat.retreatSpent
+      && afterRetreat.battleSummary !== null
+      && afterRetreat.battleSummary.wave === 1
+      && afterRetreat.battleSummary.rounds >= 1
+      && afterRetreat.sessionTotals.retreats === 1
+      && afterRetreat.sessionTotals.damageDealt === afterRetreat.battleSummary.damageDealt,
+      `${retreated.message}, ${JSON.stringify(afterRetreat.battleSummary)}`);
+  }
+
+  // ---- Gate 13: the step boundary — every exchange, including the killing
+  // blow, is emitted before any roundComplete (the mock's swallowed-final-
+  // exchange bug, as permanent insurance). Every recorded strike is its
+  // own exchange event: volley hits, enemy counters, and poison ticks
+  // alike, so the strike-event count must equal the trace's strike count,
+  // and the terminal roundComplete must follow an exchange, never replace
+  // one.
+  {
+    const game = engine.createGame({ seed: 85 });
+    game.startBattle();
+    const results = [];
+    let outcome = 'ongoing';
+    for (let guard = 0; guard < 5000 && outcome === 'ongoing'; guard += 1) {
+      const result = game.step();
+      results.push(result);
+      if (result.kind === 'roundComplete') outcome = result.outcome;
+    }
+    const fought = game.getState();
+    const strikeEvents = results.filter(
+      (result) => result.kind === 'exchange' && result.event.type === 'strike',
+    ).length;
+    const traceStrikes = fought.log.reduce((sum, entry) => sum + entry.strikes.length, 0);
+    const last = results[results.length - 1];
+    const penultimate = results[results.length - 2];
+    check('gate 13: every recorded strike is emitted as its own exchange',
+      outcome === 'victory' && strikeEvents === traceStrikes && traceStrikes > 0,
+      `${strikeEvents} strike exchanges vs ${traceStrikes} trace strikes`);
+    check('gate 13: the killing exchange precedes the round close',
+      last.kind === 'roundComplete' && last.outcome === 'victory'
+      && penultimate.kind === 'exchange',
+      JSON.stringify({ last, penultimate: penultimate.kind }));
   }
 
   // ---- report -----------------------------------------------------------------

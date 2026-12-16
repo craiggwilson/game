@@ -53,6 +53,10 @@
       this.last = 0;
       this.snapshot = null;
       this.hovered = null;
+      // The HUD element kill-essence orbs fly to (set by the UI at boot);
+      // its rect is measured in canvas space at each orb's spawn.
+      this.orbTargetEl = null;
+      this.onOrbArrive = null;
       this.resize();
       this.seedMist();
       canvas.addEventListener('pointermove', (event) => {
@@ -114,14 +118,30 @@
       return this.h * 0.72;
     }
 
+    setOrbTarget(element) {
+      this.orbTargetEl = element || null;
+    }
+
     // ===== snapshot sync =====
 
     setSnapshot(snapshot) {
       this.snapshot = snapshot;
       const battle = snapshot.battle;
       if (!battle) {
-        // A non-battle phase still shows the player idling on the stage.
+        // A non-battle phase still shows the player idling on the stage —
+        // and in manage, the NEXT battle's formation: the wave preview is the
+        // same deterministic generation the fight starts with, so the stage
+        // shows dimmed preview units until battle start replaces them.
         if (!this.units.has('player')) this.spawnUnit('player', 'player', this.w * 0.16);
+        const preview = snapshot.wavePreview || [];
+        preview.forEach((foe, index) => {
+          const key = `preview-${index}`;
+          if (!this.units.has(key)) {
+            const unit = this.spawnUnit(key, foe.name, this.unitX(index, preview.length));
+            unit.preview = true;
+            unit.alpha = 0.55;
+          }
+        });
         return;
       }
       if (!this.units.has('player')) {
@@ -142,8 +162,9 @@
         // (left, arc π rad) so their shield shimmer faces the incoming blow.
         facing: name === 'player' ? 0 : Math.PI,
         lunge: null, flash: 0, knock: 0, stun: 0, poisonT: 0, shimmer: 0,
-        dissolve: 0, dead: false, alpha: 1,
+        dead: false, fall: 0, preview: false, alpha: 1,
       });
+      return this.units.get(key);
     }
 
     clearUnits() {
@@ -243,8 +264,11 @@
     }
 
     kill(unit, essence) {
+      // The moment of defeat: a particle burst, then the unit falls over and
+      // REMAINS as a dimmed, desaturated hulk until the battle ends (the
+      // hulk says "it was here" even after its stats are gone).
       unit.dead = true;
-      unit.dissolve = 1;
+      unit.fall = 0;
       this.shake = 0.3;
       this.shakeMag = 8;
       for (let i = 0; i < 26; i += 1) {
@@ -258,15 +282,34 @@
         });
       }
       if (essence) {
-        for (let i = 0; i < essence.solar; i += 1) this.orb(unit, '#e6b450');
-        for (let i = 0; i < essence.lunar; i += 1) this.orb(unit, '#a98ae0');
+        // Deterministic per kill: one orb per essence point, evenly staggered,
+        // all flying to the HUD's essence counter.
+        let index = 0;
+        for (let i = 0; i < essence.solar; i += 1) this.orb(unit, '#e6b450', index += 1);
+        for (let i = 0; i < essence.lunar; i += 1) this.orb(unit, '#a98ae0', index += 1);
       }
     }
 
-    orb(unit, color) {
+    // The orb target is the REAL #hud-essence element, measured in canvas
+    // coordinates at spawn — the HUD wraps, so a fixed corner would drift.
+    orbTarget() {
+      if (!this.orbTargetEl) return { x: 40, y: 24 };
+      const elRect = this.orbTargetEl.getBoundingClientRect();
+      const cvRect = this.canvas.getBoundingClientRect();
+      if (elRect.width === 0 || elRect.height === 0) return { x: 40, y: 24 };
+      return {
+        x: elRect.left + elRect.width / 2 - cvRect.left,
+        y: elRect.top + elRect.height / 2 - cvRect.top,
+      };
+    }
+
+    orb(unit, color, index) {
+      const target = this.orbTarget();
       this.orbs.push({
-        x: unit.x + rand(-16, 16), y: unit.y - SPRITE / 2 + rand(-16, 16),
-        tx: 40, ty: 24, t: 0, delay: rand(0, 0.35), color,
+        x: unit.x + ((index % 3) - 1) * 14,
+        y: unit.y - SPRITE / 2 + ((index * 7) % 13) - 6,
+        tx: target.x, ty: target.y,
+        t: 0, delay: index * 0.06, color,
       });
     }
 
@@ -336,9 +379,9 @@
         unit.stun = Math.max(0, unit.stun - dt);
         unit.poisonT = Math.max(0, unit.poisonT - dt * 0.8);
         unit.shimmer = Math.max(0, unit.shimmer - dt * 2.2);
-        if (unit.dead && unit.dissolve > 0) {
-          unit.dissolve = Math.max(0, unit.dissolve - dt * 1.6);
-          unit.alpha = unit.dissolve;
+        if (unit.dead && unit.fall < 1) {
+          // The defeat fall: rotate toward the ground around the unit's base.
+          unit.fall = Math.min(1, unit.fall + dt * 2.2);
         }
       }
       this.floaters = this.floaters.filter((f) => {
@@ -360,11 +403,13 @@
         }
         orb.t += dt * 1.8;
         if (orb.t >= 1) {
-          // The orb reaches the HUD corner: a tiny flare.
+          // The orb reaches the HUD counter: a tiny flare plus the counter's
+          // pulse, so every kill's essence reads the same way.
           for (let i = 0; i < 3; i += 1) {
             this.particles.push({ x: orb.tx, y: orb.ty, vx: rand(-30, 30), vy: rand(-30, 30),
               life: 0.3, t: 0, color: orb.color, size: 2 });
           }
+          if (this.onOrbArrive) this.onOrbArrive();
           return false;
         }
         return true;
@@ -379,6 +424,10 @@
 
     drawSprite(unit, img) {
       const ctx = this.ctx;
+      if (unit.dead) {
+        this.drawCorpse(unit, img);
+        return;
+      }
       const bob = Math.sin(this.time * 2.2 + unit.bobPhase) * 3;
       let lungeX = 0;
       if (unit.lunge) lungeX = unit.lunge.dir * 34 * Math.sin(Math.PI * Math.min(1, unit.lunge.t));
@@ -438,6 +487,31 @@
         ctx.stroke();
         ctx.restore();
       }
+    }
+
+    // The defeated hulk: the unit falls over around its base (foes fall away
+    // from the player, the player toward the stage's left), then remains as
+    // a dimmed, desaturated husk with a ground stain — present, but plainly
+    // spent, until the next battle's clearUnits.
+    drawCorpse(unit, img) {
+      const ctx = this.ctx;
+      const ease = 1 - Math.pow(1 - unit.fall, 2);
+      const dir = unit.name === 'player' ? -1 : 1;
+      // Desaturate through the tint canvas with a 'saturation' composite —
+      // no pixel readback, so a file:// canvas never taints.
+      const tc = this.tintCtx;
+      tc.clearRect(0, 0, SPRITE, SPRITE);
+      tc.drawImage(img, 0, 0, SPRITE, SPRITE);
+      tc.globalCompositeOperation = 'saturation';
+      tc.fillStyle = '#808080';
+      tc.fillRect(0, 0, SPRITE, SPRITE);
+      tc.globalCompositeOperation = 'source-over';
+      ctx.save();
+      ctx.globalAlpha = 1 - 0.67 * ease; // settles at ~33%
+      ctx.translate(unit.x, unit.y + 4 * ease);
+      ctx.rotate(dir * (Math.PI / 2) * ease);
+      ctx.drawImage(this.tint, -SPRITE / 2, -SPRITE);
+      ctx.restore();
     }
 
     drawBar(unit, combatant) {
@@ -502,9 +576,21 @@
       ctx.fillStyle = 'rgba(230,180,80,0.06)';
       ctx.fillRect(-20, ground, w + 40, 2);
 
-      // Shadows, then sprites (dead units fade with their dissolve).
+      // Shadows, then sprites. A defeated unit's shadow gives way to a ground
+      // stain that grows as it falls.
       const battle = this.snapshot && this.snapshot.battle;
       for (const unit of this.units.values()) {
+        if (unit.dead) {
+          const dir = unit.name === 'player' ? -1 : 1;
+          ctx.save();
+          ctx.globalAlpha = 0.28 * unit.fall;
+          ctx.fillStyle = '#000000';
+          ctx.beginPath();
+          ctx.ellipse(unit.x + dir * 22, unit.y + 6, SPRITE * 0.5 * unit.fall, 10, 0, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+          continue;
+        }
         ctx.save();
         ctx.globalAlpha = 0.35 * unit.alpha;
         ctx.fillStyle = '#000000';

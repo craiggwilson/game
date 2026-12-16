@@ -104,10 +104,16 @@ Manage phase:
   (slot capacity, two-handed, weight); on rejection the item may route to the
   pack per the Bevy `apply_choice` rules.
 - `unequipToPack(loadoutIndex)`
-- `discard(zone, index)` — `zone` is `'pack'` or `'loadout'`; manage phase
-  only. Destroys the item outright (frees its slot position and weight) —
-  the make-room counterpart to a reward's "left behind" path when the pack
-  and every slot are full. Returns `{ok, message}` naming what was discarded.
+- `swap(from, to)` — `from`/`to` are `{zone: 'pack' | 'loadout', index}`;
+  swaps the two items' positions when the rules allow it (the incoming item
+  fits the target slot type + capacity, two-handed rules hold, weight stays
+  within capacity); rejects with the failed constraint otherwise. Manage
+  phase only. The drag-and-drop "flip-flop" seam.
+- `discard(zone, index)` — `zone` is `'pack'` or `'loadout'`; **manage and
+  reward** phases (the player must be able to make room while a reward is
+  on screen). Destroys the item outright (frees its slot position and
+  weight) — the make-room counterpart to a blocked reward choice. Returns
+  `{ok, message}` naming what was discarded.
 - `drinkPotion(beltIndex)` — between waves (heal capped at max, purify
   refused-without-spending when clean, potency refused while readied)
 - `toggleAutobattle()`
@@ -124,9 +130,15 @@ the Bevy prototype):
 - `retreat()` — once per run (`retreatSpent` on the run); wave repeats
 
 Reward phase:
-- `chooseReward(offerIndex)` — applies the choice with the Bevy
-  `apply_choice` routing (equip → pack → left behind; potion → belt), then
-  advances to the next wave's manage phase. Defeat instead moves to run-end.
+- `chooseReward(offerIndex)` — applies the choice, then advances to the next
+  wave's manage phase. **Item offers that fit nowhere (no slot position and
+  no pack room) are REFUSED** with a message directing the player to skip or
+  trash something first — the silent "left behind" is gone. (Frontend policy:
+  the Bevy prototype keeps its own left-behind routing; the core is
+  untouched.) Potions belt (a full belt still leaves the potion behind, per
+  the belt rule). Defeat instead moves to run-end.
+- `skipReward()` — forgo the offer without taking anything; the wave still
+  advances. The pressure valve when the inventory is full.
 
 Any phase:
 - `newRun(seed?)` — fresh run (default keeps the current seed).
@@ -158,6 +170,18 @@ Any phase:
   sets: [SetProgress],
   // The Balanced Alignment affinity fold over the loadout, or null.
   affinity: { name, potencyPermilles } | null,
+  // The last COMPLETED fight (victory, defeat, or retreat): the manage-phase
+  // briefing's "last battle" block. Damage = direct-strike health damage
+  // (poison ticks excluded); essence = what the fight granted.
+  battleSummary: null | {
+    wave, rounds, damageDealt, damageTaken, kills,
+    essenceSolar, essenceLunar,
+  },
+  // Cumulative over the run: the briefing's "session so far" block.
+  sessionTotals: {
+    battlesWon, retreats, rewardsTaken, rewardsSkipped,
+    damageDealt, damageTaken, kills,
+  },
   state: { kind: 'blank' }
        | { kind: 'unique', ability: '...' }
        | { kind: 'transformed', type: 'solar'|'lunar', ticks: n }

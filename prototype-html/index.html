@@ -44,14 +44,12 @@
     </header>
     <main id="main">
       <aside id="panel-left" class="panel">
-        <div id="player-block" class="player-block"></div>
         <h2 class="panel-title">Loadout</h2>
         <div id="doll-grid" class="doll-grid"></div>
-        <div id="char-sheet" class="char-sheet"></div>
         <div id="sets-section" class="sets-section hidden"></div>
         <h2 class="panel-title">Pack <span id="pack-count" class="count">0/4</span></h2>
         <div id="pack-slots" class="pack-slots"></div>
-        <h2 class="panel-title">Belt</h2>
+        <h2 class="panel-title">Belt <span id="belt-count" class="count">0/3</span></h2>
         <div id="belt-slots" class="belt-slots"></div>
         <h2 class="panel-title">Innates</h2>
         <div id="innates-list" class="innates-list"></div>
@@ -61,12 +59,15 @@
         <div id="center">
           <canvas id="scene"></canvas>
           <div id="wave-banner" class="wave-banner"></div>
+          <div id="manage-briefing" class="manage-briefing hidden"></div>
           <div id="reward-overlay" class="overlay hidden"></div>
           <div id="runend-overlay" class="overlay hidden"></div>
         </div>
         <div id="action-bar" class="action-bar"></div>
       </section>
       <aside id="panel-right" class="panel">
+        <div id="player-block" class="player-block"></div>
+        <div id="char-sheet" class="char-sheet"></div>
         <h2 class="panel-title" id="foe-title">Bestiary</h2>
         <div id="foe-list" class="foe-list"></div>
       </aside>
@@ -78,6 +79,7 @@
   </div>
   <div id="tooltip" class="tooltip" hidden></div>
   <div id="drag-ghost" class="drag-ghost" hidden></div>
+  <div id="compare-popup" class="compare-popup" hidden></div>
 
   <!-- Engine lane files (may 404 until they land; boot falls back to the mock). -->
   <script src="src/engine.rng.js"></script>

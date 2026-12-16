@@ -222,7 +222,8 @@
       JSON.stringify(managed.loadout.map((item) => `${item.id}:${item.rarity}`)));
   }
 
-  // ---- (f) discard: frees capacity, manage-phase only, total on bad input --
+  // ---- (f) discard: frees capacity, manage AND reward phases, total on
+  // bad input -------------------------------------------------------------
   {
     const discardGame = await bridge.createGame({ seed: 85 });
     const fight = (driver) => {
@@ -269,11 +270,26 @@
     discardGame.startBattle();
     const inBattle = discardGame.discard('loadout', 0);
     check('discard: the battle phase refuses', !inBattle.ok, inBattle.message);
-    // The next fight refuses too: win the wave-2 fight on the empty
-    // loadout, then the reward phase refuses.
+    // The emptied loadout still clears wave 2; take the wave-2 Lunar
+    // Signet (the only equippable offer) and fight wave 3 on it, so the
+    // reward-phase check has a loadout item to discard.
     check('discard: the emptied loadout still clears wave 2', fight(discardGame) === 'victory');
-    const inReward = discardGame.discard('pack', 0);
-    check('discard: the reward phase refuses', !inReward.ok, inReward.message);
+    discardGame.chooseReward(1);
+    discardGame.startBattle();
+    check('discard: the emptied loadout still clears wave 3', fight(discardGame) === 'victory');
+    // The reward phase discards too: make room while the reward is on
+    // screen (the loadout discard frees slot and weight there as well).
+    const inReward = discardGame.getState();
+    const rewardName = inReward.loadout[0].name;
+    const rewardWeight = inReward.weight.carried;
+    const rewardDiscard = discardGame.discard('loadout', 0);
+    const afterReward = discardGame.getState();
+    check('discard: the reward phase discards',
+      inReward.phase === 'reward' && rewardDiscard.ok
+      && rewardDiscard.message === `discarded ${rewardName}`
+      && afterReward.loadout.length === 0
+      && afterReward.weight.carried === rewardWeight - 1,
+      `${rewardDiscard.message}, loadout ${afterReward.loadout.length}, weight ${afterReward.weight.carried}`);
   }
 
   // ---- (g) sets + affinity: the bridge's core-backed rows deep-equal the
@@ -317,6 +333,229 @@
       && wasmState.sets[1].id === 'petrificant' && wasmState.sets[1].equipped === 1
       && wasmState.sets[1].active === false,
       JSON.stringify({ affinity: wasmState.affinity, sets: wasmState.sets }));
+  }
+
+  // ---- (i) parity: the bridge deep-equals the JS engine on the round-4
+  // surface — battleSummary, sessionTotals, skipReward, swap, and the
+  // chooseReward refusal — plus the step-boundary insurance (every
+  // exchange, including the killing blow, precedes its roundComplete).
+  {
+    const wasmGame = await bridge.createGame({ seed: 85 });
+    const jsGame = window.GAME.engine.createGame({ seed: 85 });
+    const fight = (driver) => {
+      let guard = 0;
+      for (;;) {
+        guard += 1;
+        if (guard > 10_000) return 'unresolved';
+        const result = driver.step();
+        if (result.kind === 'roundComplete' && result.outcome !== 'ongoing') {
+          return result.outcome;
+        }
+      }
+    };
+    const fightWave = (driver) => {
+      driver.startBattle();
+      return fight(driver);
+    };
+    const pick = (driver, name) => {
+      const snapshot = driver.getState();
+      if (snapshot.offers === null) {
+        return { ok: false, message: `no reward phase at wave ${snapshot.wave}` };
+      }
+      const index = snapshot.offers.findIndex((offer) => offer.name === name);
+      if (index < 0) {
+        return { ok: false, message: `no ${name} in wave ${snapshot.wave} offers` };
+      }
+      return driver.chooseReward(index);
+    };
+
+    // (i-a) wave 1: the fight summaries deep-equal.
+    const w1Wasm = fightWave(wasmGame);
+    const w1Js = fightWave(jsGame);
+    const wasmAfterW1 = wasmGame.getState();
+    const jsAfterW1 = jsGame.getState();
+    check('parity: both engines clear wave 1', w1Wasm === 'victory' && w1Js === 'victory',
+      `${w1Wasm} / ${w1Js}`);
+    eqDeep('parity: battleSummary deep-equals after wave 1',
+      wasmAfterW1.battleSummary, jsAfterW1.battleSummary);
+    eqDeep('parity: sessionTotals deep-equals after wave 1',
+      wasmAfterW1.sessionTotals, jsAfterW1.sessionTotals);
+
+    // (i-b) take the reward, fight wave 2, skip the wave-2 reward: the
+    // totals keep matching (rewardsTaken, then rewardsSkipped).
+    pick(wasmGame, 'Granite Signet');
+    pick(jsGame, 'Granite Signet');
+    fightWave(wasmGame);
+    fightWave(jsGame);
+    eqDeep('parity: skipReward replies identically', wasmGame.skipReward(), jsGame.skipReward());
+    const wasmAfterSkip = wasmGame.getState();
+    const jsAfterSkip = jsGame.getState();
+    eqDeep('parity: sessionTotals deep-equal after the skip',
+      wasmAfterSkip.sessionTotals, jsAfterSkip.sessionTotals);
+    check('parity: the skip advanced both engines to wave 3',
+      wasmAfterSkip.wave === 3 && jsAfterSkip.wave === 3
+      && wasmAfterSkip.sessionTotals.rewardsSkipped === 1
+      && wasmAfterSkip.sessionTotals.rewardsTaken === 1
+      && wasmAfterSkip.sessionTotals.battlesWon === 2,
+      JSON.stringify(wasmAfterSkip.sessionTotals));
+
+    // (i-c) swap parity: w3's slotless Stonebound Charm sits in the
+    // pack, w4's Lunar Signet fills the rings, w5's Moonveil Plate
+    // strengthens the body, and w6's second Lunar Signet routes to the
+    // pack (rings full). The slotless swap is refused identically; the
+    // ring-for-ring swap lands identically; the phase/zone refusals
+    // name identically.
+    fightWave(wasmGame);
+    fightWave(jsGame);
+    pick(wasmGame, 'Stonebound Charm');
+    pick(jsGame, 'Stonebound Charm');
+    fightWave(wasmGame);
+    fightWave(jsGame);
+    pick(wasmGame, 'Lunar Signet');
+    pick(jsGame, 'Lunar Signet');
+    fightWave(wasmGame);
+    fightWave(jsGame);
+    pick(wasmGame, 'Moonveil Plate');
+    pick(jsGame, 'Moonveil Plate');
+    fightWave(wasmGame);
+    fightWave(jsGame);
+    pick(wasmGame, 'Lunar Signet');
+    pick(jsGame, 'Lunar Signet');
+    const wasmSwapped = wasmGame.getState();
+    const jsSwapped = jsGame.getState();
+    const li = (state, id) => state.loadout.findIndex((item) => item.id === id);
+    const pi = (state, id) => state.pack.findIndex((item) => item.id === id);
+    const wasmNoSlot = wasmGame.swap(
+      { zone: 'pack', index: pi(wasmSwapped, 'stonebound-charm') },
+      { zone: 'loadout', index: li(wasmSwapped, 'granite-signet') },
+    );
+    const jsNoSlot = jsGame.swap(
+      { zone: 'pack', index: pi(jsSwapped, 'stonebound-charm') },
+      { zone: 'loadout', index: li(jsSwapped, 'granite-signet') },
+    );
+    eqDeep('parity: the slotless swap refuses identically', wasmNoSlot, jsNoSlot);
+    check('parity: the slotless swap names the failed constraint',
+      !wasmNoSlot.ok && wasmNoSlot.message === 'no slot — stays carried',
+      wasmNoSlot.message);
+    const wasmRing = wasmGame.swap(
+      { zone: 'pack', index: pi(wasmSwapped, 'lunar-signet') },
+      { zone: 'loadout', index: li(wasmSwapped, 'granite-signet') },
+    );
+    const jsRing = jsGame.swap(
+      { zone: 'pack', index: pi(jsSwapped, 'lunar-signet') },
+      { zone: 'loadout', index: li(jsSwapped, 'granite-signet') },
+    );
+    eqDeep('parity: the ring-for-ring swap lands identically',
+      { result: wasmRing, loadout: wasmGame.getState().loadout.map((item) => item.id) },
+      { result: jsRing, loadout: jsGame.getState().loadout.map((item) => item.id) });
+    check('parity: the ring-for-ring swap holds at the catalog rules',
+      wasmRing.ok && wasmRing.message === 'swapped Lunar Signet and Granite Signet',
+      wasmRing.message);
+    const wasmBadZone = wasmGame.swap({ zone: 'belly', index: 0 }, { zone: 'pack', index: 0 });
+    const jsBadZone = jsGame.swap({ zone: 'belly', index: 0 }, { zone: 'pack', index: 0 });
+    eqDeep('parity: the bad zone refuses identically', wasmBadZone, jsBadZone);
+    fightWave(wasmGame);
+    fightWave(jsGame);
+    const wasmInBattle = wasmGame.swap({ zone: 'pack', index: 0 }, { zone: 'pack', index: 1 });
+    const jsInBattle = jsGame.swap({ zone: 'pack', index: 0 }, { zone: 'pack', index: 1 });
+    eqDeep('parity: the battle phase refuses identically', wasmInBattle, jsInBattle);
+    check('parity: the battle-phase refusal is the manage message',
+      !wasmInBattle.ok && wasmInBattle.message === 'the loadout is managed between waves',
+      wasmInBattle.message);
+
+    // (i-d) the chooseReward refusal parity: the gate-10-A stuffing
+    // drive on BOTH engines (the same seed, the same picks — the bridge
+    // mirrors the JS engine's offers exactly), then an equip-rejected
+    // offer with a full pack is refused identically, state untouched.
+    const stuffWasm = await bridge.createGame({ seed: 85 });
+    const stuffJs = window.GAME.engine.createGame({ seed: 85 });
+    const stuffPlan = ['Granite Signet', 'Lunar Signet', 'Stonebound Charm', 'Emberguard Plate',
+      'Venom Vial', 'Lunar Signet', 'Riftwrath Focus', 'Iron Sword'];
+    let stuffBroken = null;
+    for (const name of stuffPlan) {
+      const wasmOutcome = fightWave(stuffWasm);
+      const jsOutcome = fightWave(stuffJs);
+      if (wasmOutcome !== 'victory' || jsOutcome !== 'victory') {
+        stuffBroken = `a stuffing wave diverged: ${wasmOutcome} / ${jsOutcome}`;
+        break;
+      }
+      const wasmPick = pick(stuffWasm, name);
+      const jsPick = pick(stuffJs, name);
+      if (!wasmPick.ok || !jsPick.ok) {
+        stuffBroken = `the ${name} pick failed: ${wasmPick.message} / ${jsPick.message}`;
+        break;
+      }
+    }
+    // w9's hand offers are all equip-rejected (hands 2/2): the first
+    // stuffs the pack to capacity on both engines.
+    if (stuffBroken === null) {
+      fightWave(stuffWasm);
+      fightWave(stuffJs);
+      pick(stuffWasm, 'Arcane Focus');
+      pick(stuffJs, 'Arcane Focus');
+      const wasmPacked = stuffWasm.getState().pack.length;
+      const jsPacked = stuffJs.getState().pack.length;
+      check('parity: the stuffing drive fills the pack on both engines',
+        wasmPacked === 4 && jsPacked === 4, `${wasmPacked} / ${jsPacked}`);
+      // w10 has no doomed offer (the helm fits, the potion belts, the
+      // innate always fits): skip; w11's Lunar Signet is ring-full, so
+      // with the pack full it is refused.
+      fightWave(stuffWasm);
+      fightWave(stuffJs);
+      stuffWasm.skipReward();
+      stuffJs.skipReward();
+      fightWave(stuffWasm);
+      fightWave(stuffJs);
+      const doomedIndex = stuffWasm.getState().offers.findIndex((offer) => (
+        offer.reward.kind === 'item'
+        && window.GAME.data.equipRejection(
+          stuffWasm.getState().loadout, offer.reward.item, stuffWasm.getState().stability,
+        ) !== null
+      ));
+      const wasmRefusal = doomedIndex >= 0 ? stuffWasm.chooseReward(doomedIndex) : { ok: false, message: 'none' };
+      const jsRefusal = doomedIndex >= 0 ? stuffJs.chooseReward(doomedIndex) : { ok: false, message: 'none' };
+      eqDeep('parity: the chooseReward refusal is identical', wasmRefusal, jsRefusal);
+      const wasmAfterRefusal = stuffWasm.getState();
+      const jsAfterRefusal = stuffJs.getState();
+      eqDeep('parity: the refusal leaves both runs untouched',
+        { wave: wasmAfterRefusal.wave, pack: wasmAfterRefusal.pack.length, offers: wasmAfterRefusal.offers !== null },
+        { wave: jsAfterRefusal.wave, pack: jsAfterRefusal.pack.length, offers: jsAfterRefusal.offers !== null });
+      check('parity: the refusal names the way out',
+        doomedIndex >= 0 && !wasmRefusal.ok
+        && wasmRefusal.message.endsWith('— skip the reward or discard something first'),
+        wasmRefusal.message);
+    } else {
+      check('parity: the stuffing drive fills the pack on both engines', false, stuffBroken);
+      check('parity: the chooseReward refusal is identical', false, stuffBroken);
+      check('parity: the refusal names the way out', false, stuffBroken);
+    }
+
+    // (i-e) the step boundary: every recorded strike — volley hits,
+    // enemy counters, poison ticks — is its own exchange event before
+    // the roundComplete, and the killing exchange precedes the close.
+    const boundaryGame = await bridge.createGame({ seed: 85 });
+    boundaryGame.startBattle();
+    const results = [];
+    let outcome = 'ongoing';
+    for (let guard = 0; guard < 10_000 && outcome === 'ongoing'; guard += 1) {
+      const result = boundaryGame.step();
+      results.push(result);
+      if (result.kind === 'roundComplete') outcome = result.outcome;
+    }
+    const fought = boundaryGame.getState();
+    const strikeEvents = results.filter(
+      (result) => result.kind === 'exchange' && result.event.type === 'strike',
+    ).length;
+    const traceStrikes = fought.log.reduce((sum, entry) => sum + entry.strikes.length, 0);
+    const last = results[results.length - 1];
+    const penultimate = results[results.length - 2];
+    check('parity: every recorded strike is emitted as its own exchange',
+      outcome === 'victory' && strikeEvents === traceStrikes && traceStrikes > 0,
+      `${strikeEvents} strike exchanges vs ${traceStrikes} trace strikes`);
+    check('parity: the killing exchange precedes the round close',
+      last.kind === 'roundComplete' && last.outcome === 'victory'
+      && penultimate.kind === 'exchange',
+      JSON.stringify({ last, penultimate: penultimate.kind }));
   }
 
   // ---- (h) the .wasm binary size -------------------------------------------

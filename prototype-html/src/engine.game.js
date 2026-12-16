@@ -84,6 +84,9 @@ window.GAME = window.GAME || {};
       health: START_HEALTH,
       innates: [],
       items: [],
+      // The last COMPLETED fight's summary (victory/defeat/retreat),
+      // null before the first completed fight.
+      lastBattle: null,
       log: [],
       messages: [],
       offers: null,
@@ -93,6 +96,16 @@ window.GAME = window.GAME || {};
       potions: data.startingKit(),
       retreatSpent: false,
       seed: runSeed,
+      // Cumulative over the run (contract `sessionTotals`).
+      sessionTotals: {
+        battlesWon: 0,
+        damageDealt: 0,
+        damageTaken: 0,
+        kills: 0,
+        retreats: 0,
+        rewardsSkipped: 0,
+        rewardsTaken: 0,
+      },
       state: { kind: 'blank' },
       stats: { lunar: 0, solar: 0, stability: BASE_STABILITY },
       wave: 1,
@@ -161,23 +174,25 @@ window.GAME = window.GAME || {};
       state.potencyBuff = 0;
     };
 
-    // run.rs apply_choice: innate awakens; item routes equip → pack → left
-    // behind; potion belts or is left behind.
+    // run.rs apply_choice, frontend policy: innate awakens; item routes
+    // equip → pack → REFUSED (an item that fits nowhere directs the
+    // player to skip or discard); potion belts or is left behind.
+    // Returns `{ok, line}`: the refusal path mutates nothing.
     const applyChoice = (state, offer) => {
       const reward = offer.reward;
       if (reward.kind === 'innate') {
         state.innates.push({ ...reward.innate });
         state.acquired.push(reward.innate.name);
-        return `awakened ${reward.innate.name} (${reward.innate.blurb}) — permanent, weighs nothing`;
+        return { ok: true, line: `awakened ${reward.innate.name} (${reward.innate.blurb}) — permanent, weighs nothing` };
       }
       if (reward.kind === 'potion') {
         const def = data.potionDefinitions[reward.potion];
         if (state.potions.length < data.balance.potionBeltCapacity) {
           state.potions.push({ id: reward.potion, uses: 1 });
           state.acquired.push(def.name);
-          return `acquired ${def.name} (${def.blurb}) — belted (${state.potions.length}/${data.balance.potionBeltCapacity})`;
+          return { ok: true, line: `acquired ${def.name} (${def.blurb}) — belted (${state.potions.length}/${data.balance.potionBeltCapacity})` };
         }
-        return `acquired ${def.name} (${def.blurb}) — belt full (${state.potions.length}/${data.balance.potionBeltCapacity}), left behind`;
+        return { ok: true, line: `acquired ${def.name} (${def.blurb}) — belt full (${state.potions.length}/${data.balance.potionBeltCapacity}), left behind` };
       }
       const item = reward.item;
       const itemDef = data.catalog[item.id];
@@ -189,15 +204,23 @@ window.GAME = window.GAME || {};
         if (data.canPack(state.pack)) {
           state.pack.push(cloneItem(item));
           state.acquired.push(offer.name);
-          return `acquired ${offer.name} (${offer.blurb}) — squired in pack (${state.pack.length}/${data.packCapacity()})`;
+          return { ok: true, line: `acquired ${offer.name} (${offer.blurb}) — squired in pack (${state.pack.length}/${data.packCapacity()})` };
         }
-        return `acquired ${offer.name} (${offer.blurb}) — ${leftBehindReason(state.items, rejection, carried + candidate, capacity)}, left behind`;
+        // The item fits nowhere: refused outright — the offer stays on
+        // screen for a skip or a make-room discard.
+        return {
+          ok: false,
+          line: `${leftBehindReason(state.items, rejection, carried + candidate, capacity)} — skip the reward or discard something first`,
+        };
       }
       state.items.push(cloneItem(item));
       state.acquired.push(offer.name);
       const handed = itemDef.twoHanded ? ' (2-handed)' : '';
       const worn = itemDef.slot === null ? 'carried' : SLOT_NAMES[itemDef.slot];
-      return `acquired ${offer.name} (${offer.blurb}) — equipped in ${worn}${handed} [${carried + candidate}/${capacity} weight]`;
+      return {
+        ok: true,
+        line: `acquired ${offer.name} (${offer.blurb}) — equipped in ${worn}${handed} [${carried + candidate}/${capacity} weight]`,
+      };
     };
 
     // run.rs use_potion, between waves: the refusals (clean purify, an
@@ -248,14 +271,49 @@ window.GAME = window.GAME || {};
       return ok(run, `wave ${run.wave} — the fight begins`);
     };
 
+    // The last completed fight's summary: direct-strike health damage
+    // only (poison ticks excluded), the fight's essence grants, kills
+    // (the formation's size less the standing survivors), and the round
+    // count. `run.stats` still holds the pre-fight baseline here — the
+    // caller folds the fight back after.
+    const battleSummaryOf = (fought, stats) => {
+      let damageDealt = 0;
+      let damageTaken = 0;
+      for (const entry of fought.trace) {
+        for (const strike of entry.strikes) {
+          if (strike.damageType === 'poison') continue;
+          if (strike.source === 'player' && strike.target !== 'player') {
+            damageDealt += strike.damage.health;
+          } else if (strike.target === 'player') {
+            damageTaken += strike.damage.health;
+          }
+        }
+      }
+      return {
+        damageDealt,
+        damageTaken,
+        essenceLunar: fought.player.stats.lunar - stats.lunar,
+        essenceSolar: fought.player.stats.solar - stats.solar,
+        kills: data.generateWave(run.wave).enemies.length - fought.enemies.length,
+        rounds: fought.trace.length,
+        wave: run.wave,
+      };
+    };
+
     // The battle's terminal outcome folds back into the run: a victory
     // reveals the seeded offers; defeat or stalemate ends the run.
     const finishBattle = (result) => {
       const fought = run.battle;
+      const summary = battleSummaryOf(fought, run.stats);
+      run.lastBattle = summary;
+      run.sessionTotals.damageDealt += summary.damageDealt;
+      run.sessionTotals.damageTaken += summary.damageTaken;
+      run.sessionTotals.kills += summary.kills;
       run.log = fought.trace;
       carryBack(run, fought);
       run.battle = null;
       if (result === 'victory') {
+        run.sessionTotals.battlesWon += 1;
         run.offers = data.offerRewards(run.seed, run.wave, runLuck(run));
         run.phase = 'reward';
       } else {
@@ -435,6 +493,13 @@ window.GAME = window.GAME || {};
           round: run.battle.round,
           stepping: run.battle.stepping !== null,
         } : null,
+        // The last COMPLETED fight (victory/defeat/retreat): {wave,
+        // rounds, damageDealt, damageTaken, kills, essenceSolar,
+        // essenceLunar} — null before the first completed fight. Damage
+        // is direct-strike health damage only (poison ticks excluded).
+        battleSummary: run.lastBattle === null
+          ? null
+          : { ...run.lastBattle },
         belt: run.potions.map((potion) => ({
           blurb: data.potionDefinitions[potion.id].blurb,
           id: potion.id,
@@ -468,6 +533,9 @@ window.GAME = window.GAME || {};
         // One row per set with an equipped member (pack never counts):
         // progress, threshold activation, and the bonus strings.
         sets: setProgress(),
+        // Cumulative over the run: {battlesWon, retreats, rewardsTaken,
+        // rewardsSkipped, damageDealt, damageTaken, kills}.
+        sessionTotals: { ...run.sessionTotals },
         solar: player ? player.stats.solar : run.stats.solar,
         lunar: player ? player.stats.lunar : run.stats.lunar,
         stability: BASE_STABILITY,
@@ -502,11 +570,79 @@ window.GAME = window.GAME || {};
         if (run.phase !== 'reward') return reject(run, 'there is no reward to choose');
         const offer = run.offers[offerIndex];
         if (!offer) return reject(run, 'no offer at that position');
-        const line = applyChoice(run, offer);
+        const applied = applyChoice(run, offer);
+        if (!applied.ok) return reject(run, applied.line);
         run.offers = null;
         run.wave += 1;
         run.phase = 'manage';
-        return ok(run, line);
+        run.sessionTotals.rewardsTaken += 1;
+        return ok(run, applied.line);
+      },
+
+      skipReward() {
+        if (run.phase !== 'reward') return reject(run, 'there is no reward to skip');
+        run.offers = null;
+        run.wave += 1;
+        run.phase = 'manage';
+        run.sessionTotals.rewardsSkipped += 1;
+        return ok(run, 'you leave the offer behind');
+      },
+
+      swap(from, to) {
+        if (run.phase !== 'manage') return reject(run, 'the loadout is managed between waves');
+        const zones = [from && from.zone, to && to.zone];
+        if (zones.some((zone) => zone !== 'pack' && zone !== 'loadout')) {
+          return reject(run, 'the zone is pack or loadout');
+        }
+        const zoneItems = (zone) => (zone === 'pack' ? run.pack : run.items);
+        const fromItems = zoneItems(from.zone);
+        const toItems = zoneItems(to.zone);
+        const fromItem = fromItems[from.index];
+        const toItem = toItems[to.index];
+        if (!fromItem || !toItem) return reject(run, 'nothing at that position');
+        if (from.zone !== to.zone) {
+          // The pack item moves into the loadout position and the
+          // displaced item takes the pack slot (the pack count is
+          // unchanged, so it always fits there). The incoming item must
+          // match the position's slot type, fit that slot's capacity
+          // (two-handed included), and keep the weight within capacity
+          // after the swap.
+          const fromPack = from.zone === 'pack';
+          const packIndex = fromPack ? from.index : to.index;
+          const loadoutIndex = fromPack ? to.index : from.index;
+          const packItem = fromPack ? fromItem : toItem;
+          const displaced = fromPack ? toItem : fromItem;
+          const packDef = data.catalog[packItem.id];
+          const displacedDef = data.catalog[displaced.id];
+          if (packDef.slot === null) {
+            return reject(run, 'no slot — stays carried');
+          }
+          if (packDef.slot !== displacedDef.slot) {
+            return reject(run, 'the slot types differ');
+          }
+          const without = run.items.filter((_, index) => index !== loadoutIndex);
+          const rejection = data.equipRejection(defsOf(without), packDef, run.stats.stability);
+          if (rejection) {
+            const carried = data.totalWeight(defsOf(without));
+            const capacity = data.weightCapacity(run.stats.stability);
+            return reject(run, leftBehindReason(
+              without,
+              rejection,
+              carried + data.archetypeWeight(packDef.archetype),
+              capacity,
+            ));
+          }
+          run.items[loadoutIndex] = packItem;
+          run.pack[packIndex] = displaced;
+        } else {
+          // Same zone: the positions trade places — slots, occupancy,
+          // and weight are unchanged, so the swap always holds.
+          fromItems[from.index] = toItem;
+          fromItems[to.index] = fromItem;
+        }
+        const fromName = data.catalog[fromItem.id].name;
+        const toName = data.catalog[toItem.id].name;
+        return ok(run, `swapped ${fromName} and ${toName}`);
       },
 
       designate(enemyId) {
@@ -520,7 +656,11 @@ window.GAME = window.GAME || {};
       },
 
       discard(zone, index) {
-        if (run.phase !== 'manage') return reject(run, 'the loadout is managed between waves');
+        // Manage AND reward: the player must be able to make room while
+        // a reward is on screen.
+        if (run.phase !== 'manage' && run.phase !== 'reward') {
+          return reject(run, 'the loadout is managed between waves');
+        }
         if (zone !== 'pack' && zone !== 'loadout') {
           return reject(run, 'the zone is pack or loadout');
         }
@@ -605,6 +745,14 @@ window.GAME = window.GAME || {};
         }
         run.retreatSpent = true;
         combat.retreat(run.battle);
+        // A retreat is a completed fight: its summary and the fight's
+        // numbers fold into the session totals like any other.
+        const summary = battleSummaryOf(run.battle, run.stats);
+        run.lastBattle = summary;
+        run.sessionTotals.damageDealt += summary.damageDealt;
+        run.sessionTotals.damageTaken += summary.damageTaken;
+        run.sessionTotals.kills += summary.kills;
+        run.sessionTotals.retreats += 1;
         run.log = run.battle.trace;
         carryBack(run, run.battle);
         run.battle = null;

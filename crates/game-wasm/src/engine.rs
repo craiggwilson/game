@@ -12,7 +12,7 @@
 
 use game::balance;
 use game::battle::{
-    Battle, BattleCombatant, PlayerCombatant, RoundOutcome, StepOutcome,
+    Battle, BattleCombatant, DamageType, PlayerCombatant, RoundOutcome, StepOutcome,
 };
 use game::components::{Health, Item, SetId, UniquenessState};
 use game::itemization::{self, EquipRejection, MoveRejection};
@@ -59,6 +59,47 @@ pub enum Phase {
     RunEnd,
 }
 
+/// The last COMPLETED fight's summary (victory/defeat/retreat): the
+/// contract's `battleSummary`. Damage is direct-strike health damage
+/// only — poison ticks excluded; essence is what the fight granted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BattleSummary {
+    /// Health damage the player's strikes dealt.
+    pub damage_dealt: i32,
+    /// Health damage the player took.
+    pub damage_taken: i32,
+    /// Lunar essence the fight granted.
+    pub essence_lunar: i32,
+    /// Solar essence the fight granted.
+    pub essence_solar: i32,
+    /// Enemies killed (the formation's size less the survivors).
+    pub kills: usize,
+    /// Rounds the fight lasted.
+    pub rounds: usize,
+    /// The wave the fight was for.
+    pub wave: i32,
+}
+
+/// Cumulative over the run: the contract's `sessionTotals`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SessionTotals {
+    /// Victories folded back into the run.
+    pub battles_won: usize,
+    /// Summed `damage_dealt` across completed fights.
+    pub damage_dealt: i32,
+    /// Summed `damage_taken` across completed fights.
+    pub damage_taken: i32,
+    /// Summed `kills` across completed fights.
+    pub kills: usize,
+    /// Retreats spent.
+    pub retreats: usize,
+    /// Rewards forgone via `skip_reward`.
+    pub rewards_skipped: usize,
+    /// Rewards taken via `choose_reward` (a refused choice does not
+    /// count).
+    pub rewards_taken: usize,
+}
+
 /// The run: everything that carries between fights plus the live battle.
 ///
 /// Mirrors the JS engine's `run` object field for field, plus the two
@@ -80,6 +121,8 @@ pub struct Engine {
     pub innates: Vec<InnateAbility>,
     /// The equipped loadout.
     pub items: Vec<Item>,
+    /// The last COMPLETED fight's summary, absent before the first.
+    pub last_battle: Option<BattleSummary>,
     /// Battle log lines (the resolved rounds), carried after a fight.
     pub log: Vec<game::battle::RoundLog>,
     /// Transient banner lines (latest last, capped at 16).
@@ -101,6 +144,8 @@ pub struct Engine {
     pub retreat_spent: bool,
     /// The run seed.
     pub seed: u64,
+    /// Cumulative over the run (contract `sessionTotals`).
+    pub session_totals: SessionTotals,
     /// The lifecycle state carried between fights.
     pub state: UniquenessState,
     /// Accrued energy and base stability.
@@ -121,6 +166,7 @@ impl Engine {
             health: START_HEALTH,
             innates: Vec::new(),
             items: Vec::new(),
+            last_battle: None,
             log: Vec::new(),
             messages: Vec::new(),
             offers: None,
@@ -131,6 +177,7 @@ impl Engine {
             queued_belt_index: None,
             retreat_spent: false,
             seed,
+            session_totals: SessionTotals::default(),
             state: UniquenessState::Blank,
             stats: CharacterStats::new(0, 0, BASE_STABILITY),
             stepping: false,
@@ -271,20 +318,25 @@ impl Engine {
         reward::offer_rewards(self.seed, self.wave, &[], self.run_luck())
     }
 
-    /// Applies the chosen reward and returns the log line describing what
-    /// happened (run.rs `apply_choice`): innate awakens; item routes
-    /// equip → pack → left behind; potion belts or is left behind.
-    fn apply_choice(&mut self, offer: &RewardChoice) -> String {
+    /// Applies the chosen reward and returns `(applied, line)` (run.rs
+    /// `apply_choice`, frontend policy): innate awakens; item routes
+    /// equip → pack → REFUSED (an item that fits nowhere directs the
+    /// player to skip or discard); potion belts or is left behind. The
+    /// refusal path mutates nothing.
+    fn apply_choice(&mut self, offer: &RewardChoice) -> (bool, String) {
         match &offer.reward {
             game::reward::RewardKind::Innate(ability) => {
                 self.innates.push(*ability);
                 self.acquired.push(ability.name);
-                format!(
-                    "awakened {} ({}) — permanent, weighs nothing",
-                    ability.name, ability.blurb
+                (
+                    true,
+                    format!(
+                        "awakened {} ({}) — permanent, weighs nothing",
+                        ability.name, ability.blurb
+                    ),
                 )
             }
-            game::reward::RewardKind::Potion(potion) => self.take_potion(*potion),
+            game::reward::RewardKind::Potion(potion) => (true, self.take_potion(*potion)),
             game::reward::RewardKind::Item(item) => {
                 let carried = itemization::total_weight(&self.items);
                 let candidate = balance::archetype_weight(item.archetype);
@@ -293,38 +345,43 @@ impl Engine {
                     itemization::equip_rejection(&self.items, item, self.stats.stability)
                 {
                     // The equip check failed: the pack takes the item when
-                    // it has room, and only a full pack leaves it behind.
+                    // it has room; a full pack refuses the choice outright.
                     if itemization::can_pack(&self.pack) {
                         self.pack.push(item.clone());
                         self.acquired.push(offer.name);
-                        return format!(
-                            "acquired {} ({}) — squired in pack ({}/{})",
-                            offer.name,
-                            offer.blurb,
-                            self.pack.len(),
-                            balance::pack_capacity()
+                        return (
+                            true,
+                            format!(
+                                "acquired {} ({}) — squired in pack ({}/{})",
+                                offer.name,
+                                offer.blurb,
+                                self.pack.len(),
+                                balance::pack_capacity()
+                            ),
                         );
                     }
-                    return format!(
-                        "acquired {} ({}) — {}, left behind",
-                        offer.name,
-                        offer.blurb,
-                        self.left_behind_reason(rejection, carried + candidate, capacity)
+                    return (
+                        false,
+                        format!(
+                            "{} — skip the reward or discard something first",
+                            self.left_behind_reason(rejection, carried + candidate, capacity)
+                        ),
                     );
                 }
                 self.items.push(item.clone());
                 self.acquired.push(offer.name);
                 let handed = if item.two_handed { " (2-handed)" } else { "" };
-                let worn = item
-                    .slot
-                    .map_or_else(|| "carried".to_owned(), |slot| slot.to_string());
-                format!(
-                    "acquired {} ({}) — equipped in {}{handed} [{}/{} weight]",
-                    offer.name,
-                    offer.blurb,
-                    worn,
-                    carried + candidate,
-                    capacity
+                let worn = item.slot.map_or_else(|| "carried".to_owned(), |slot| slot.to_string());
+                (
+                    true,
+                    format!(
+                        "acquired {} ({}) — equipped in {}{handed} [{}/{} weight]",
+                        offer.name,
+                        offer.blurb,
+                        worn,
+                        carried + candidate,
+                        capacity
+                    ),
                 )
             }
         }
@@ -452,12 +509,59 @@ impl Engine {
         }
     }
 
+    /// The last completed fight's summary: direct-strike health damage
+    /// only (poison ticks excluded — the player is named "player" in the
+    /// trace, the core's private `PLAYER_NAME`), the fight's essence
+    /// grants, kills (the formation's size less the standing survivors),
+    /// and the round count. `self.stats` still holds the pre-fight
+    /// baseline — the caller folds the fight back after.
+    fn battle_summary_of(&self, fought: &Battle) -> BattleSummary {
+        let mut damage_dealt = 0;
+        let mut damage_taken = 0;
+        for entry in &fought.trace {
+            for strike in &entry.strikes {
+                if strike.damage_type == DamageType::Poison {
+                    continue;
+                }
+                if strike.source == "player" && strike.target != "player" {
+                    damage_dealt += strike.damage.health;
+                } else if strike.target == "player" {
+                    damage_taken += strike.damage.health;
+                }
+            }
+        }
+        let formation = wave::generate_wave(self.wave).enemies.len();
+        BattleSummary {
+            damage_dealt,
+            damage_taken,
+            essence_lunar: fought.player.stats.lunar - self.stats.lunar,
+            essence_solar: fought.player.stats.solar - self.stats.solar,
+            kills: formation.saturating_sub(fought.enemies.len()),
+            rounds: fought.trace.len(),
+            wave: self.wave,
+        }
+    }
+
+    /// Folds a completed fight's numbers into the run: the summary
+    /// becomes the last one, and its totals accumulate.
+    fn record_completed_fight(&mut self, fought: &Battle) {
+        let summary = self.battle_summary_of(fought);
+        self.session_totals.damage_dealt += summary.damage_dealt;
+        self.session_totals.damage_taken += summary.damage_taken;
+        self.session_totals.kills += summary.kills;
+        self.last_battle = Some(summary);
+    }
+
     /// Folds a resolved battle back into the run and moves on: victory
     /// reveals the seeded offers; defeat or stalemate ends the run.
     fn finish_battle(&mut self, outcome: RoundOutcome) {
         let Some(mut battle) = self.battle.take() else {
             return;
         };
+        self.record_completed_fight(&battle);
+        if outcome == RoundOutcome::Victory {
+            self.session_totals.battles_won += 1;
+        }
         self.log = std::mem::take(&mut battle.trace);
         self.carry_back(&battle);
         self.stepping = false;
@@ -683,6 +787,11 @@ impl Engine {
             battle.retreat();
         }
         if let Some(mut battle) = self.battle.take() {
+            // A retreat is a completed fight: its summary and the
+            // fight's numbers fold into the session totals like any
+            // other.
+            self.record_completed_fight(&battle);
+            self.session_totals.retreats += 1;
             self.log = std::mem::take(&mut battle.trace);
             self.carry_back(&battle);
         }
@@ -734,10 +843,11 @@ impl Engine {
     }
 
     /// Discards the item at `index` in `zone` ("pack" or "loadout")
-    /// outright (manage phase): its slot position and weight free with
-    /// it — the reward's "left behind" path's counterpart.
+    /// outright (manage AND reward phases — the player must be able to
+    /// make room while a reward is on screen): its slot position and
+    /// weight free with it.
     pub fn discard(&mut self, zone: &str, index: usize) -> Value {
-        if self.phase != Phase::Manage {
+        if self.phase != Phase::Manage && self.phase != Phase::Reward {
             return rejected("the loadout is managed between waves");
         }
         let items = match zone {
@@ -805,7 +915,9 @@ impl Engine {
     }
 
     /// Applies the offer at `offer_index` with the `apply_choice`
-    /// routing, then advances to the next wave's manage phase.
+    /// routing, then advances to the next wave's manage phase. An item
+    /// that fits nowhere is REFUSED (the offer stays on screen); a
+    /// refused choice counts as nothing taken.
     pub fn choose_reward(&mut self, offer_index: usize) -> Value {
         if self.phase != Phase::Reward {
             return rejected("there is no reward to choose");
@@ -818,11 +930,161 @@ impl Engine {
         else {
             return rejected("no offer at that position");
         };
-        let line = self.apply_choice(&offer);
+        let (applied, line) = self.apply_choice(&offer);
+        if !applied {
+            return rejected(&line);
+        }
         self.offers = None;
         self.wave += 1;
         self.phase = Phase::Manage;
+        self.session_totals.rewards_taken += 1;
         self.accepted(&line)
+    }
+
+    /// Forges the offer without taking anything: the wave advances with
+    /// `choose_reward`'s advance semantics, and the skip counts in the
+    /// session totals.
+    pub fn skip_reward(&mut self) -> Value {
+        if self.phase != Phase::Reward {
+            return rejected("there is no reward to skip");
+        }
+        self.offers = None;
+        self.wave += 1;
+        self.phase = Phase::Manage;
+        self.session_totals.rewards_skipped += 1;
+        self.accepted("you leave the offer behind")
+    }
+
+    /// Swaps the items at `{from_zone, from_index}` and `{to_zone,
+    /// to_index}` (manage phase) — the drag-and-drop "flip-flop" seam.
+    /// Same-zone swaps trade positions freely; a pack↔loadout swap
+    /// requires the pack item to match the position's slot type, fit
+    /// that slot's capacity (two-handed included), and keep the weight
+    /// within capacity after the swap (the displaced item takes the pack
+    /// slot — the pack count is unchanged, so it always fits there).
+    pub fn swap(
+        &mut self,
+        from_zone: &str,
+        from_index: usize,
+        to_zone: &str,
+        to_index: usize,
+    ) -> Value {
+        if self.phase != Phase::Manage {
+            return rejected("the loadout is managed between waves");
+        }
+        let from_pack = from_zone == "pack";
+        let to_pack = to_zone == "pack";
+        if (!from_pack && from_zone != "loadout") || (!to_pack && to_zone != "loadout") {
+            return rejected("the zone is pack or loadout");
+        }
+        let Some(from_item) = (if from_pack {
+            self.pack.get(from_index).cloned()
+        } else {
+            self.items.get(from_index).cloned()
+        }) else {
+            return rejected("nothing at that position");
+        };
+        let Some(to_item) = (if to_pack {
+            self.pack.get(to_index).cloned()
+        } else {
+            self.items.get(to_index).cloned()
+        }) else {
+            return rejected("nothing at that position");
+        };
+        if from_pack != to_pack {
+            let pack_index = if from_pack { from_index } else { to_index };
+            let loadout_index = if from_pack { to_index } else { from_index };
+            let (pack_item, displaced) =
+                if from_pack { (&from_item, &to_item) } else { (&to_item, &from_item) };
+            if let Some(message) =
+                self.swap_across_zones(pack_index, loadout_index, pack_item, displaced)
+            {
+                return rejected(&message);
+            }
+        } else if from_pack {
+            self.pack.swap(from_index, to_index);
+        } else {
+            self.items.swap(from_index, to_index);
+        }
+        let name_of = |item: &Item| {
+            catalog::lookup(item).map_or("Unknown Item", |row| row.name).to_owned()
+        };
+        self.accepted(&format!(
+            "swapped {} and {}",
+            name_of(&from_item),
+            name_of(&to_item)
+        ))
+    }
+
+    /// Swaps a pack item with a loadout item: the pack item takes the
+    /// loadout position and the displaced item takes the pack slot (the
+    /// pack count is unchanged, so it always fits there). The incoming
+    /// item must match the position's slot type, fit that slot's capacity
+    /// (two-handed included), and keep the weight within capacity after
+    /// the swap (the fit check reads the loadout WITHOUT the displaced
+    /// item: its positions and weight free with the swap). `None` when
+    /// the swap holds; the failed constraint otherwise.
+    fn swap_across_zones(
+        &mut self,
+        pack_index: usize,
+        loadout_index: usize,
+        pack_item: &Item,
+        displaced: &Item,
+    ) -> Option<String> {
+        if pack_item.slot.is_none() {
+            return Some("no slot — stays carried".to_owned());
+        }
+        if pack_item.slot != displaced.slot {
+            return Some("the slot types differ".to_owned());
+        }
+        let without: Vec<Item> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| *index != loadout_index)
+            .map(|(_, item)| item.clone())
+            .collect();
+        if let Some(rejection) =
+            itemization::equip_rejection(&without, pack_item, self.stats.stability)
+        {
+            return Some(self.swap_rejection_reason(rejection, &without, pack_item));
+        }
+        self.items.remove(loadout_index);
+        self.items.insert(loadout_index, pack_item.clone());
+        self.pack.remove(pack_index);
+        self.pack.insert(pack_index, displaced.clone());
+        None
+    }
+
+    /// The one-line reason a pack↔loadout swap was rejected, naming the
+    /// failed constraint (the swap's fit-check wording, as
+    /// `left_behind_reason` reads the loadout the swap lands in).
+    fn swap_rejection_reason(
+        &self,
+        rejection: EquipRejection,
+        without: &[Item],
+        pack_item: &Item,
+    ) -> String {
+        match rejection {
+            EquipRejection::NoSlot => "no slot — stays carried".to_owned(),
+            EquipRejection::SlotFull(slot) => {
+                let taken = itemization::slot_positions(without, slot);
+                let slot_capacity = balance::slot_capacity(slot);
+                let plural = if slot_capacity == 1 { "slot" } else { "slots" };
+                format!(
+                    "{} {plural} full ({taken}/{slot_capacity})",
+                    catalog::slot_display(slot).to_lowercase()
+                )
+            }
+            EquipRejection::Overweight => {
+                let carried = itemization::total_weight(without);
+                let capacity = balance::weight_capacity(self.stats.stability);
+                format!(
+                    "too heavy ({}/{capacity})",
+                    carried + balance::archetype_weight(pack_item.archetype)
+                )
+            }
+        }
     }
 
     /// A fresh run: `seed` when given, the current seed otherwise.

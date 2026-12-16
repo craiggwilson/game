@@ -327,6 +327,11 @@
     return { solar: 6 + Math.floor((waveIndex - 1) / 2), lunar: 3 + Math.floor((waveIndex - 1) / 3) };
   }
 
+  // Per-fight accumulators for the battleSummary/sessionTotals snapshot fields.
+  function freshFightStats() {
+    return { damageDealt: 0, damageTaken: 0, kills: 0, essenceSolar: 0, essenceLunar: 0 };
+  }
+
   // The incoming-wave preview (contract: snapshot.wavePreview), shaped like
   // the real engine's generateWave rows and consistent with the battle data.
   function waveRoster(waveIndex) {
@@ -419,7 +424,9 @@
       this.potencyBuff = 0;
       this.retreatSpent = false;
       this.loadout = [clone(ITEMS['iron-sword'])];
-      this.pack = [clone(ITEMS['amber-ring']), clone(ITEMS['ash-robe'])];
+      // The spare fang in the pack gives the standalone demo a same-slot
+      // cross-zone swap to show off (pack hand item ↔ equipped hand item).
+      this.pack = [clone(ITEMS['amber-ring']), clone(ITEMS['ash-robe']), clone(ITEMS['venomsoak-fang'])];
       this.belt = [clone(POTIONS.healing), clone(POTIONS.purifying), clone(POTIONS.potency)];
       this.innates = [];
       this.acquired = [];
@@ -430,6 +437,13 @@
       this.roundIndex = 0;
       this.queue = [];
       this.roundLog = null;
+      this.pendingOutcome = null;
+      this.battleSummary = null;
+      this.sessionTotals = {
+        battlesWon: 0, retreats: 0, rewardsTaken: 0, rewardsSkipped: 0,
+        damageDealt: 0, damageTaken: 0, kills: 0,
+      };
+      this.fightStats = freshFightStats();
       this.notify();
     }
 
@@ -474,6 +488,8 @@
             : null,
         sets: setProgressOf(this.loadout),
         affinity: affinityFoldOf(this.loadout),
+        battleSummary: this.battleSummary ? clone(this.battleSummary) : null,
+        sessionTotals: clone(this.sessionTotals),
         messages: clone(this.messages),
         log: clone(this.log),
         battle: this.battle ? clone(this.battle) : null,
@@ -500,6 +516,23 @@
         return { kind: 'error', message: 'no battle to step' };
       }
       const battle = this.battle;
+      if (!battle) {
+        return { kind: 'error', message: 'no battle to step' };
+      }
+      if (this.pendingOutcome) {
+        // The resolving exchange went out on the previous call; the outcome
+        // rides this one so the killing blow's event is never swallowed.
+        const outcome = this.pendingOutcome;
+        this.pendingOutcome = null;
+        if (outcome !== 'ongoing' && !battle.over) {
+          battle.over = { result: outcome === 'victory' ? 'victory' : 'defeat' };
+          battle.designated = null;
+          this.settleBattle(outcome);
+          if (outcome === 'defeat') this.phase = 'runEnd';
+        }
+        this.notify();
+        return { kind: 'roundComplete', outcome };
+      }
       if (battle.over) {
         const outcome = battle.over.result === 'victory' ? 'victory' :
           battle.over.result === 'defeated' || battle.over.result === 'defeat' ? 'defeat' : 'stalemate';
@@ -537,7 +570,9 @@
       const exchange = this.queue.shift();
       const event = this.applyExchange(exchange);
       if (this.queue.length === 0) {
-        // The round is resolved: log it and report the outcome.
+        // The round is resolved: log it now, but return the resolving
+        // exchange's own event — the outcome is reported by the NEXT step()
+        // (pendingOutcome), so deaths and final blows always animate.
         battle.stepping = false;
         const wave = WAVES[this.wave];
         const isLast = this.roundIndex >= wave.rounds.length;
@@ -554,14 +589,9 @@
         this.roundLog.playerPhysicalShield = battle.player.physicalShield.current;
         this.log.push(this.roundLog);
         this.roundLog = null;
-        if (outcome !== 'ongoing') {
-          battle.over = { result: outcome === 'victory' ? 'victory' : 'defeat' };
-          battle.designated = null;
-          this.settleBattle(outcome);
-          if (outcome === 'defeat') this.phase = 'runEnd';
-        }
+        this.pendingOutcome = outcome;
         this.notify();
-        return { kind: 'roundComplete', outcome };
+        return { kind: 'exchange', event };
       }
       this.notify();
       return { kind: 'exchange', event };
@@ -598,11 +628,21 @@
           target: target ? target.name : exchange.to,
         };
         if (log) log.strikes.push(strike);
+        // Contract battle stats: direct-strike health damage only (poison
+        // ticks excluded), plus the essence the fight grants.
+        const stats = this.fightStats;
+        if (strike.damageType !== 'poison') {
+          if (strike.source === PLAYER_SOURCE) stats.damageDealt += strike.damage.health;
+          if (strike.target === PLAYER_SOURCE) stats.damageTaken += strike.damage.health;
+        }
         if (target.health.current === 0 && before > 0) {
           const essence = target === battle.player ? null : target.essence;
           if (essence) {
             this.solar += essence.solar;
             this.lunar += essence.lunar;
+            stats.kills += 1;
+            stats.essenceSolar += essence.solar;
+            stats.essenceLunar += essence.lunar;
           }
           if (log) {
             // Record the death as a strike with zero remaining health so the
@@ -652,7 +692,24 @@
 
     settleBattle(outcome) {
       const battle = this.battle;
+      const stats = this.fightStats;
+      // The manage briefing's last-battle block: what the fight cost and
+      // granted, straight from the tracked stats.
+      this.battleSummary = {
+        wave: this.wave,
+        rounds: this.roundIndex,
+        damageDealt: stats.damageDealt,
+        damageTaken: stats.damageTaken,
+        kills: stats.kills,
+        essenceSolar: stats.essenceSolar,
+        essenceLunar: stats.essenceLunar,
+      };
+      const totals = this.sessionTotals;
+      totals.damageDealt += stats.damageDealt;
+      totals.damageTaken += stats.damageTaken;
+      totals.kills += stats.kills;
       if (outcome === 'victory') {
+        totals.battlesWon += 1;
         this.health = Math.max(1, battle.player.health.current);
         this.offers = clone(OFFERS[this.wave] || OFFERS[2]);
         this.phase = 'reward';
@@ -705,11 +762,12 @@
       return this.loadout.concat(this.pack).reduce((sum, item) => sum + item.weight, 0);
     }
 
-    // The make-room counterpart to a reward's "left behind" path: destroy an
-    // item outright, freeing its slot position and weight (manage only).
+    // The make-room counterpart to a blocked reward: destroy an item outright,
+    // freeing its slot position and weight. Manage AND reward — the player
+    // must be able to make room while a reward is on screen.
     discard(zone, index) {
-      if (this.phase !== 'manage') {
-        return { ok: false, message: 'the trash waits for the manage phase' };
+      if (this.phase !== 'manage' && this.phase !== 'reward') {
+        return { ok: false, message: 'the trash waits for the manage or reward phase' };
       }
       const list = zone === 'pack' ? this.pack : zone === 'loadout' ? this.loadout : null;
       if (!list) return { ok: false, message: 'only the pack and the loadout can be trashed' };
@@ -768,6 +826,8 @@
       this.roundIndex = 0;
       this.queue = [];
       this.roundLog = null;
+      this.pendingOutcome = null;
+      this.fightStats = freshFightStats();
       this.phase = 'battle';
       this.say(`Wave ${this.wave} — the formation closes in`);
       this.notify();
@@ -848,6 +908,20 @@
         return { ok: false, message: 'the retreat is spent — this run has no retreat left' };
       }
       this.retreatSpent = true;
+      const stats = this.fightStats;
+      this.sessionTotals.retreats += 1;
+      this.sessionTotals.damageDealt += stats.damageDealt;
+      this.sessionTotals.damageTaken += stats.damageTaken;
+      this.sessionTotals.kills += stats.kills;
+      this.battleSummary = {
+        wave: this.wave,
+        rounds: this.roundIndex,
+        damageDealt: stats.damageDealt,
+        damageTaken: stats.damageTaken,
+        kills: stats.kills,
+        essenceSolar: stats.essenceSolar,
+        essenceLunar: stats.essenceLunar,
+      };
       // The wave repeats: a fresh fight of the same index with the attrition
       // carried out.
       const carriedHealth = this.battle.player.health.current;
@@ -858,6 +932,8 @@
       this.roundIndex = 0;
       this.queue = [];
       this.roundLog = null;
+      this.pendingOutcome = null;
+      this.fightStats = freshFightStats();
       this.say('you retreat — the wave repeats with the wounds you carry');
       this.notify();
       return { ok: true, message: 'retreated — the wave repeats' };
@@ -873,28 +949,40 @@
       if (!offer) return { ok: false, message: 'no offer there' };
       const reward = offer.reward;
       if (reward.kind === 'item') {
-        this.acquired.push(offer.name);
         const worn = this.loadout.filter((item) => item.slot === reward.item.slot).length;
         if (worn < slotCapacity(reward.item.slot)) {
+          this.acquired.push(offer.name);
           this.loadout.push(clone(reward.item));
+          this.sessionTotals.rewardsTaken += 1;
           this.say(`acquired ${offer.name} — equipped in ${reward.item.slot}`);
         } else if (this.pack.length < 4) {
+          this.acquired.push(offer.name);
           this.pack.push(clone(reward.item));
+          this.sessionTotals.rewardsTaken += 1;
           this.say(`acquired ${offer.name} — squired in pack`);
         } else {
-          this.say(`acquired ${offer.name} — nowhere to keep it, left behind`);
+          // The silent "left behind" is gone: a blocked offer is REFUSED,
+          // directing the player to skip or trash something first.
+          return {
+            ok: false,
+            message: `${offer.name} fits nowhere — skip the reward or trash something first`,
+          };
         }
       } else if (reward.kind === 'potion') {
         if (this.belt.length < 3) {
           this.belt.push(clone(POTIONS[reward.id]));
           this.acquired.push(offer.name);
+          this.sessionTotals.rewardsTaken += 1;
           this.say(`acquired ${offer.name} — belted`);
         } else {
+          // The belt rule stands: a full belt still leaves the potion behind.
+          this.sessionTotals.rewardsTaken += 1;
           this.say(`acquired ${offer.name} — the belt is full, left behind`);
         }
       } else {
         this.innates.push(clone(reward.innate));
         this.acquired.push(offer.name);
+        this.sessionTotals.rewardsTaken += 1;
         this.say(`awakened ${offer.name} — permanent, weighs nothing`);
       }
       this.offers = null;
@@ -902,6 +990,67 @@
       this.phase = 'manage';
       this.notify();
       return { ok: true, message: 'reward taken' };
+    }
+
+    // The pressure valve: forgo the offer without taking anything; the wave
+    // still advances.
+    skipReward() {
+      if (this.phase !== 'reward' || !this.offers) {
+        return { ok: false, message: 'there is no offer to skip' };
+      }
+      this.sessionTotals.rewardsSkipped += 1;
+      this.offers = null;
+      this.wave += 1;
+      this.phase = 'manage';
+      this.say('you leave the offer behind — the wave advances');
+      this.notify();
+      return { ok: true, message: 'reward skipped — the wave advances' };
+    }
+
+    // The drag-and-drop flip-flop seam: swap two items' positions when the
+    // rules allow (slot type + capacity, two-handed, weight). A swap moves
+    // both items, so total weight never changes — capacity cannot fail here.
+    swap(from, to) {
+      if (this.phase !== 'manage') {
+        return { ok: false, message: 'equipment swaps happen between waves' };
+      }
+      const lists = { pack: this.pack, loadout: this.loadout };
+      const fromList = lists[from && from.zone];
+      const toList = lists[to && to.zone];
+      if (!fromList || !toList) return { ok: false, message: 'only the pack and the loadout can swap' };
+      const a = fromList[from.index];
+      const b = toList[to.index];
+      if (!a || !b) return { ok: false, message: 'nothing there to swap' };
+      if (from.zone !== to.zone) {
+        // Cross-zone: the incoming item must fit the target's slot type.
+        if (a.slot !== b.slot) {
+          return { ok: false, message: `${a.name} doesn't fit the ${b.slot || 'carried'} position` };
+        }
+        if (a.twoHanded && b.slot === 'hand') {
+          // The other hand must be free: every hand item except the swap
+          // target (and, cross-zone, the from-side position) counts against.
+          const otherHand = this.loadout.some((item, index) =>
+            item.slot === 'hand' &&
+            !(to.zone === 'loadout' && index === to.index) &&
+            !(from.zone === 'loadout' && index === from.index));
+          if (otherHand) {
+            return { ok: false, message: 'a two-handed weapon needs the other hand free' };
+          }
+        }
+      }
+      // Same-zone swaps just exchange positions; cross-zone swaps exchange
+      // membership. Both keep every item, so weight is untouched.
+      if (from.zone === to.zone) {
+        const tmp = fromList[from.index];
+        fromList[from.index] = fromList[to.index];
+        fromList[to.index] = tmp;
+      } else {
+        fromList[from.index] = b;
+        toList[to.index] = a;
+      }
+      this.say(`swapped ${a.name} and ${b.name}`);
+      this.notify();
+      return { ok: true, message: `swapped ${a.name} and ${b.name}` };
     }
 
     newRun(seed) {

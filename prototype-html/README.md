@@ -112,7 +112,15 @@ structural, not transcribed.
   resistances, essence, click-to-designate, fallen dimmed) and the incoming
   wave's deterministic roster between waves (`wavePreview`).
 - **Left pane**: loadout doll (drag & drop — dragging onto an occupied slot
-  offers a stat-comparison popup and swaps the two items), sets section
+  offers a stat-comparison popup and swaps the two items), hover relation
+  highlights (hovering any item or reward card lights the doll cells it
+  fills, its sets-section row, and the character-sheet rows its effects
+  feed), and a replacee chip (hovering a pack/reward item whose slot is
+  occupied shows the equipped item it would replace with per-stat ▲/▼
+  notes — no holistic verdict, the game has no item-score heuristic). The
+  plain tooltip never shows mid-drag; the comparison popup lives only over
+  an occupied slot and dies on drop, dragend, pointercancel, or window
+  blur. Sets section
   (progress pips with the threshold marked, active state, what each bonus
   provides, the affinity line), pack, potion belt (X/Y labeled), innates,
   and a trash zone — drag (or click-select then click) any item onto it to
@@ -126,9 +134,11 @@ structural, not transcribed.
   totals — under a giant centered **⚔ START BATTLE**. Reward cards carry the
   item glyph, its set line with progress, and a Skip button; an item that
   fits nowhere is REFUSED (skip it or trash something first) rather than
-  silently left behind. Defeated enemies fall over and remain as dimmed
-  hulks until the next battle. The battle log is hidden by default — the Log
-  chip toggles it at a fixed height so the scene never creeps.
+  silently left behind. The wave banner sweeps in near the TOP of the
+  center column, clear of the Start Battle button. Defeated enemies fall
+  over and remain as dimmed hulks until the next battle. The battle log is
+  hidden by default — the Log chip toggles it at a fixed height so the
+  scene never creeps.
 
 ## Out of scope (deliberately)
 

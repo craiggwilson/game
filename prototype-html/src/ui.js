@@ -173,7 +173,7 @@
       'pack-slots', 'pack-count', 'belt-slots', 'innates-list', 'scene', 'center', 'action-bar',
       'wave-banner', 'reward-overlay', 'runend-overlay', 'log', 'log-panel', 'banner', 'tooltip',
       'drag-ghost', 'foe-title', 'foe-list', 'trash-zone', 'player-block', 'char-sheet',
-      'sets-section', 'manage-briefing', 'compare-popup', 'belt-count']) {
+      'sets-section', 'manage-briefing', 'compare-popup', 'belt-count', 'replace-chip']) {
       dom[id.replace(/-(\w)/g, (m, c) => c.toUpperCase())] = document.getElementById(id);
     }
     dom.tooltip.hidden = true;
@@ -222,7 +222,28 @@
       drag.selected = null;
       discardItem(selected);
     });
+    // No stuck popups in any path: a canceled drag (pointercancel, window
+    // blur) cleans up everything the pointer capture was holding.
+    const cancelDrag = () => {
+      if (drag.active) abortDrag();
+    };
+    document.addEventListener('pointercancel', cancelDrag);
+    window.addEventListener('blur', cancelDrag);
     window.addEventListener('resize', () => scene.resize());
+  }
+
+  // Aborts an in-flight drag without completing a drop: every popup, the
+  // ghost, and the highlights go, and normal hover behavior resumes.
+  function abortDrag() {
+    drag.active = false;
+    drag.source = null;
+    dom.dragGhost.hidden = true;
+    hideComparePopup();
+    hideReplaceChip();
+    hideTooltipNow();
+    clearRelations();
+    clearDropHighlights();
+    render();
   }
 
   // The trash's engine call, degrading quietly when the engine build has no
@@ -261,6 +282,13 @@
     dom.hudEssence.classList.add('pulse');
     if (essencePulseTimer) clearTimeout(essencePulseTimer);
     essencePulseTimer = setTimeout(() => dom.hudEssence.classList.remove('pulse'), 350);
+  }
+
+  // Hides the plain tooltip immediately (drag start, drag guards). The
+  // pointerover handler refuses to rebuild it while a drag is active.
+  function hideTooltipNow() {
+    dom.tooltip.hidden = true;
+    tooltipTarget = null;
   }
 
   // ===== battle pacing =====
@@ -364,6 +392,10 @@
 
   function render() {
     if (!snapshot) return;
+    // Rebuilds drop the highlighted nodes anyway; the body-level chip is
+    // cleared explicitly so it can never outlive the hover that raised it.
+    clearRelations();
+    hideReplaceChip();
     if (prevPhase === 'reward' && snapshot.phase === 'manage') {
       manageAttention = true;
       showPrepareInterstitial();
@@ -556,6 +588,9 @@
       const item = loadoutForSlot(cell.slot, cell.pair);
       const slot = el('div', 'slot doll-slot' + (item ? ' filled' + (item.rarity ? ' rarity-' + item.rarity : '') : ''), '');
       slot.dataset.zone = 'doll';
+      // data-slot powers the hover placement highlight: every cell of the
+      // item's slot type lights up (hand → both hand cells, ring → both…).
+      slot.dataset.slot = cell.slot;
       slot.appendChild(el('div', 'slot-label', cell.label));
       if (item) {
         slot.appendChild(itemIcon(item, 34));
@@ -588,30 +623,30 @@
     const chances = battle ? battle.player.chances
       : s.chances || { crit: 0, critDamage: 0, dodge: 0, stun: 0, counter: 0, luck: 0 };
     sheet.appendChild(sheetGroup('Attack', [
-      ['strike preview', `${s.strikePreview ?? 0}`],
-      ...(s.potencyBuff > 0 ? [['potency buff', `+${s.potencyBuff}‰ readied`]] : []),
+      ['strike preview', `${s.strikePreview ?? 0}`, false, 'strike'],
+      ...(s.potencyBuff > 0 ? [['potency buff', `+${s.potencyBuff}‰ readied`, false, 'potency-buff']] : []),
     ]));
     sheet.appendChild(sheetGroup('Chances', [
-      ['crit', `${chances.crit ?? 0}‰`],
-      ['crit damage', `${chances.critDamage ?? 0}‰`],
-      ['dodge', `${chances.dodge ?? 0}‰`],
-      ['counter', `${chances.counter ?? 0}‰`],
-      ['stun', `${chances.stun ?? 0}‰`],
-      ['luck', `${chances.luck ?? 0}‰`],
+      ['crit', `${chances.crit ?? 0}‰`, false, 'crit'],
+      ['crit damage', `${chances.critDamage ?? 0}‰`, false, 'crit-damage'],
+      ['dodge', `${chances.dodge ?? 0}‰`, false, 'dodge'],
+      ['counter', `${chances.counter ?? 0}‰`, false, 'counter'],
+      ['stun', `${chances.stun ?? 0}‰`, false, 'stun'],
+      ['luck', `${chances.luck ?? 0}‰`, false, 'luck'],
     ]));
     const solar = s.solar ?? 0;
     const lunar = s.lunar ?? 0;
     const state = s.state || { kind: 'blank' };
     sheet.appendChild(sheetGroup('Energy & Stability', [
-      ['solar', `${solar}`],
-      ['lunar', `${lunar}`],
-      ['signature', `${solar + lunar}`],
-      ['state', `${stateLabel(state)} — ${stateMeaning(state)}`, true],
+      ['solar', `${solar}`, false, 'solar'],
+      ['lunar', `${lunar}`, false, 'lunar'],
+      ['signature', `${solar + lunar}`, false, 'signature'],
+      ['state', `${stateLabel(state)} — ${stateMeaning(state)}`, true, 'state'],
       ['stability', s.effectiveStability !== s.stability
-        ? `${s.stability} → ${s.effectiveStability}` : `${s.stability}`],
+        ? `${s.stability} → ${s.effectiveStability}` : `${s.stability}`, false, 'stability'],
     ]));
     sheet.appendChild(sheetGroup('Load', [
-      ['weight', `${s.weight ? s.weight.carried : 0}/${s.weight ? s.weight.capacity : 0}`],
+      ['weight', `${s.weight ? s.weight.carried : 0}/${s.weight ? s.weight.capacity : 0}`, false, 'weight'],
     ]));
   }
 
@@ -619,10 +654,12 @@
     const group = el('div', 'sheet-group');
     group.appendChild(el('div', 'sheet-header', header));
     // Two-column grid rows keep the sheet short enough that the right pane
-    // rarely scrolls; a `wide` row spans both columns (long values).
+    // rarely scrolls; a `wide` row spans both columns (long values). Each
+    // row carries a data-sheet-row key so hover highlights can find it.
     const grid = el('div', 'sheet-rows');
-    for (const [label, value, wide] of rows) {
+    for (const [label, value, wide, key] of rows) {
       const row = el('div', 'sheet-row' + (wide ? ' wide' : ''));
+      if (key) row.dataset.sheetRow = key;
       row.appendChild(el('span', 'sheet-label', label));
       row.appendChild(el('span', 'sheet-value', value));
       grid.appendChild(row);
@@ -663,6 +700,8 @@
 
   function setRow(set) {
     const row = el('div', 'set-row' + (set.active ? ' active' : ''));
+    // data-set-id powers the hover set highlight.
+    row.dataset.setId = set.id;
     const head = el('div', 'set-head');
     head.appendChild(el('span', 'set-name', set.name));
     head.appendChild(el('span', 'set-count', `${set.equipped}/${set.total}`));
@@ -884,16 +923,195 @@
     return row;
   }
 
+  // ----- hover relations: placement, set, affected stats, replacee chip -----
+
+  // Effect → character-sheet row mapping. Effects with no sheet row
+  // (applyPoison, grantAttack, purify, rebuildShield, resist) highlight
+  // nothing; the weight row lights for every item (weight is intrinsic and
+  // energyModifier folds into the same load readout).
+  //   potency        → strike preview      critChance   → crit
+  //   critDamage     → crit damage         dodge        → dodge
+  //   counterChance  → counter             stunChance   → stun
+  //   luck           → luck                stability    → stability
+  const EFFECT_TO_SHEET_ROW = {
+    potency: 'strike',
+    critChance: 'crit',
+    critDamage: 'crit-damage',
+    dodge: 'dodge',
+    counterChance: 'counter',
+    stunChance: 'stun',
+    luck: 'luck',
+    stability: 'stability',
+  };
+
+  const CHANCE_EFFECT_ROW = {
+    critChance: 'crit', critDamage: 'crit damage', dodge: 'dodge',
+    counterChance: 'counter', stunChance: 'stun', luck: 'luck',
+  };
+
+  function highlightRelations(item) {
+    if (!item || drag.active) return;
+    // Placement: every doll cell of the item's slot type (slotless carried
+    // items have no doll placement, so nothing lights).
+    if (item.slot) {
+      for (const cell of document.querySelectorAll('.doll-slot')) {
+        if (cell.dataset.slot === item.slot) cell.classList.add('hl-placement');
+      }
+    }
+    // Set: the row for the set this item belongs to, when one exists — "this
+    // is the set you're building".
+    if (item.set && item.set.id) {
+      for (const row of document.querySelectorAll('.set-row')) {
+        if (row.dataset.setId === item.set.id) row.classList.add('hl-set');
+      }
+    }
+    // Affected stats: the mapped sheet rows.
+    const keys = new Set(['weight']);
+    for (const effect of item.effects || []) {
+      const row = EFFECT_TO_SHEET_ROW[effect.kind];
+      if (row) keys.add(row);
+    }
+    for (const row of document.querySelectorAll('.sheet-row')) {
+      if (row.dataset.sheetRow && keys.has(row.dataset.sheetRow)) row.classList.add('hl-stat');
+    }
+  }
+
+  function clearRelations() {
+    for (const node of document.querySelectorAll('.hl-placement, .hl-set, .hl-stat')) {
+      node.classList.remove('hl-placement', 'hl-set', 'hl-stat');
+    }
+  }
+
+  // The replacee chip: hovering a pack item (or a reward-card item) whose
+  // slot matches an EQUIPPED item shows what that item would replace, with
+  // per-stat better/worse arrows — no holistic verdict (the game has no
+  // item-score heuristic).
+  function statProfile(item) {
+    const profile = {
+      weight: item.weight ?? 0,
+      condition: item.condition ?? 0,
+      potency: 0,
+      stability: 0,
+      resists: {},
+      chances: {},
+    };
+    for (const effect of item.effects || []) {
+      if (effect.kind === 'potency') profile.potency += effect.amount;
+      else if (effect.kind === 'stability') profile.stability += effect.amount;
+      else if (effect.kind === 'resist') {
+        profile.resists[effect.damageType] = (profile.resists[effect.damageType] || 0) + effect.amount;
+      } else if (CHANCE_EFFECT_ROW[effect.kind]) {
+        const label = CHANCE_EFFECT_ROW[effect.kind];
+        profile.chances[label] = (profile.chances[label] || 0) + effect.amount;
+      }
+    }
+    return profile;
+  }
+
+  // [label, hoveredValue, replaceeValue, higherIsBetter] — weight inverts.
+  function comparisonRows(hovered, replacee) {
+    const a = statProfile(hovered);
+    const b = statProfile(replacee);
+    const rows = [
+      ['weight', a.weight, b.weight, false],
+      ['condition', a.condition, b.condition, true],
+      ['potency', a.potency, b.potency, true],
+    ];
+    if (a.stability || b.stability) rows.push(['stability', a.stability, b.stability, true]);
+    const resistTypes = new Set([...Object.keys(a.resists), ...Object.keys(b.resists)]);
+    for (const type of resistTypes) {
+      rows.push([`${abbr(type)} res`, a.resists[type] || 0, b.resists[type] || 0, true]);
+    }
+    const chanceLabels = new Set([...Object.keys(a.chances), ...Object.keys(b.chances)]);
+    for (const label of chanceLabels) {
+      rows.push([label, a.chances[label] || 0, b.chances[label] || 0, true]);
+    }
+    return rows;
+  }
+
+  function showReplaceChip(item, rect) {
+    const chip = dom.replaceChip;
+    if (!item || !item.slot || drag.active) {
+      hideReplaceChip();
+      return;
+    }
+    // Hand-slot items compare against the occupied hand cells they could
+    // take; single-capacity slots have at most one replacee.
+    const replacees = snapshot.loadout.filter((other) => other.slot === item.slot);
+    if (replacees.length === 0) {
+      hideReplaceChip();
+      return;
+    }
+    chip.replaceChildren();
+    chip.className = 'replace-chip' + (item.rarity ? ' tier-' + item.rarity : '');
+    for (const replacee of replacees) {
+      const block = el('div', 'chip-block');
+      block.appendChild(el('div', 'chip-replacee', 'would replace'));
+      const nameRow = el('div', 'chip-name-row');
+      nameRow.appendChild(el('span', 'chip-replacee-name', replacee.name));
+      if (replacee.rarity) {
+        nameRow.appendChild(el('span', 'compare-tier ' + (RARITY_TIER_CLASS[replacee.rarity] || ''),
+          ` ${RARITY_LABEL[replacee.rarity] || replacee.rarity}`));
+      }
+      block.appendChild(nameRow);
+      for (const [label, av, bv, higherBetter] of comparisonRows(item, replacee)) {
+        const row = el('div', 'chip-row');
+        row.appendChild(el('span', 'chip-stat', label));
+        row.appendChild(el('span', 'chip-value', `${av} vs ${bv} `));
+        let cls = 'chip-arrow equal';
+        let mark = '=';
+        if (av !== bv) {
+          const better = higherBetter ? av > bv : av < bv;
+          cls = better ? 'chip-arrow better' : 'chip-arrow worse';
+          mark = better ? '▲' : '▼';
+        }
+        row.appendChild(el('span', cls, mark));
+        block.appendChild(row);
+      }
+      chip.appendChild(block);
+    }
+    chip.hidden = false;
+    // Adjacent placement: right of the anchor, flipping left near the edge.
+    const chipRect = chip.getBoundingClientRect();
+    let x = rect.right + 8;
+    if (x + chipRect.width > window.innerWidth - 8) x = Math.max(8, rect.left - chipRect.width - 8);
+    const y = Math.min(Math.max(8, rect.top), Math.max(8, window.innerHeight - chipRect.height - 8));
+    chip.style.left = `${x}px`;
+    chip.style.top = `${y}px`;
+  }
+
+  function hideReplaceChip() {
+    dom.replaceChip.hidden = true;
+  }
+
   // ----- item interaction: drag & drop + click-select fallback -----
 
   function attachItemHandlers(slot, item) {
     attachTooltip(slot, { type: 'item', item });
+    // Hover relations: placement/set/stat highlights for any item slot; the
+    // replacee chip only for PACK items (an equipped item replaces nothing).
+    slot.addEventListener('pointerenter', () => {
+      highlightRelations(item);
+      if (slot.dataset.kind === 'pack') {
+        showReplaceChip(item, slot.getBoundingClientRect());
+      }
+    });
+    slot.addEventListener('pointerleave', () => {
+      clearRelations();
+      hideReplaceChip();
+    });
     slot.addEventListener('pointerdown', (event) => {
       // Drags work in manage AND reward: a blocked reward is made room for
       // by dragging things to the trash.
       if (snapshot.phase !== 'manage' && snapshot.phase !== 'reward') return;
       event.preventDefault();
-      slot.setPointerCapture(event.pointerId);
+      // Capture can throw on a detached node (a re-render between hover and
+      // press); the drag simply does not start — never an uncaught throw.
+      try {
+        slot.setPointerCapture(event.pointerId);
+      } catch {
+        return;
+      }
       const startX = event.clientX;
       const startY = event.clientY;
       let moved = false;
@@ -908,8 +1126,14 @@
         slot.removeEventListener('pointermove', onMove);
         slot.removeEventListener('pointerup', onUp);
         slot.removeEventListener('pointercancel', onUp);
-        if (moved) endDrag(upEvent);
-        else clickSelect(slot.dataset.kind, Number(slot.dataset.index), item);
+        if (!moved) {
+          clickSelect(slot.dataset.kind, Number(slot.dataset.index), item);
+        } else if (upEvent.type === 'pointercancel') {
+          // A cancel ABORTS the drag — it must never complete a drop.
+          abortDrag();
+        } else {
+          endDrag(upEvent);
+        }
       };
       slot.addEventListener('pointermove', onMove);
       slot.addEventListener('pointerup', onUp);
@@ -1001,6 +1225,12 @@
     drag.active = true;
     drag.source = { kind, index, item };
     drag.selected = null;
+    // Pointer capture swallows the pointerleave that would normally clear
+    // hover UI, so drag start clears it explicitly — the plain tooltip and
+    // the replacee chip stay hidden for the whole drag.
+    hideTooltipNow();
+    hideReplaceChip();
+    clearRelations();
     dom.dragGhost.replaceChildren(itemIcon(item, 40));
     dom.dragGhost.hidden = false;
     highlightDropZones(item, kind);
@@ -1063,6 +1293,8 @@
     drag.active = false;
     dom.dragGhost.hidden = true;
     hideComparePopup();
+    hideReplaceChip();
+    clearRelations();
     clearDropHighlights();
     const target = document.elementFromPoint(event.clientX, event.clientY);
     const source = drag.source;
@@ -1223,6 +1455,16 @@
       card.appendChild(el('div', 'card-blurb', offer.blurb));
       if (offer.reward.kind === 'item') {
         const item = offer.reward.item;
+        // Hover relations on the card: placement/set/stat highlights plus the
+        // replacee chip against the equipped item it would take.
+        card.addEventListener('pointerenter', () => {
+          highlightRelations(item);
+          showReplaceChip(item, card.getBoundingClientRect());
+        });
+        card.addEventListener('pointerleave', () => {
+          clearRelations();
+          hideReplaceChip();
+        });
         // The per-item glyph (art-lane sprite, archetype fallback), as the
         // potion cards already do.
         card.appendChild(itemIcon(item, 40));
@@ -1280,6 +1522,12 @@
   let tooltipTarget = null;
 
   document.addEventListener('pointerover', (event) => {
+    // While a drag is active the plain tooltip never shows (pointer capture
+    // retargets events, so the usual leave-to-hide path cannot run).
+    if (drag.active) {
+      if (!dom.tooltip.hidden) hideTooltipNow();
+      return;
+    }
     const node = event.target.closest ? event.target.closest('[data-tooltip]') : null;
     if (!node) {
       if (tooltipTarget) {

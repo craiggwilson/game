@@ -59,6 +59,13 @@
         this.hovered = this.hitTest(event.offsetX, event.offsetY);
         canvas.style.cursor = this.hovered && this.hovered.kind === 'enemy' ? 'pointer' : 'default';
       });
+      // The action bar wrapping, panels reflowing, or the viewport changing
+      // can resize #center without a window-resize event; a ResizeObserver
+      // keeps the canvas glued to its container.
+      if (typeof ResizeObserver === 'function') {
+        this.observer = new ResizeObserver(() => this.resize());
+        this.observer.observe(canvas.parentElement);
+      }
       requestAnimationFrame((now) => this.frame(now));
     }
 
@@ -67,8 +74,19 @@
     resize() {
       const rect = this.canvas.parentElement.getBoundingClientRect();
       const dpr = window.devicePixelRatio || 1;
-      this.w = Math.max(320, rect.width);
-      this.h = Math.max(240, rect.height);
+      // Track the container exactly. A floor larger than the container makes
+      // the canvas overflow #center — and a positioned canvas paints over the
+      // static action bar below it, hiding the buttons. Floor (not round) so
+      // the canvas can never exceed the container even between reflows.
+      const w = Math.max(1, Math.floor(rect.width));
+      const h = Math.max(1, Math.floor(rect.height));
+      // No-op when nothing moved: writing canvas.width/height resets the 2d
+      // state and clears the bitmap, so resize() must stay quiet — render()
+      // calls it as a synchronous safety net between reflows.
+      if (w === this.w && h === this.h && dpr === this.dpr) return;
+      this.w = w;
+      this.h = h;
+      this.dpr = dpr;
       this.canvas.width = Math.round(this.w * dpr);
       this.canvas.height = Math.round(this.h * dpr);
       this.canvas.style.width = this.w + 'px';

@@ -338,6 +338,10 @@ button.danger:hover { filter: brightness(1.25); }
   background: #131019;
   min-height: 46px;
   flex-wrap: wrap;
+  /* Positioned above the canvas: even a momentarily-stale canvas can never
+     paint over the phase controls. */
+  position: relative;
+  z-index: 1;
 }
 .hint { color: var(--ink-dim); font-size: 11px; }
 .round-label { color: var(--gold); }

@@ -306,6 +306,11 @@
     // The autobattle clock self-arms whenever a battle is live and unhalted.
     if (snapshot.phase === 'battle') resumePacing();
     else pace.agencyWait = false;
+    // Canvas sync AFTER the DOM mutations above: the action bar's content
+    // decides #center's height, and without a frame (headless shots) the
+    // ResizeObserver would leave the canvas stale over the bar. resize()
+    // is a no-op when nothing moved.
+    if (scene) scene.resize();
   }
 
   function showPrepareInterstitial() {

@@ -74,21 +74,27 @@
   const pace = { timer: null, running: false, speed: 1, paused: false, agencyWait: false };
   const drag = { active: false, source: null, ghost: null, selected: null };
   let bannerTimer = null;
+  // Set on the reward → manage transition: drives the "Wave N — Prepare"
+  // interstitial and the one-time attention pulse on Start Battle.
+  let manageAttention = false;
 
-  function boot() {
+  const TYPE_DOT = { physical: '#e8e4c8', solar: '#e6b450', lunar: '#a98ae0', poison: '#77c85a' };
+
+  async function boot() {
     cacheDom();
     // `#engine=mock` forces the scripted mock even when the real engine is
     // loaded — the verification hook for headless shots.
     const params = new URLSearchParams(location.hash.replace(/^#/, ''));
     const forceMock = params.get('engine') === 'mock';
-    const createGame = (!forceMock && GAME.engine && GAME.engine.createGame)
-      || (GAME.mock && GAME.mock.createGame);
+    const createGame = await pickCreateGame(forceMock);
     if (!createGame) {
       dom.center.innerHTML = '';
-      dom.center.appendChild(el('div', 'boot-error', 'No engine found: load src/engine.game.js or src/mock.js.'));
+      dom.center.appendChild(el('div', 'boot-error', 'No engine found: load src/engine-wasm.js, src/engine.game.js, or src/mock.js.'));
       return;
     }
-    game = createGame({ seed: 85 });
+    // The wasm adapter's createGame is async; awaiting a plain function is
+    // a no-op, so one path covers the wasm bridge, the JS engine, and the mock.
+    game = await createGame({ seed: 85 });
     scene = GAME.scene.create(dom.scene);
     game.subscribe((next) => {
       snapshot = next;
@@ -102,13 +108,29 @@
     render();
   }
 
+  // Prefer the WASM bridge over the real Rust core, then the JS engine
+  // port, then the scripted mock. The wasm bridge degrades gracefully:
+  // a failed init rejects `ready`, which drops through to the next choice.
+  async function pickCreateGame(forceMock) {
+    if (!forceMock && GAME.engineWasm && GAME.engineWasm.createGame) {
+      try {
+        await GAME.engineWasm.ready;
+        return GAME.engineWasm.createGame;
+      } catch (error) {
+        console.warn('wasm engine unavailable — falling back to the JS engine', error);
+      }
+    }
+    if (!forceMock && GAME.engine && GAME.engine.createGame) return GAME.engine.createGame;
+    return GAME.mock && GAME.mock.createGame;
+  }
+
   function cacheDom() {
     for (const id of ['hud-wave', 'hud-phase', 'hud-health-fill', 'hud-health-text', 'hud-essence',
       'hud-stability', 'hud-weight', 'hud-preview', 'hud-state', 'btn-autobattle', 'btn-retreat',
       'btn-pause', 'speed-group', 'btn-log', 'seed-input', 'btn-newrun', 'doll-grid', 'doll-stats',
       'pack-slots', 'pack-count', 'belt-slots', 'innates-list', 'scene', 'center', 'action-bar',
       'wave-banner', 'reward-overlay', 'runend-overlay', 'log', 'log-panel', 'banner', 'tooltip',
-      'drag-ghost']) {
+      'drag-ghost', 'foe-title', 'foe-list']) {
       dom[id.replace(/-(\w)/g, (m, c) => c.toUpperCase())] = document.getElementById(id);
     }
     dom.tooltip.hidden = true;
@@ -264,9 +286,15 @@
 
   function render() {
     if (!snapshot) return;
+    if (prevPhase === 'reward' && snapshot.phase === 'manage') {
+      manageAttention = true;
+      showPrepareInterstitial();
+    }
+    if (snapshot.phase !== 'manage') manageAttention = false;
     renderHud();
     renderDoll();
     renderPackAndBelt();
+    renderBestiary();
     renderActionBar();
     renderLog();
     renderOverlays();
@@ -278,6 +306,13 @@
     // The autobattle clock self-arms whenever a battle is live and unhalted.
     if (snapshot.phase === 'battle') resumePacing();
     else pace.agencyWait = false;
+  }
+
+  function showPrepareInterstitial() {
+    dom.waveBanner.textContent = `WAVE ${snapshot.wave} — PREPARE`;
+    dom.waveBanner.classList.remove('show');
+    void dom.waveBanner.offsetWidth;
+    dom.waveBanner.classList.add('show');
   }
 
   function renderHud() {
@@ -366,7 +401,11 @@
 
   function renderDollStats() {
     const battle = snapshot.battle;
-    const chances = battle ? battle.player.chances : { crit: 100, critDamage: 150, dodge: 50, stun: 0, counter: 50, luck: 0 };
+    // The run-level fold between waves (the engine computes it); the live
+    // combatant's profile in battle. Never a hardcoded profile — the rules
+    // grant the player no base chances, only item folds.
+    const chances = battle ? battle.player.chances
+      : snapshot.chances || { crit: 0, critDamage: 0, dodge: 0, stun: 0, counter: 0, luck: 0 };
     const lines = [
       `crit ${chances.crit}‰ · crit dmg ${chances.critDamage}‰`,
       `dodge ${chances.dodge}‰ · counter ${chances.counter}‰`,
@@ -376,7 +415,8 @@
     dom.dollStats.replaceChildren(...lines.map((line) => el('div', 'stat-line', line)));
   }
 
-  // ----- right: pack, belt, innates -----
+  // ----- left: pack, belt, innates (rendered from the right-hand ids so the
+  // drag & drop wiring is untouched by the panel move) -----
 
   function renderPackAndBelt() {
     dom.packCount.textContent = `${snapshot.pack.length}/4`;
@@ -433,6 +473,93 @@
     }
   }
 
+  // ----- right: the bestiary -----
+  // Battle: one live card per enemy (click designates, agency-off gating is
+  // the engine's). Manage/reward: the incoming wave's preview roster from the
+  // snapshot's wavePreview. Run end: a short companion to the overlay.
+
+  function renderBestiary() {
+    const s = snapshot;
+    const list = dom.foeList;
+    list.replaceChildren();
+    if (s.phase === 'battle' && s.battle) {
+      dom.foeTitle.textContent = 'Bestiary';
+      for (const enemy of s.battle.enemies) {
+        list.appendChild(foeCard(enemy, s.battle.designated === enemy.id, true));
+      }
+      return;
+    }
+    if ((s.phase === 'manage' || s.phase === 'reward') && s.wavePreview) {
+      dom.foeTitle.textContent = `Incoming — Wave ${s.wavePreviewFor ?? s.wave}`;
+      for (const foe of s.wavePreview) list.appendChild(foeCard(foe, false, false));
+      return;
+    }
+    dom.foeTitle.textContent = 'Bestiary';
+    list.appendChild(el('div', 'foe-empty',
+      s.phase === 'runEnd' ? 'The run ends here — no formation stands against you.' : 'the stage is quiet'));
+  }
+
+  function resistSummary(resistances) {
+    if (!resistances) return 'neutral';
+    const parts = [];
+    for (const [type, resp] of Object.entries(resistances)) {
+      if (!resp) continue;
+      if (resp.kind === 'immune') parts.push(`${abbr(type)} imm`);
+      else if (resp.amount) parts.push(`${abbr(type)} ${resp.amount > 0 ? '+' : ''}${resp.amount}`);
+    }
+    return parts.length ? parts.join(' · ') : 'neutral';
+  }
+
+  function abbr(type) {
+    return { physical: 'phy', solar: 'sol', lunar: 'lun', poison: 'poi' }[type] || type;
+  }
+
+  function foeCard(foe, designated, live) {
+    const fallen = live && foe.health && foe.health.current <= 0;
+    const card = el('div', 'foe-card' + (designated ? ' designated' : '') + (fallen ? ' fallen' : ''));
+    const head = el('div', 'foe-head');
+    head.appendChild(el('span', 'foe-name', foe.name));
+    if (foe.innatePoison) head.appendChild(el('span', 'foe-poison', '☠ venom'));
+    if (designated) head.appendChild(el('span', 'foe-mark', '➤ designated'));
+    const essence = foe.essence;
+    if (essence) {
+      head.appendChild(el('span', 'foe-essence', `☀${essence.solar} ☾${essence.lunar}`));
+    }
+    card.appendChild(head);
+    if (live && foe.health) {
+      const bar = el('div', 'foe-bar');
+      const fill = el('div', 'foe-bar-fill');
+      fill.style.width = `${Math.max(0, foe.health.current / foe.health.max) * 100}%`;
+      bar.appendChild(fill);
+      card.appendChild(bar);
+      card.appendChild(el('div', 'foe-hp-text', `hp ${Math.max(0, foe.health.current)}/${foe.health.max}`));
+    } else if (foe.health !== undefined) {
+      card.appendChild(el('div', 'foe-hp-text', `hp ${foe.health}`));
+    }
+    // Shield pips: physical (blue) and magical (purple) maxima.
+    const pips = el('div', 'foe-pips');
+    if (foe.physicalShield !== undefined) {
+      pips.appendChild(el('span', 'pip phy', `phy ${live ? foe.physicalShield.current : foe.physicalShield}`));
+    }
+    if (foe.magicalShield !== undefined) {
+      pips.appendChild(el('span', 'pip mag', `mag ${live ? foe.magicalShield.current : foe.magicalShield}`));
+    }
+    if (pips.childElementCount) card.appendChild(pips);
+    for (const attack of foe.attacks || []) {
+      const row = el('div', 'foe-attack');
+      const dot = el('span', 'foe-dot');
+      dot.style.background = TYPE_DOT[attack.damageType] || '#e8e4c8';
+      row.appendChild(dot);
+      row.appendChild(el('span', '', `${abbr(attack.damageType)} ${attack.potency}`));
+      card.appendChild(row);
+    }
+    card.appendChild(el('div', 'foe-res', resistSummary(foe.resistances)));
+    if (live) {
+      card.addEventListener('click', () => act(game.designate(foe.id)));
+    }
+    return card;
+  }
+
   // ----- item interaction: drag & drop + click-select fallback -----
 
   function attachItemHandlers(slot, item) {
@@ -462,10 +589,6 @@
       slot.addEventListener('pointerup', onUp);
       slot.addEventListener('pointercancel', onUp);
     });
-  }
-
-  function itemOf(kind, index) {
-    return kind === 'pack' ? snapshot.pack[index] : snapshot.loadout[index];
   }
 
   function clickSelect(kind, index, item) {
@@ -583,7 +706,8 @@
     bar.replaceChildren();
     const s = snapshot;
     if (s.phase === 'manage') {
-      bar.appendChild(button('primary', '⚔ Start Battle', () => act(game.startBattle())));
+      const start = button('primary' + (manageAttention ? ' attention' : ''), '⚔ Start Battle', () => act(game.startBattle()));
+      bar.appendChild(start);
       bar.appendChild(button('', s.autobattle ? 'Autobattle: ON' : 'Autobattle: OFF', () => act(game.toggleAutobattle())));
       bar.appendChild(el('span', 'hint', 'drag items between pack and doll · click a potion to drink'));
     } else if (s.phase === 'battle') {

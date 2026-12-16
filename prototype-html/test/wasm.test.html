@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>wasm tests — running…</title>
+</head>
+<body>
+<h1>prototype-html wasm bridge</h1>
+<pre id="results">running…</pre>
+<script src="../src/engine.rng.js"></script>
+<script src="../src/engine.data.js"></script>
+<script src="../src/engine.combat.js"></script>
+<script src="../src/engine.game.js"></script>
+<script src="../src/engine-wasm-data.js"></script>
+<script src="../src/engine-wasm.js"></script>
+<script>
+'use strict';
+(async function () {
+  const lines = [];
+  let passed = 0;
+  let failed = 0;
+
+  const check = (name, condition, detail) => {
+    if (condition) {
+      passed += 1;
+      lines.push(`PASS ${name}`);
+    } else {
+      failed += 1;
+      lines.push(`FAIL ${name}${detail ? ` — ${detail}` : ''}`);
+    }
+  };
+
+  const eq = (name, actual, expected) => {
+    const a = JSON.stringify(actual);
+    const e = JSON.stringify(expected);
+    check(name, a === e, a === e ? '' : `got ${a}, want ${e}`);
+  };
+
+  // Key-order-agnostic deep compare: the wasm serializer and the JS
+  // engine emit the same data in different key orders, so the
+  // cross-checks canonicalize before comparing.
+  const canonical = (value) => {
+    if (Array.isArray(value)) return value.map(canonical);
+    if (value !== null && typeof value === 'object') {
+      return Object.keys(value).sort().reduce((acc, key) => {
+        acc[key] = canonical(value[key]);
+        return acc;
+      }, {});
+    }
+    return value;
+  };
+  const eqDeep = (name, actual, expected) => {
+    const a = JSON.stringify(canonical(actual));
+    const e = JSON.stringify(canonical(expected));
+    check(name, a === e, a === e ? '' : `got ${a}, want ${e}`);
+  };
+
+  const report = () => {
+    lines.push('', `PASS ${passed}/${passed + failed}`);
+    document.getElementById('results').textContent = lines.join('\n');
+    document.title = failed === 0 ? `wasm tests — PASS ${passed}/${passed + failed}`
+      : `wasm tests — FAIL ${failed} of ${passed + failed}`;
+  };
+
+  // ---- (a) the wasm bridge boots from file:// ------------------------------
+  const bridge = window.GAME.engineWasm;
+  if (!bridge) {
+    check('wasm boots from file://', false, 'window.GAME.engineWasm is missing');
+    report();
+    return;
+  }
+  try {
+    await bridge.ready;
+    check('wasm boots from file://', true);
+  } catch (error) {
+    check('wasm boots from file://', false, String((error && error.message) || error));
+    report();
+    return;
+  }
+
+  const game = await bridge.createGame({ seed: 85 });
+
+  // ---- (b) snapshot spot-checks vs the contract ----------------------------
+  const fresh = game.getState();
+  check('snapshot: phase is manage', fresh.phase === 'manage', fresh.phase);
+  check('snapshot: wave is 1', fresh.wave === 1, String(fresh.wave));
+  check('snapshot: health 60/60', fresh.health === 60 && fresh.maxHealth === 60,
+    `${fresh.health}/${fresh.maxHealth}`);
+  check('snapshot: belt has the 2 starting potions',
+    fresh.belt.length === 2
+      && fresh.belt[0].id === 'healing' && fresh.belt[1].id === 'purifying',
+    JSON.stringify(fresh.belt.map((potion) => potion.id)));
+  check('snapshot: wavePreview non-null in manage',
+    Array.isArray(fresh.wavePreview) && fresh.wavePreview.length > 0);
+  check('snapshot: wavePreviewFor === wave in manage',
+    fresh.wavePreviewFor === fresh.wave, String(fresh.wavePreviewFor));
+  check('snapshot: chances all zero on a fresh run',
+    ['crit', 'critDamage', 'dodge', 'stun', 'counter', 'luck']
+      .every((slot) => fresh.chances[slot] === 0),
+    JSON.stringify(fresh.chances));
+
+  const started = game.startBattle();
+  const fighting = game.getState();
+  check('snapshot: battle.enemies populated after startBattle',
+    started.ok === true
+      && fighting.battle !== null
+      && fighting.battle.enemies.length === 1
+      && fighting.battle.enemies[0].name === 'Husk'
+      && fighting.battle.enemies[0].health.current === 14,
+    JSON.stringify(fighting.battle && fighting.battle.enemies.map((foe) => foe.name)));
+
+  // ---- (c) determinism: same seed twice -> identical getState JSON ---------
+  {
+    const first = await bridge.createGame({ seed: 85 });
+    const second = await bridge.createGame({ seed: 85 });
+    check('determinism: same seed twice is byte-identical',
+      JSON.stringify(first.getState()) === JSON.stringify(second.getState()));
+  }
+
+  // ---- (d) cross-check: wave 1 through the bridge vs the JS engine ---------
+  // The JS engine is gate-verified against the Rust probe, so parity here
+  // means the wasm bridge introduces no drift.
+  {
+    const jsGame = window.GAME.engine.createGame({ seed: 85 });
+    const jsFresh = jsGame.getState();
+
+    // The wave-1 roster: the wasm preview vs the JS engine's preview.
+    eqDeep('cross-check: wave-1 roster matches the JS engine',
+      fresh.wavePreview, jsFresh.wavePreview);
+
+    // The live formation the wasm fight opens with.
+    eq('cross-check: battle.enemies roster matches the JS wave',
+      fighting.battle.enemies.map((foe) => ({
+        health: foe.health.max,
+        magicalShield: foe.magicalShield.max,
+        name: foe.name,
+        physicalShield: foe.physicalShield.max,
+      })),
+      jsFresh.wavePreview.map((foe) => ({
+        health: foe.health,
+        magicalShield: foe.magicalShield,
+        name: foe.name,
+        physicalShield: foe.physicalShield,
+      })));
+
+    // Fight wave 1 to victory through the wasm bridge.
+    const fight = (driver) => {
+      let guard = 0;
+      for (;;) {
+        guard += 1;
+        if (guard > 10_000) return 'unresolved';
+        const result = driver.step();
+        if (result.kind === 'roundComplete' && result.outcome !== 'ongoing') {
+          return result.outcome;
+        }
+      }
+    };
+    const wasmOutcome = fight(game);
+    check('cross-check: wasm wave 1 ends in victory', wasmOutcome === 'victory',
+      String(wasmOutcome));
+
+    jsGame.startBattle();
+    const jsOutcome = fight(jsGame);
+    check('cross-check: JS engine wave 1 ends in victory', jsOutcome === 'victory',
+      String(jsOutcome));
+
+    // The wave-1 outcome and the full round log, deep-compared.
+    const wasmAfter = game.getState();
+    const jsAfter = jsGame.getState();
+    check('cross-check: wave-1 outcome matches the JS engine',
+      wasmAfter.phase === 'reward' && jsAfter.phase === 'reward'
+        && wasmAfter.wave === jsAfter.wave,
+      `wasm ${wasmAfter.phase}/w${wasmAfter.wave} vs js ${jsAfter.phase}/w${jsAfter.wave}`);
+    eqDeep('cross-check: wave-1 round log matches the JS engine',
+      wasmAfter.log, jsAfter.log);
+    check('snapshot: wavePreviewFor === wave + 1 in reward',
+      wasmAfter.phase === 'reward' && wasmAfter.wavePreviewFor === wasmAfter.wave + 1,
+      `wave ${wasmAfter.wave}, preview ${wasmAfter.wavePreviewFor}`);
+  }
+
+  // ---- (e) the .wasm binary size -------------------------------------------
+  {
+    const bytes = window.GAME.wasmData ? atob(window.GAME.wasmData.base64).length : 0;
+    const mib = bytes / 1048576;
+    check('wasm size: the embedded .wasm decodes', bytes > 0, String(bytes));
+    lines.push(`INFO wasm binary size: ${bytes} bytes (${mib.toFixed(2)} MiB)`
+      + (mib > 4 ? ' — over 4 MB (bevy_ecs in the payload is the driver)' : ''));
+  }
+
+  report();
+})().catch((error) => {
+  const results = document.getElementById('results');
+  results.textContent = `FAIL harness — ${String((error && error.stack) || error)}`;
+  document.title = 'wasm tests — FAIL (harness)';
+});
+</script>
+</body>
+</html>

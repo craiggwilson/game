@@ -308,16 +308,27 @@ window.GAME = window.GAME || {};
       };
     };
 
+    // The contract's chance keys from an internal per-mille profile (the data
+    // layer names the slots *Chance).
+    const chancesOfProfile = (profile) => ({
+      counter: profile.counterChance,
+      crit: profile.critChance,
+      critDamage: profile.critDamage,
+      dodge: profile.dodge,
+      luck: profile.luck,
+      stun: profile.stunChance,
+    });
+
+    // The run-level fold (loadout + carried auras): the chances the combatant
+    // enters the fight with. The doll stats show it between waves so the
+    // panel never invents a profile the rules do not have.
+    const runChances = (state) => chancesOfProfile(
+      data.chancesOf(defsOf(state.items).concat(defsOf(state.pack))),
+    );
+
     const combatantSnapshot = (combatant, name) => ({
       attacks: combatant.attacks.map((attack) => ({ ...attack })),
-      chances: {
-        counter: combatant.chances.counterChance,
-        crit: combatant.chances.critChance,
-        critDamage: combatant.chances.critDamage,
-        dodge: combatant.chances.dodge,
-        luck: combatant.chances.luck,
-        stun: combatant.chances.stunChance,
-      },
+      chances: chancesOfProfile(combatant.chances),
       health: { ...combatant.health },
       magicalShield: { ...combatant.magicalShield },
       name,
@@ -386,6 +397,7 @@ window.GAME = window.GAME || {};
           id: potion.id,
           name: data.potionDefinitions[potion.id].name,
         })),
+        chances: runChances(run),
         effectiveStability: player
           ? player.stats.stability
           : data.effectiveStabilityWithInnates(BASE_STABILITY, defsOf(run.items), defsOf(run.pack), run.innates),
@@ -416,6 +428,20 @@ window.GAME = window.GAME || {};
         state: stateSnapshot(player ? player.state : run.state),
         strikePreview: strikePreview(run),
         wave: run.wave,
+        // The formation the player fights NEXT (wave generation is
+        // deterministic): the right panel's "incoming" roster. In manage the
+        // wave counter already advanced; in reward it has not yet, so the
+        // preview targets wave+1 there. wavePreviewFor names the wave the
+        // roster describes so consumers never re-derive phase arithmetic.
+        // Null while fighting or ended.
+        wavePreview: run.phase === 'manage'
+          ? data.generateWave(run.wave).enemies.map((enemy) => ({ ...enemy }))
+          : run.phase === 'reward'
+            ? data.generateWave(run.wave + 1).enemies.map((enemy) => ({ ...enemy }))
+            : null,
+        wavePreviewFor: run.phase === 'manage' ? run.wave
+          : run.phase === 'reward' ? run.wave + 1
+            : null,
         weight: {
           carried: data.totalWeight(defsOf(run.items)),
           capacity: data.weightCapacity(BASE_STABILITY),

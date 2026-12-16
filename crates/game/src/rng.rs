@@ -34,14 +34,21 @@ impl Rng {
 
     /// A value in `0..bound`, or zero for a zero bound.
     ///
-    /// The modulo bias is negligible at offer-pool sizes. The `try_from`
-    /// guards 32-bit platforms, where a full `u64` would not fit a `usize`;
-    /// the fallback keeps the draw in range there rather than panicking.
+    /// The modulo bias is negligible at offer-pool sizes. The modulo
+    /// happens in `u64` and the remainder casts back, so the draw stays
+    /// uniform on 32-bit platforms too: a full `u64` does not fit a
+    /// `usize` there, and a naive narrowing would collapse large draws
+    /// onto zero. The cast is lossless because the remainder is below
+    /// `bound`, which fits a `usize`.
     pub fn below(&mut self, bound: usize) -> usize {
         if bound == 0 {
             return 0;
         }
-        usize::try_from(self.next_u64()).unwrap_or_default() % bound
+        let bound_u64: u64 = bound.try_into().unwrap_or(u64::MAX);
+        let remainder = self.next_u64() % bound_u64;
+        // The remainder is below `bound`, which fits a `usize` on every
+        // target, so the conversion cannot miss.
+        usize::try_from(remainder).unwrap_or(0)
     }
 
     /// Rolls against a per-mille chance: true when the draw lands under it.

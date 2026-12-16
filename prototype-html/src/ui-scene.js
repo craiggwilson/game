@@ -41,6 +41,7 @@
       this.tint.width = SPRITE;
       this.tint.height = SPRITE;
       this.tintCtx = this.tint.getContext('2d');
+      this.tintCtx.imageSmoothingEnabled = false;
       this.units = new Map(); // key: 'player' or enemy id -> visual state
       this.floaters = [];
       this.particles = [];
@@ -73,6 +74,9 @@
       this.canvas.style.width = this.w + 'px';
       this.canvas.style.height = this.h + 'px';
       this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      // Setting canvas.width resets the whole 2d state, so the crisp-pixel
+      // flag must be re-applied after every resize.
+      this.ctx.imageSmoothingEnabled = false;
     }
 
     seedMist() {
@@ -375,7 +379,9 @@
         tc.globalAlpha = 1;
         ctx.drawImage(this.tint, x - SPRITE / 2, y - SPRITE);
       } else {
-        ctx.drawImage(img, x - SPRITE / 2, y - SPRITE);
+        // 5-arg form: the 3-arg form would draw the 16px source at its
+        // natural size instead of scaling up to SPRITE.
+        ctx.drawImage(img, x - SPRITE / 2, y - SPRITE, SPRITE, SPRITE);
       }
       ctx.restore();
       // Stun stars orbit the head.

@@ -250,18 +250,13 @@
         poison: null,
         stunned: false,
         chances: { crit: 100, critDamage: 150, dodge: 50, stun: 0, counter: 50, luck: 0 },
-        resistances: {
-          physical: { kind: 'resistant', amount: 0 },
-          solar: { kind: 'resistant', amount: 0 },
-          lunar: { kind: 'resistant', amount: 0 },
-          poison: { kind: 'resistant', amount: 0 },
-        },
+        resistances: neutralResistances(),
         attacks: [{ damageType: 'physical', potency: 10 }],
       },
       enemies: wave.formation.map((entry, index) => ({
         id: waveIndex * 10 + index + 1,
         name: entry.name,
-        essence: { solar: 6 + Math.floor((waveIndex - 1) / 2), lunar: 3 + Math.floor((waveIndex - 1) / 3) },
+        essence: rosterEssence(waveIndex),
         innatePoison: null,
         health: { current: entry.health, max: entry.health },
         magicalShield: { current: 8, max: 8 },
@@ -269,14 +264,58 @@
         poison: null,
         stunned: false,
         chances: { crit: 50, critDamage: 100, dodge: 80, stun: 60, counter: 30, luck: 0 },
-        resistances: {
-          physical: { kind: 'resistant', amount: 0 },
-          solar: { kind: 'resistant', amount: 0 },
-          lunar: { kind: 'resistant', amount: 0 },
-          poison: { kind: 'resistant', amount: 0 },
-        },
+        resistances: neutralResistances(),
         attacks: [{ damageType: 'physical', potency: 3 + waveIndex }],
       })),
+    };
+  }
+
+  function neutralResistances() {
+    const resp = { kind: 'resistant', amount: 0 };
+    return { physical: resp, solar: resp, lunar: resp, poison: resp };
+  }
+
+  function rosterEssence(waveIndex) {
+    return { solar: 6 + Math.floor((waveIndex - 1) / 2), lunar: 3 + Math.floor((waveIndex - 1) / 3) };
+  }
+
+  // The incoming-wave preview (contract: snapshot.wavePreview), shaped like
+  // the real engine's generateWave rows and consistent with the battle data.
+  function waveRoster(waveIndex) {
+    const wave = WAVES[Math.min(Math.max(waveIndex, 1), 3)];
+    return wave.formation.map((entry) => ({
+      name: entry.name,
+      health: entry.health,
+      magicalShield: 8,
+      physicalShield: 8,
+      attacks: [{ damageType: 'physical', potency: 3 + waveIndex }],
+      essence: rosterEssence(waveIndex),
+      innatePoison: null,
+      resistances: neutralResistances(),
+    }));
+  }
+
+  // The chance-slot fold the real engine performs (items.rs applyChances),
+  // so the doll stats read the same between engines.
+  function foldChances(defs) {
+    const profile = { counterChance: 0, critChance: 0, critDamage: 0, dodge: 0, luck: 0, stunChance: 0 };
+    for (const def of defs) {
+      for (const effect of def.effects || []) {
+        if (effect.kind === 'counterChance') profile.counterChance += effect.amount;
+        else if (effect.kind === 'critChance') profile.critChance += effect.amount;
+        else if (effect.kind === 'critDamage') profile.critDamage += effect.amount;
+        else if (effect.kind === 'dodge') profile.dodge += effect.amount;
+        else if (effect.kind === 'luck') profile.luck += effect.amount;
+        else if (effect.kind === 'stunChance') profile.stunChance += effect.amount;
+      }
+    }
+    return {
+      counter: profile.counterChance,
+      crit: profile.critChance,
+      critDamage: profile.critDamage,
+      dodge: profile.dodge,
+      luck: profile.luck,
+      stun: profile.stunChance,
     };
   }
 
@@ -342,9 +381,18 @@
         loadout: clone(this.loadout),
         pack: clone(this.pack),
         belt: clone(this.belt),
+        chances: foldChances(this.loadout.concat(this.pack)),
         innates: clone(this.innates),
         acquired: clone(this.acquired),
         offers: this.offers ? clone(this.offers) : null,
+        wavePreview: this.phase === 'manage'
+          ? clone(waveRoster(this.wave))
+          : this.phase === 'reward'
+            ? clone(waveRoster(this.wave + 1))
+            : null,
+        wavePreviewFor: this.phase === 'manage' ? this.wave
+          : this.phase === 'reward' ? this.wave + 1
+            : null,
         messages: clone(this.messages),
         log: clone(this.log),
         battle: this.battle ? clone(this.battle) : null,

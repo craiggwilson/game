@@ -47,6 +47,12 @@
         <h2 class="panel-title">Loadout</h2>
         <div id="doll-grid" class="doll-grid"></div>
         <div id="doll-stats" class="doll-stats"></div>
+        <h2 class="panel-title">Pack <span id="pack-count" class="count">0/4</span></h2>
+        <div id="pack-slots" class="pack-slots"></div>
+        <h2 class="panel-title">Belt</h2>
+        <div id="belt-slots" class="belt-slots"></div>
+        <h2 class="panel-title">Innates</h2>
+        <div id="innates-list" class="innates-list"></div>
       </aside>
       <section id="panel-center" class="panel">
         <div id="center">
@@ -58,12 +64,8 @@
         <div id="action-bar" class="action-bar"></div>
       </section>
       <aside id="panel-right" class="panel">
-        <h2 class="panel-title">Pack <span id="pack-count" class="count">0/4</span></h2>
-        <div id="pack-slots" class="pack-slots"></div>
-        <h2 class="panel-title">Belt</h2>
-        <div id="belt-slots" class="belt-slots"></div>
-        <h2 class="panel-title">Innates</h2>
-        <div id="innates-list" class="innates-list"></div>
+        <h2 class="panel-title" id="foe-title">Bestiary</h2>
+        <div id="foe-list" class="foe-list"></div>
       </aside>
     </main>
     <footer id="log-panel" class="panel">
@@ -79,6 +81,10 @@
   <script src="src/engine.data.js"></script>
   <script src="src/engine.combat.js"></script>
   <script src="src/engine.game.js"></script>
+  <!-- WASM bridge over the real Rust core (crates/game-wasm), embedded
+       file://-safe via base64; boot prefers it and falls back gracefully. -->
+  <script src="src/engine-wasm-data.js"></script>
+  <script src="src/engine-wasm.js"></script>
   <script src="src/mock.js"></script>
   <script src="src/ui-scene.js"></script>
   <script src="src/ui.js"></script>

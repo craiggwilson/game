@@ -1,10 +1,12 @@
 # prototype-html — engine ↔ UI contract
 
 The HTML prototype is a **presentation-layer sibling** of the Bevy prototype
-(`prototype/`): same run loop, same rules, re-expressed as a self-contained
-static web app. The Rust core is **not** compiled to WASM; the rules are
-ported faithfully to JavaScript instead. Fidelity is gated by the committed
-arc (see "Fidelity gates").
+(`prototype/`): same run loop, same rules. The contract below is
+**engine-agnostic**: two implementations exist — the WASM bridge over the
+real Rust core (`src/engine-wasm.js` + `crates/game-wasm`, the primary) and
+the JavaScript rules port (`src/engine.*.js`, the fallback) — plus the
+scripted mock (`src/mock.js`). The UI boots whichever is available (see
+`pickCreateGame` in `src/ui.js`) and is identical on either.
 
 ## Scope
 
@@ -137,6 +139,16 @@ Any phase:
   solar: 0, lunar: 0,       // accrued essence; signature = solar + lunar
   stability: 60,             // base stability
   effectiveStability: 60,    // after loadout, pack aura, innates
+  chances: { crit, critDamage, dodge, stun, counter, luck },
+                             // run-level per-mille fold (loadout + pack auras)
+                             // — exactly what the combatant enters the fight
+                             // with; the doll stats show it between waves
+  wavePreview: null | [FoePreview],
+                             // the formation fought NEXT: manage →
+                             // generateWave(run.wave); reward →
+                             // generateWave(run.wave + 1) (the counter has
+                             // not advanced yet there); null in battle/runEnd
+  wavePreviewFor: null | number, // the wave number wavePreview describes
   state: { kind: 'blank' }
        | { kind: 'unique', ability: '...' }
        | { kind: 'transformed', type: 'solar'|'lunar', ticks: n }
@@ -191,6 +203,13 @@ LogRound = {                       // port of RoundLog, camelCase
   itemTriggers: [ItemTrigger], autoDrinks: [AutoDrink], queuedDrinks: [QueuedDrink],
   enemiesRemaining: 2, playerHealth: 58, playerMagicalShield: 6,
   playerPhysicalShield: 6, signature: 0, state: {...},
+}
+FoePreview = {                     // wavePreview rows (wave.rs generate_wave)
+  name, health, magicalShield, physicalShield,
+  attacks: [{ damageType, potency }],
+  essence: { solar, lunar },
+  innatePoison: null | { damagePerTick, rounds },
+  resistances: null | {...},       // null = neutral profile
 }
 Strike = { crit, damage: {health, shield, power}, damageType: 'physical'|'solar'|'lunar'|'poison',
            source, target }        // source/target: 'player' or the enemy name

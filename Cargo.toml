@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/game","prototype"]
+members = ["crates/game","crates/game-wasm","prototype"]
 
 [workspace.package]
 version = "0.0.1-local"

@@ -1,0 +1,376 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>engine tests — running…</title>
+</head>
+<body>
+<h1>prototype-html engine fidelity gates</h1>
+<pre id="results">running…</pre>
+<script src="../src/engine.rng.js"></script>
+<script src="../src/engine.data.js"></script>
+<script src="../src/engine.combat.js"></script>
+<script src="../src/engine.game.js"></script>
+<script>
+'use strict';
+(function () {
+  const lines = [];
+  let passed = 0;
+  let failed = 0;
+
+  const check = (name, condition, detail) => {
+    if (condition) {
+      passed += 1;
+      lines.push(`PASS ${name}`);
+    } else {
+      failed += 1;
+      lines.push(`FAIL ${name}${detail ? ` — ${detail}` : ''}`);
+    }
+  };
+
+  const eq = (name, actual, expected) => {
+    const a = JSON.stringify(actual);
+    const e = JSON.stringify(expected);
+    check(name, a === e, a === e ? '' : `got ${a}, want ${e}`);
+  };
+
+  const rng = window.GAME.rng;
+  const data = window.GAME.data;
+  const combat = window.GAME.combat;
+  const engine = window.GAME.engine;
+
+  // ---- Gate 1: splitmix64 goldens (captured from the Rust crate) ------------
+  {
+    const golden0 = [
+      '7960286522194355700', '487617019471545679', '17909611376780542444', '1961750202426094747',
+      '6038094601263162090', '3207296026000306913', '14232521865600346940', '4532161160992623299',
+    ];
+    const golden85 = [
+      '7932416640711727352', '15909119132689516861', '13566838025814666853', '13259164404948560199',
+      '10381752491033045465', '12331855917056825178', '16337293044232515086', '12698396120516511528',
+    ];
+    const draws = (seed) => {
+      const stream = rng.createRng(seed);
+      return Array.from({ length: 8 }, () => String(stream.nextU64()));
+    };
+    eq('gate 1: splitmix64 seed 0 goldens', draws(0), golden0);
+    eq('gate 1: splitmix64 seed 85 goldens', draws(85), golden85);
+    // battle_seed(85, 1..16), captured from the Rust crate.
+    eq('gate 1: battle_seed(85, 1)', String(rng.battleSeed(85, 1)), '13432527470776545160');
+    eq('gate 1: battle_seed(85, 16)', String(rng.battleSeed(85, 16)), '16963265718346550526');
+    // below/roll semantics: a zero chance never fires but still rolls.
+    const zero = rng.createRng(85);
+    let fired = false;
+    for (let i = 0; i < 16; i += 1) fired = fired || zero.roll(0);
+    check('gate 1: zero chance never fires', !fired);
+    check('gate 1: below(0) is 0', rng.createRng(1).below(0) === 0);
+  }
+
+  // ---- Gate 2: wave generation waves 1–20 (captured from the Rust crate) ----
+  {
+    const waveGoldens = {
+      1: ['Husk|14|8|8|3|6|3'],
+      2: ['Wisp|15|8|8|3|6|3'],
+      3: ['Snake|16|8|8|3|7|3', 'Brute|16|8|8|3|7|3'],
+      4: ['Brute|17|8|8|3|7|4', 'Gargoyle|17|8|8|3|7|4'],
+      5: ['Gargoyle|18|9|9|3|8|4', 'Reaver|18|9|9|3|8|4', 'Warden|18|9|9|3|8|4'],
+      6: ['Reaver|19|9|9|3|8|4', 'Warden|19|9|9|3|8|4', 'Revenant|19|9|9|3|8|4'],
+      7: ['Warden|20|9|9|3|9|5', 'Revenant|20|9|9|3|9|5', 'Husk|20|9|9|3|9|5'],
+      8: ['Revenant|21|9|9|4|9|5', 'Husk|21|9|9|4|9|5', 'Wisp|21|9|9|4|9|5'],
+      9: ['Husk|22|10|10|4|10|5', 'Wisp|22|10|10|4|10|5', 'Snake|22|10|10|4|10|5'],
+      10: ['Wisp|23|10|10|4|10|6', 'Snake|23|10|10|4|10|6', 'Brute|23|10|10|4|10|6'],
+      11: ['Snake|24|10|10|4|11|6', 'Brute|24|10|10|4|11|6', 'Gargoyle|24|10|10|4|11|6'],
+      12: ['Brute|25|10|10|4|11|6', 'Gargoyle|25|10|10|4|11|6', 'Reaver|25|10|10|4|11|6'],
+      13: ['Gargoyle|26|11|11|4|12|7', 'Reaver|26|11|11|4|12|7', 'Warden|26|11|11|4|12|7'],
+      14: ['Reaver|27|11|11|4|12|7', 'Warden|27|11|11|4|12|7', 'Revenant|27|11|11|4|12|7'],
+      15: ['Warden|28|11|11|5|13|7', 'Revenant|28|11|11|5|13|7', 'Husk|28|11|11|5|13|7'],
+      16: ['Revenant|29|11|11|5|13|8', 'Husk|29|11|11|5|13|8', 'Wisp|29|11|11|5|13|8'],
+      17: ['Husk|30|12|12|5|14|8', 'Wisp|30|12|12|5|14|8', 'Snake|30|12|12|5|14|8'],
+      18: ['Wisp|31|12|12|5|14|8', 'Snake|31|12|12|5|14|8', 'Brute|31|12|12|5|14|8'],
+      19: ['Snake|32|12|12|5|15|9', 'Brute|32|12|12|5|15|9', 'Gargoyle|32|12|12|5|15|9'],
+      20: ['Brute|33|12|12|5|15|9', 'Gargoyle|33|12|12|5|15|9', 'Reaver|33|12|12|5|15|9'],
+    };
+    let mismatches = [];
+    for (let wave = 1; wave <= 20; wave += 1) {
+      const foes = data.generateWave(wave).enemies.map((foe) => (
+        `${foe.name}|${foe.health}|${foe.magicalShield}|${foe.physicalShield}`
+        + `|${foe.attacks[0].potency}|${foe.essence.solar}|${foe.essence.lunar}`
+      ));
+      if (JSON.stringify(foes) !== JSON.stringify(waveGoldens[wave])) {
+        mismatches.push(`wave ${wave}: ${foes.join(',')} want ${waveGoldens[wave].join(',')}`);
+      }
+    }
+    check('gate 2: waves 1–20 match the Rust golden', mismatches.length === 0, mismatches.join(' ; '));
+  }
+
+  // ---- Gate 3: offer stream waves 1–10 at luck 0 (captured from Rust) ------
+  {
+    const offerGoldens = {
+      1: ['Granite Signet|common', 'Blight Ring|uncommon', 'Adderfocus|common'],
+      2: ['Draught of Potency|common', 'Lunar Signet|common', 'Emberward Charm|common'],
+      3: ['Stonebound Charm|uncommon', 'Nightsky Helm|common', 'Granite Signet|common'],
+      4: ['Emberguard Plate|uncommon', 'Lunar Signet|common', 'Healing Potion|common'],
+      5: ['Venom Vial|common', 'Moonveil Plate|common', 'Iron Sword|common'],
+      6: ['Lunar Signet|common', 'Healing Potion|common', 'Purifying Locket|uncommon'],
+      7: ['Riftwrath Focus|uncommon', 'Arcane Focus|common', 'Rift Edge|common'],
+      8: ['Iron Sword|common', 'Purifying Potion|common', 'Abyssal Charm|common'],
+      9: ['Arcane Focus|common', 'Adderfocus|common', 'Cinderfall Edge|common'],
+      10: ['Nightsky Helm|common', 'Draught of Potency|common', 'Stillheart|innate'],
+    };
+    let mismatches = [];
+    for (let wave = 1; wave <= 10; wave += 1) {
+      const offers = data.offerRewards(85, wave, 0).map((offer) => `${offer.name}|${offer.rarity ?? 'innate'}`);
+      if (JSON.stringify(offers) !== JSON.stringify(offerGoldens[wave])) {
+        mismatches.push(`wave ${wave}: ${offers.join(',')} want ${offerGoldens[wave].join(',')}`);
+      }
+    }
+    check('gate 3: offer stream waves 1–10 at luck 0', mismatches.length === 0, mismatches.join(' ; '));
+  }
+
+  // ---- Gate 4: the committed arc (seed 85 → clear 15, fall at 16) ----------
+  // The --fast picker policy ported from crates/game/examples/gameplay.rs.
+  const playArc = (seed) => {
+    const game = engine.createGame({ seed });
+    const picks = [];
+    const traces = [];
+    let cleared = 0;
+    for (let guard = 0; guard < 60; guard += 1) {
+      const start = game.startBattle();
+      if (!start.ok) throw new Error(`startBattle: ${start.message}`);
+      let outcome = 'ongoing';
+      for (let inner = 0; inner < 5000 && outcome === 'ongoing'; inner += 1) {
+        const result = game.step();
+        if (result.kind === 'roundComplete') outcome = result.outcome;
+        else if (result.kind !== 'exchange') throw new Error(`unexpected step result: ${result.kind}`);
+      }
+      if (outcome === 'ongoing') throw new Error('a round never closed');
+      const after = game.getState();
+      traces.push(JSON.stringify(after.log));
+      if (outcome !== 'victory') break;
+      cleared += 1;
+      const choice = pickOffer(after);
+      picks.push(choice.name);
+      const applied = game.chooseReward(choice.index);
+      if (!applied.ok) throw new Error(`chooseReward: ${applied.message}`);
+    }
+    return { cleared, picks, traces, final: game.getState() };
+  };
+
+  // gameplay.rs pick_offer: among the offers that fit the loadout (innates
+  // always fit), the best build — completing a set beats starting one, which
+  // beats anything, ties keeping draw order. With no fit, the first that
+  // packs, else the first.
+  const pickOffer = (snapshot) => {
+    const offers = snapshot.offers;
+    let best = null;
+    let bestScore = 0;
+    for (let index = 0; index < offers.length; index += 1) {
+      const offer = offers[index];
+      const reward = offer.reward;
+      let fits;
+      if (reward.kind === 'innate') fits = true;
+      else if (reward.kind === 'potion') fits = snapshot.belt.length < data.balance.potionBeltCapacity;
+      else fits = data.equipRejection(snapshot.loadout, reward.item, snapshot.stability) === null;
+      if (!fits) continue;
+      const score = offerBuildScore(snapshot, reward);
+      if (best === null || score > bestScore) {
+        best = { index, name: offer.name };
+        bestScore = score;
+      }
+    }
+    if (best !== null) return best;
+    const packable = offers.findIndex((offer) => (
+      offer.reward.kind === 'item' && snapshot.pack.length < data.packCapacity()
+    ));
+    const index = packable >= 0 ? packable : 0;
+    return { index, name: offers[index].name };
+  };
+
+  const offerBuildScore = (snapshot, reward) => {
+    if (reward.kind !== 'item') return 0;
+    const item = reward.item;
+    const set = data.sets[item.set.id];
+    if (set.threshold < 2) return 0;
+    const equipped = snapshot.loadout
+      .filter((worn) => worn.set.id === set.id && worn.slot !== null).length;
+    if (equipped === set.threshold - 1) return 2;
+    if (equipped === 0) return 1;
+    return 0;
+  };
+
+  // The Rust reference arc (captured: `cargo run -p game --example gameplay
+  // -- --fast` on seed 0x55 clears 15 waves and falls at 16).
+  const RUST_PICKS = [
+    'Granite Signet', 'Lunar Signet', 'Nightsky Helm', 'Emberguard Plate',
+    'Iron Sword', 'Purifying Locket', 'Riftwrath Focus', 'Purifying Potion',
+    'Arcane Focus', 'Stillheart', 'Lunar Signet', 'Adderfocus',
+    'Emberguard Plate', 'Ashen Signet', 'Cindertouch Charm',
+  ];
+
+  let arc = null;
+  let arcError = null;
+  try {
+    arc = playArc(85);
+  } catch (error) {
+    arcError = error;
+  }
+  check('gate 4: arc runs to completion', arcError === null, arcError ? String(arcError) : '');
+  if (arc !== null) {
+    check('gate 4: arc clears 15 waves', arc.cleared === 15, `cleared ${arc.cleared}`);
+    check('gate 4: arc falls at wave 16', arc.final.phase === 'runEnd' && arc.final.wave === 16,
+      `phase ${arc.final.phase} wave ${arc.final.wave}`);
+    eq('gate 4: arc picks match the Rust reference', arc.picks, RUST_PICKS);
+  }
+
+  // ---- Gate 5: determinism — same seed twice, identical traces --------------
+  {
+    const first = playArc(85);
+    const second = playArc(85);
+    check('gate 5: same seed replays byte-identical traces',
+      JSON.stringify(first.traces) === JSON.stringify(second.traces)
+      && JSON.stringify(first.picks) === JSON.stringify(second.picks));
+    // A different seed draws a different arc.
+    const other = playArc(86);
+    check('gate 5: a different seed diverges',
+      JSON.stringify(first.traces) !== JSON.stringify(other.traces));
+  }
+
+  // ---- Gate 6: hand-computed damage chain spot-checks ------------------------
+  {
+    // 1. Resistance off the shield while it stands: hit 10 against
+    //    resistance 4 → 6 reaches, the 10-point shield absorbs it whole.
+    let target = combat.createCombatant(20, 10, 10, 0);
+    target.resistances.physical = { kind: 'resistant', amount: 4 };
+    eq('gate 6: resistance then shield split',
+      combat.applyDamage(target, 'physical', 10), { health: 0, shield: 6, power: 6 });
+    check('gate 6: shield drained to 4', target.physicalShield.current === 4);
+
+    // 2. Overflow past a broken shield carries into Health: 10-point hit
+    //    against a 3-point shield → 3 absorbed, 7 to Health.
+    target = combat.createCombatant(20, 10, 3, 0);
+    eq('gate 6: overflow past a broken shield',
+      combat.applyDamage(target, 'physical', 10), { health: 7, shield: 3, power: 10 });
+    check('gate 6: health down to 13', target.health.current === 13);
+
+    // 3. The crit chain: potency 10 at stability 60, empty signature →
+    //    energy factor (60−0)·1000/50 = 1200, capped 250; scale(10, 250) =
+    //    ⌊(10·1250+500)/1000⌋ = 13; crit damage 150 → ⌊(13·1150+500)/1000⌋
+    //    = 15; against resistance 4 and a 10-point shield → 11 reaches,
+    //    10 absorbed, 1 to Health.
+    const stats = { solar: 0, lunar: 0, stability: 60 };
+    const power = combat.effectivePowerWithItemBonus(10, stats, { kind: 'blank' }, 0);
+    check('gate 6: energy factor fold gives 13', power === 13, `got ${power}`);
+    const crit = combat.scaleCrit(power, 150);
+    check('gate 6: crit scale gives 15', crit === 15, `got ${crit}`);
+    target = combat.createCombatant(20, 10, 10, 0);
+    target.resistances.physical = { kind: 'resistant', amount: 4 };
+    eq('gate 6: crit through resistance and shield',
+      combat.applyDamage(target, 'physical', crit), { health: 1, shield: 10, power: 11 });
+
+    // 4. Poison bypasses both shields and lands on Health directly.
+    target = combat.createCombatant(20, 10, 10, 0);
+    eq('gate 6: poison bypasses shields',
+      combat.applyDamage(target, 'poison', 4), { health: 4, shield: 0, power: 4 });
+    check('gate 6: shields untouched by poison',
+      target.physicalShield.current === 10 && target.magicalShield.current === 10);
+
+    // 5. Immunity nullifies a type entirely.
+    target = combat.createCombatant(20, 10, 10, 0);
+    target.resistances.physical = { kind: 'immune' };
+    eq('gate 6: immunity nullifies',
+      combat.applyDamage(target, 'physical', 50), { health: 0, shield: 0, power: 0 });
+  }
+
+  // ---- Sanity: a manage → battle → reward → manage loop on the real engine --
+  {
+    const game = engine.createGame({ seed: 85 });
+    const snapshot = game.getState();
+    // strike_preview on a fresh run: potency 10 through the capped energy
+    // factor ((60−0)·1000/50 = 1200 → cap 250) → ⌊(10·1250+500)/1000⌋ = 13.
+    // (The contract's illustrative `strikePreview: 10` predates this fold.)
+    check('loop: fresh run shape',
+      snapshot.phase === 'manage' && snapshot.wave === 1 && snapshot.health === 60
+      && snapshot.maxHealth === 60 && snapshot.stability === 60 && snapshot.belt.length === 2
+      && snapshot.autobattle === true && snapshot.strikePreview === 13,
+      JSON.stringify({ phase: snapshot.phase, wave: snapshot.wave, preview: snapshot.strikePreview }));
+    // Subscribers fire on every mutation.
+    let notifications = 0;
+    const unsubscribe = game.subscribe(() => { notifications += 1; });
+    game.toggleAutobattle();
+    check('loop: subscribe fires and unsubscribes', notifications === 1);
+    unsubscribe();
+    game.toggleAutobattle();
+    check('loop: unsubscribe stops notifications', notifications === 1);
+    // Mid-round agency is refused.
+    game.startBattle();
+    game.step();
+    const midRound = game.designate(0);
+    check('loop: mid-round agency refused', !midRound.ok && game.getState().battle.stepping === true);
+    // Drive the first battle to its close with the picker policy.
+    let outcome = 'ongoing';
+    while (outcome === 'ongoing') {
+      const result = game.step();
+      if (result.kind === 'roundComplete') outcome = result.outcome;
+    }
+    const afterBattle = game.getState();
+    check('loop: battle resolves and rewards appear',
+      outcome === 'victory' && afterBattle.phase === 'reward' && afterBattle.offers.length === 3,
+      `outcome ${outcome} phase ${afterBattle.phase}`);
+    const choice = pickOffer(afterBattle);
+    const applied = game.chooseReward(choice.index);
+    const managed = game.getState();
+    check('loop: reward routes back to manage on the next wave',
+      applied.ok && managed.phase === 'manage' && managed.wave === 2 && managed.acquired.length === 1,
+      JSON.stringify({ ok: applied.ok, phase: managed.phase, wave: managed.wave, acquired: managed.acquired }));
+    // Manage-phase potion use: healing tops the budget, purify refuses clean.
+    const healed = game.drinkPotion(0);
+    const afterHeal = game.getState();
+    check('loop: healing potion drinks between waves',
+      healed.ok && afterHeal.health <= 60 && afterHeal.belt.length === 1,
+      JSON.stringify({ health: afterHeal.health, belt: afterHeal.belt.length }));
+    const cleansed = game.drinkPotion(0);
+    check('loop: purify refuses without spending when clean',
+      !cleansed.ok && cleansed.message === 'no corruption to cleanse — the potion stays on the belt',
+      cleansed.message);
+  }
+
+  // ---- Sanity: the retreat seam (once per run, the wave repeats) --------------
+  {
+    const game = engine.createGame({ seed: 85 });
+    const driveToReward = () => {
+      game.startBattle();
+      let outcome = 'ongoing';
+      while (outcome === 'ongoing') {
+        const result = game.step();
+        if (result.kind === 'roundComplete') outcome = result.outcome;
+      }
+      return outcome;
+    };
+    check('retreat: wave 1 clears', driveToReward() === 'victory');
+    game.chooseReward(pickOffer(game.getState()).index);
+    check('retreat: wave 2 begins', driveToReward() === 'victory');
+    game.chooseReward(pickOffer(game.getState()).index);
+    game.startBattle();
+    const retreated = game.retreat();
+    const afterRetreat = game.getState();
+    check('retreat: the wave repeats on manage, once per run',
+      retreated.ok && afterRetreat.phase === 'manage' && afterRetreat.wave === 3
+      && afterRetreat.retreatSpent === true,
+      JSON.stringify({ phase: afterRetreat.phase, wave: afterRetreat.wave, spent: afterRetreat.retreatSpent }));
+    game.startBattle();
+    const second = game.retreat();
+    check('retreat: a spent retreat is refused',
+      !second.ok && game.getState().phase === 'battle',
+      second.message);
+  }
+
+  // ---- report -----------------------------------------------------------------
+  lines.push('', `PASS ${passed}/${passed + failed}`);
+  const results = document.getElementById('results');
+  results.textContent = lines.join('\n');
+  document.title = failed === 0 ? `engine tests — PASS ${passed}/${passed + failed}`
+    : `engine tests — FAIL ${failed} of ${passed + failed}`;
+})();
+</script>
+</body>
+</html>

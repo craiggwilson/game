@@ -1,0 +1,779 @@
+// The presentation layer: HUD, doll/pack/belt panels, drag & drop, tooltips,
+// reward cards, battle pacing, and the battle log. Reads the engine strictly
+// through the CONTRACT.md API, so the mock and the real engine are swappable.
+'use strict';
+
+(function () {
+  const GAME = (window.GAME = window.GAME || {});
+
+  // Pacing constants mirrored from prototype/src/playback.rs.
+  const STRIKE_PAUSE_MS = 300;
+  const ROUND_PAUSE_MS = 700;
+
+  const ARCHETYPE_ICON = { physical: 'item_physical', magic: 'item_magic', artifact: 'item_artifact' };
+  const POTION_ICON = { healing: 'potion_healing', purifying: 'potion_purifying', potency: 'potion_potency' };
+  const RARITY_LABEL = { common: 'Common', uncommon: 'Uncommon', rare: 'Rare', null: 'Innate' };
+
+  // The doll's compact 3x3: null marks the empty center-adjacent cell.
+  const DOLL_CELLS = [
+    { slot: 'necklace', label: 'Neck' }, { slot: 'helmet', label: 'Head' }, null,
+    { slot: 'hand', pair: 0, label: 'Hand' }, { slot: 'body', label: 'Chest' }, { slot: 'hand', pair: 1, label: 'Hand' },
+    { slot: 'ring', pair: 0, label: 'Ring' }, { slot: 'boots', label: 'Boots' }, { slot: 'ring', pair: 1, label: 'Ring' },
+  ];
+
+  const EFFECT_TEXT = {
+    applyPoison: (e) => `poison ${e.damagePerTick}/tick for ${e.rounds} rounds`,
+    grantAttack: (e) => `grants ${e.damageType} ${e.potency}`,
+    critChance: (e) => `crit chance +${e.amount}‰`,
+    critDamage: (e) => `crit damage +${e.amount}‰`,
+    dodge: (e) => `dodge +${e.amount}‰`,
+    counterChance: (e) => `counter +${e.amount}‰`,
+    stunChance: (e) => `stun +${e.amount}‰`,
+    luck: (e) => `luck +${e.amount}‰`,
+    potency: (e) => `potency +${e.amount}‰`,
+    purify: () => 'purifies',
+    rebuildShield: (e) => `rebuilds ${e.which} shield +${e.amount}`,
+    resist: (e) => `${e.damageType} resistance +${e.amount}`,
+    stability: (e) => `stability ${e.amount >= 0 ? '+' : ''}${e.amount}`,
+  };
+
+  // ===== tiny DOM helpers =====
+
+  function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text !== undefined) node.textContent = text;
+    return node;
+  }
+
+  function button(className, text, onClick) {
+    const node = el('button', className, text);
+    node.type = 'button';
+    node.addEventListener('click', onClick);
+    return node;
+  }
+
+  function icon(imgFile, size) {
+    const img = el('img', 'icon');
+    img.src = 'assets/sprites/' + imgFile + '.png';
+    img.alt = '';
+    img.width = size;
+    img.height = size;
+    return img;
+  }
+
+  // ===== boot =====
+
+  const dom = {};
+  let game = null;
+  let scene = null;
+  let snapshot = null;
+  let prevPhase = null;
+  let lastOffersKey = null;
+
+  const pace = { timer: null, running: false, speed: 1, paused: false, agencyWait: false };
+  const drag = { active: false, source: null, ghost: null, selected: null };
+  let bannerTimer = null;
+
+  function boot() {
+    cacheDom();
+    // `#engine=mock` forces the scripted mock even when the real engine is
+    // loaded — the verification hook for headless shots.
+    const params = new URLSearchParams(location.hash.replace(/^#/, ''));
+    const forceMock = params.get('engine') === 'mock';
+    const createGame = (!forceMock && GAME.engine && GAME.engine.createGame)
+      || (GAME.mock && GAME.mock.createGame);
+    if (!createGame) {
+      dom.center.innerHTML = '';
+      dom.center.appendChild(el('div', 'boot-error', 'No engine found: load src/engine.game.js or src/mock.js.'));
+      return;
+    }
+    game = createGame({ seed: 85 });
+    scene = GAME.scene.create(dom.scene);
+    game.subscribe((next) => {
+      snapshot = next;
+      scene.setSnapshot(next);
+      render();
+    });
+    wireControls();
+    snapshot = game.getState();
+    scene.setSnapshot(snapshot);
+    applyHash(snapshot);
+    render();
+  }
+
+  function cacheDom() {
+    for (const id of ['hud-wave', 'hud-phase', 'hud-health-fill', 'hud-health-text', 'hud-essence',
+      'hud-stability', 'hud-weight', 'hud-preview', 'hud-state', 'btn-autobattle', 'btn-retreat',
+      'btn-pause', 'speed-group', 'btn-log', 'seed-input', 'btn-newrun', 'doll-grid', 'doll-stats',
+      'pack-slots', 'pack-count', 'belt-slots', 'innates-list', 'scene', 'center', 'action-bar',
+      'wave-banner', 'reward-overlay', 'runend-overlay', 'log', 'log-panel', 'banner', 'tooltip',
+      'drag-ghost']) {
+      dom[id.replace(/-(\w)/g, (m, c) => c.toUpperCase())] = document.getElementById(id);
+    }
+    dom.tooltip.hidden = true;
+  }
+
+  // ===== controls =====
+
+  function wireControls() {
+    dom.btnAutobattle.addEventListener('click', () => act(game.toggleAutobattle()));
+    dom.btnRetreat.addEventListener('click', () => act(game.retreat()));
+    dom.btnPause.addEventListener('click', () => {
+      pace.paused = !pace.paused;
+      if (!pace.paused) resumePacing();
+      else cancelPace();
+      render();
+    });
+    for (const btn of dom.speedGroup.querySelectorAll('button')) {
+      btn.addEventListener('click', () => {
+        pace.speed = Number(btn.dataset.speed);
+        if (!pace.paused) {
+          cancelPace();
+          resumePacing();
+        }
+        render();
+      });
+    }
+    dom.btnLog.addEventListener('click', () => {
+      dom.logPanel.classList.toggle('hidden');
+      render();
+    });
+    dom.btnNewrun.addEventListener('click', () => {
+      const seed = dom.seedInput.value === '' ? undefined : Number(dom.seedInput.value);
+      act(game.newRun(seed));
+    });
+    dom.scene.addEventListener('click', (event) => {
+      const hit = scene.hitTest(event.offsetX, event.offsetY);
+      if (hit && hit.kind === 'enemy') act(game.designate(hit.id));
+    });
+    window.addEventListener('resize', () => scene.resize());
+  }
+
+  // Run an engine action, surfacing its message in the banner.
+  function act(result) {
+    if (result && result.message) showBanner(result.message);
+    return result;
+  }
+
+  function showBanner(message) {
+    dom.banner.textContent = message;
+    dom.banner.classList.add('flash');
+    if (bannerTimer) clearTimeout(bannerTimer);
+    bannerTimer = setTimeout(() => dom.banner.classList.remove('flash'), 2400);
+  }
+
+  // ===== battle pacing =====
+
+  function cancelPace() {
+    if (pace.timer) {
+      clearTimeout(pace.timer);
+      pace.timer = null;
+    }
+  }
+
+  function resumePacing() {
+    if (!snapshot || snapshot.phase !== 'battle' || pace.paused) return;
+    if (pace.agencyWait || !snapshot.autobattle) return;
+    if (pace.timer || pace.running) return;
+    pace.timer = setTimeout(stepOnce, STRIKE_PAUSE_MS / pace.speed);
+  }
+
+  function stepOnce() {
+    pace.timer = null;
+    // The running flag keeps the render-triggered resumePacing from
+    // double-scheduling while game.step()'s notification re-renders.
+    pace.running = true;
+    try {
+      if (!snapshot || snapshot.phase !== 'battle' || pace.paused) return;
+      const result = game.step();
+      if (result.kind === 'exchange') {
+        scene.feed(result.event);
+        pace.timer = setTimeout(stepOnce, STRIKE_PAUSE_MS / pace.speed);
+      } else if (result.kind === 'roundComplete') {
+        if (result.outcome === 'ongoing') {
+          if (snapshot.autobattle) {
+            pace.timer = setTimeout(stepOnce, ROUND_PAUSE_MS / pace.speed);
+          } else {
+            pace.agencyWait = true;
+            render();
+          }
+        }
+        // victory/defeat: the engine changed phase; the subscription re-rendered.
+      }
+    } finally {
+      pace.running = false;
+    }
+  }
+
+  function resolveRound() {
+    pace.agencyWait = false;
+    stepOnce();
+  }
+
+  // ===== hash-driven headless shots =====
+  // #phase=manage|battle|reward|runEnd drives the game to that phase; an
+  // optional &steps=N leaves the battle mid-fight after N exchanges.
+  function applyHash(current) {
+    let params;
+    try {
+      params = new URLSearchParams(location.hash.replace(/^#/, ''));
+    } catch {
+      return;
+    }
+    // `&freeze=1` stops the pacer so a shot lands exactly where the driving
+    // left it — the deterministic-screenshot hook. It also suppresses entry
+    // animations, which headless virtual time does not reliably complete.
+    if (params.get('freeze') === '1') {
+      pace.paused = true;
+      cancelPace();
+      document.body.classList.add('no-anim');
+    }
+    const target = params.get('phase');
+    if (!target) return;
+    const steps = parseInt(params.get('steps') || '6', 10);
+    let guard = 0;
+    while (guard += 1, guard < 400) {
+      const s = game.getState();
+      if (target === 'battle') {
+        if (s.phase === 'manage') {
+          game.startBattle();
+          for (let i = 0; i < steps; i += 1) {
+            const r = game.step();
+            if (r.kind !== 'exchange') break;
+          }
+          break;
+        }
+        if (s.phase !== 'battle') break;
+        const r = game.step();
+        if (r.kind !== 'exchange') break;
+      } else {
+        if (s.phase === target) break;
+        if (s.phase === 'manage') game.startBattle();
+        else if (s.phase === 'battle') {
+          const r = game.step();
+          if (r.kind === 'error') break;
+        } else if (s.phase === 'reward') {
+          game.chooseReward(0);
+        } else break;
+      }
+    }
+  }
+
+  // ===== render =====
+
+  function render() {
+    if (!snapshot) return;
+    renderHud();
+    renderDoll();
+    renderPackAndBelt();
+    renderActionBar();
+    renderLog();
+    renderOverlays();
+    if (prevPhase !== 'battle' && snapshot.phase === 'battle') {
+      scene.clearUnits();
+      showWaveBanner();
+    }
+    prevPhase = snapshot.phase;
+    // The autobattle clock self-arms whenever a battle is live and unhalted.
+    if (snapshot.phase === 'battle') resumePacing();
+    else pace.agencyWait = false;
+  }
+
+  function renderHud() {
+    const s = snapshot;
+    dom.hudWave.textContent = `Wave ${s.wave}`;
+    dom.hudPhase.textContent = s.phase === 'runEnd' ? 'run end' : s.phase;
+    const fraction = Math.max(0, s.health / s.maxHealth);
+    dom.hudHealthFill.style.width = `${fraction * 100}%`;
+    dom.hudHealthText.textContent = `${s.health}/${s.maxHealth}`;
+    dom.hudEssence.replaceChildren(
+      el('span', 'essence solar', `☀ ${s.solar ?? 0}`),
+      el('span', 'essence lunar', `☾ ${s.lunar ?? 0}`),
+    );
+    dom.hudStability.textContent = `stab ${s.stability}${s.effectiveStability !== s.stability ? ` → ${s.effectiveStability}` : ''}`;
+    dom.hudWeight.textContent = `wt ${s.weight.carried}/${s.weight.capacity}`;
+    dom.hudPreview.textContent = `strike ${s.strikePreview}`;
+    dom.hudState.textContent = stateLabel(s.state);
+    dom.hudState.className = 'hud-state state-' + s.state.kind;
+    dom.btnAutobattle.textContent = s.autobattle ? 'Autobattle: ON' : 'Autobattle: OFF';
+    dom.btnAutobattle.classList.toggle('on', s.autobattle);
+    dom.btnRetreat.textContent = s.retreatSpent ? 'Retreat (spent)' : 'Retreat';
+    dom.btnRetreat.disabled = s.retreatSpent || s.phase !== 'battle';
+    dom.btnPause.textContent = pace.paused ? '▶ Resume' : '❚❚ Pause';
+    for (const btn of dom.speedGroup.querySelectorAll('button')) {
+      btn.classList.toggle('active', Number(btn.dataset.speed) === pace.speed && !pace.paused);
+    }
+    dom.btnLog.classList.toggle('active', !dom.logPanel.classList.contains('hidden'));
+  }
+
+  function stateLabel(state) {
+    if (state.kind === 'unique') return `Unique — ${state.ability}`;
+    if (state.kind === 'transformed') return `Transformed (${state.type}, ${state.ticks})`;
+    if (state.kind === 'corrupted') return `Corrupted (${state.ticks})`;
+    return 'Blank';
+  }
+
+  function showWaveBanner() {
+    dom.waveBanner.textContent = `WAVE ${snapshot.wave}`;
+    dom.waveBanner.classList.remove('show');
+    // Force a reflow so the sweep animation restarts on every wave.
+    void dom.waveBanner.offsetWidth;
+    dom.waveBanner.classList.add('show');
+  }
+
+  // ----- left: equipment doll -----
+
+  function loadoutForSlot(slot, pair) {
+    const worn = snapshot.loadout.filter((item) => item.slot === slot);
+    return worn[pair || 0] || null;
+  }
+
+  function loadoutIndexFor(item) {
+    return snapshot.loadout.indexOf(item);
+  }
+
+  function renderDoll() {
+    dom.dollGrid.replaceChildren();
+    for (const cell of DOLL_CELLS) {
+      if (!cell) {
+        const center = el('div', 'doll-center');
+        center.appendChild(icon('player', 56));
+        dom.dollGrid.appendChild(center);
+        continue;
+      }
+      const item = loadoutForSlot(cell.slot, cell.pair);
+      const slot = el('div', 'slot doll-slot' + (item ? ' filled' : ''), '');
+      slot.dataset.zone = 'doll';
+      slot.appendChild(el('div', 'slot-label', cell.label));
+      if (item) {
+        slot.appendChild(icon(ARCHETYPE_ICON[item.archetype], 34));
+        slot.dataset.kind = 'loadout';
+        slot.dataset.index = String(loadoutIndexFor(item));
+        attachItemHandlers(slot, item);
+      } else {
+        // An empty doll slot is still a click-target for a selected pack item.
+        slot.addEventListener('pointerup', () => clickSelect('loadout', -1, null));
+      }
+      if (drag.selected && drag.selected.kind === 'loadout' &&
+          Number(slot.dataset.index || -1) === drag.selected.index) {
+        slot.classList.add('selected');
+      }
+      dom.dollGrid.appendChild(slot);
+    }
+    renderDollStats();
+  }
+
+  function renderDollStats() {
+    const battle = snapshot.battle;
+    const chances = battle ? battle.player.chances : { crit: 100, critDamage: 150, dodge: 50, stun: 0, counter: 50, luck: 0 };
+    const lines = [
+      `crit ${chances.crit}‰ · crit dmg ${chances.critDamage}‰`,
+      `dodge ${chances.dodge}‰ · counter ${chances.counter}‰`,
+      `stun ${chances.stun}‰ · luck ${chances.luck}‰`,
+    ];
+    if (snapshot.potencyBuff > 0) lines.push(`potency buff +${snapshot.potencyBuff}‰`);
+    dom.dollStats.replaceChildren(...lines.map((line) => el('div', 'stat-line', line)));
+  }
+
+  // ----- right: pack, belt, innates -----
+
+  function renderPackAndBelt() {
+    dom.packCount.textContent = `${snapshot.pack.length}/4`;
+    dom.packSlots.replaceChildren();
+    for (let i = 0; i < 4; i += 1) {
+      const item = snapshot.pack[i];
+      const slot = el('div', 'slot pack-slot' + (item ? ' filled' : ''));
+      slot.dataset.zone = 'pack';
+      if (item) {
+        slot.appendChild(icon(ARCHETYPE_ICON[item.archetype], 34));
+        slot.dataset.kind = 'pack';
+        slot.dataset.index = String(i);
+        attachItemHandlers(slot, item);
+        if (drag.selected && drag.selected.kind === 'pack' && drag.selected.index === i) {
+          slot.classList.add('selected');
+        }
+      } else {
+        slot.appendChild(el('div', 'slot-label', 'empty'));
+        // An empty pack slot is still a click-target for a selected doll item.
+        slot.addEventListener('pointerup', () => clickSelect('pack', i, null));
+      }
+      dom.packSlots.appendChild(slot);
+    }
+    dom.beltSlots.replaceChildren();
+    snapshot.belt.forEach((potion, i) => {
+      const slot = el('div', 'slot belt-slot filled');
+      slot.appendChild(icon(POTION_ICON[potion.id], 30));
+      slot.dataset.kind = 'belt';
+      slot.dataset.index = String(i);
+      if (snapshot.battle && snapshot.battle.queuedPotion === i) slot.classList.add('queued');
+      slot.addEventListener('click', () => {
+        if (snapshot.phase === 'manage') {
+          act(game.drinkPotion(i));
+        } else if (snapshot.phase === 'battle') {
+          act(snapshot.autobattle ? game.queuePotion(i) : game.drink(i));
+        }
+      });
+      attachTooltip(slot, { type: 'potion', potion });
+      dom.beltSlots.appendChild(slot);
+    });
+    if (snapshot.belt.length === 0) {
+      dom.beltSlots.appendChild(el('div', 'slot-label dim', '(belt empty)'));
+    }
+    dom.innatesList.replaceChildren();
+    if (snapshot.innates.length === 0) {
+      dom.innatesList.appendChild(el('div', 'slot-label dim', '(no innates awakened)'));
+    }
+    for (const innate of snapshot.innates) {
+      const row = el('div', 'innate-row');
+      row.appendChild(el('span', 'innate-name', innate.name));
+      row.appendChild(el('span', 'innate-detail', `+${innate.potencyPermilles}‰ · stab ${innate.stability >= 0 ? '+' : ''}${innate.stability}`));
+      attachTooltip(row, { type: 'innate', innate });
+      dom.innatesList.appendChild(row);
+    }
+  }
+
+  // ----- item interaction: drag & drop + click-select fallback -----
+
+  function attachItemHandlers(slot, item) {
+    attachTooltip(slot, { type: 'item', item });
+    slot.addEventListener('pointerdown', (event) => {
+      if (snapshot.phase !== 'manage') return;
+      event.preventDefault();
+      slot.setPointerCapture(event.pointerId);
+      const startX = event.clientX;
+      const startY = event.clientY;
+      let moved = false;
+      const onMove = (moveEvent) => {
+        if (!moved && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) > 5) {
+          moved = true;
+          beginDrag(slot.dataset.kind, Number(slot.dataset.index), item);
+        }
+        if (moved) moveDrag(moveEvent);
+      };
+      const onUp = (upEvent) => {
+        slot.removeEventListener('pointermove', onMove);
+        slot.removeEventListener('pointerup', onUp);
+        slot.removeEventListener('pointercancel', onUp);
+        if (moved) endDrag(upEvent);
+        else clickSelect(slot.dataset.kind, Number(slot.dataset.index), item);
+      };
+      slot.addEventListener('pointermove', onMove);
+      slot.addEventListener('pointerup', onUp);
+      slot.addEventListener('pointercancel', onUp);
+    });
+  }
+
+  function itemOf(kind, index) {
+    return kind === 'pack' ? snapshot.pack[index] : snapshot.loadout[index];
+  }
+
+  function clickSelect(kind, index, item) {
+    if (snapshot.phase !== 'manage') {
+      // In battle the pack fires carried items; the doll is view-only.
+      if (snapshot.phase === 'battle' && kind === 'pack') act(game.firePackItem(index));
+      return;
+    }
+    const selected = drag.selected;
+    // Click-select → click-target: a selected item drops onto the clicked zone.
+    if (selected) {
+      if (selected.kind === 'pack' && kind === 'loadout') {
+        const result = game.equipFromPack(selected.index);
+        drag.selected = null;
+        if (!result.ok) showBanner(result.message);
+        else act(result);
+        render();
+        return;
+      }
+      if (selected.kind === 'loadout' && kind === 'pack') {
+        const result = game.unequipToPack(selected.index);
+        drag.selected = null;
+        if (!result.ok) showBanner(result.message);
+        else act(result);
+        render();
+        return;
+      }
+    }
+    if (!item) {
+      drag.selected = null;
+      render();
+      return;
+    }
+    if (selected && selected.kind === kind && selected.index === index) {
+      drag.selected = null;
+      render();
+      return;
+    }
+    drag.selected = { kind, index, item };
+    render();
+    showBanner(`${item.name} selected — click a ${kind === 'pack' ? 'doll slot' : 'pack slot'} to move it`);
+  }
+
+  function beginDrag(kind, index, item) {
+    drag.active = true;
+    drag.source = { kind, index, item };
+    drag.selected = null;
+    dom.dragGhost.replaceChildren(icon(ARCHETYPE_ICON[item.archetype], 40));
+    dom.dragGhost.hidden = false;
+    highlightDropZones(item, kind);
+  }
+
+  function moveDrag(event) {
+    dom.dragGhost.style.left = `${event.clientX + 12}px`;
+    dom.dragGhost.style.top = `${event.clientY + 12}px`;
+  }
+
+  function highlightDropZones(item, kind) {
+    // Mark every doll slot: matching ones glow green, the rest dim.
+    for (const slot of document.querySelectorAll('.doll-slot')) {
+      const matches = item.slot &&
+        slot.querySelector('.slot-label').textContent.toLowerCase() === item.slot;
+      slot.classList.add(matches ? 'drop-ok' : 'drop-dim');
+    }
+    if (kind === 'loadout') {
+      for (const slot of document.querySelectorAll('.pack-slot')) {
+        slot.classList.add('drop-ok');
+      }
+    }
+  }
+
+  function clearDropHighlights() {
+    for (const slot of document.querySelectorAll('.slot')) {
+      slot.classList.remove('drop-ok', 'drop-dim');
+    }
+  }
+
+  function endDrag(event) {
+    drag.active = false;
+    dom.dragGhost.hidden = true;
+    clearDropHighlights();
+    const target = document.elementFromPoint(event.clientX, event.clientY);
+    const slot = target && target.closest ? target.closest('.slot') : null;
+    const source = drag.source;
+    drag.source = null;
+    if (!slot) {
+      render();
+      return;
+    }
+    const zone = slot.dataset.zone;
+    if (source.kind === 'pack' && zone === 'doll') {
+      const result = game.equipFromPack(source.index);
+      if (!result.ok) rejectSlot(slot, result.message);
+      else act(result);
+    } else if (source.kind === 'loadout' && zone === 'pack') {
+      const result = game.unequipToPack(source.index);
+      if (!result.ok) rejectSlot(slot, result.message);
+      else act(result);
+    } else {
+      showBanner('that drop does not fit — items move between pack and doll');
+      render();
+    }
+  }
+
+  function rejectSlot(slot, message) {
+    slot.classList.add('reject');
+    setTimeout(() => slot.classList.remove('reject'), 450);
+    showBanner(message);
+  }
+
+  // ----- action bar (phase-specific controls) -----
+
+  function renderActionBar() {
+    const bar = dom.actionBar;
+    bar.replaceChildren();
+    const s = snapshot;
+    if (s.phase === 'manage') {
+      bar.appendChild(button('primary', '⚔ Start Battle', () => act(game.startBattle())));
+      bar.appendChild(button('', s.autobattle ? 'Autobattle: ON' : 'Autobattle: OFF', () => act(game.toggleAutobattle())));
+      bar.appendChild(el('span', 'hint', 'drag items between pack and doll · click a potion to drink'));
+    } else if (s.phase === 'battle') {
+      const stepping = s.battle && s.battle.stepping;
+      if (stepping) {
+        bar.appendChild(el('span', 'round-label', `Round ${s.battle.round} — blows exchange…`));
+      } else if (s.autobattle) {
+        bar.appendChild(el('span', 'round-label', 'between rounds — click a belt potion to queue it'));
+      } else {
+        bar.appendChild(button('primary', '▶ Resolve Round', resolveRound));
+        bar.appendChild(el('span', 'hint', 'click an enemy to designate · click a potion to drink · click a pack item to fire'));
+      }
+      bar.appendChild(button('danger', s.retreatSpent ? 'Retreat (spent)' : 'Retreat', () => act(game.retreat())));
+    }
+  }
+
+  // ----- battle log -----
+
+  function renderLog() {
+    if (dom.logPanel.classList.contains('hidden')) return;
+    const lines = [];
+    for (const round of snapshot.log) {
+      lines.push(el('div', 'log-round', `— Round ${round.round} —`));
+      for (const strike of round.strikes) {
+        if (strike.damageType === 'death') {
+          lines.push(el('div', 'log-death', `${name(strike.target)} falls`));
+          continue;
+        }
+        const absorbed = strike.damage.shield > 0 ? ` (${strike.damage.shield} absorbed)` : '';
+        const crit = strike.crit ? ' ✦CRIT' : '';
+        lines.push(el('div', 'log-strike',
+          `${name(strike.source)} hits ${name(strike.target)} — ${strike.damage.power} ${strike.damageType}${crit}${absorbed}`));
+      }
+      for (const dodge of round.dodges) {
+        lines.push(el('div', 'log-dodge', `${name(dodge.attacker)}'s strike misses ${name(dodge.victim)}`));
+      }
+      for (const stun of round.stuns) {
+        lines.push(el('div', 'log-stun', `${name(stun.target)} is stunned`));
+      }
+    }
+    if (lines.length === 0) lines.push(el('div', 'log-dim', 'the log fills as rounds resolve'));
+    dom.log.replaceChildren(...lines.slice(-40));
+    dom.log.scrollTop = dom.log.scrollHeight;
+  }
+
+  function name(source) {
+    return source === 'player' ? 'You' : source;
+  }
+
+  // ----- overlays: rewards and run end -----
+
+  function renderOverlays() {
+    const s = snapshot;
+    const showReward = s.phase === 'reward' && s.offers;
+    dom.rewardOverlay.classList.toggle('hidden', !showReward);
+    if (showReward) {
+      const key = `reward-${s.wave}`;
+      if (lastOffersKey !== key) {
+        lastOffersKey = key;
+        buildRewardCards();
+      }
+    } else {
+      lastOffersKey = null;
+    }
+    const showEnd = s.phase === 'runEnd';
+    dom.runendOverlay.classList.toggle('hidden', !showEnd);
+    if (showEnd && dom.runendOverlay.childElementCount === 0) buildRunEnd();
+    if (!showEnd) dom.runendOverlay.replaceChildren();
+  }
+
+  function buildRewardCards() {
+    const wrap = dom.rewardOverlay;
+    wrap.replaceChildren();
+    wrap.appendChild(el('div', 'reward-title', `Wave ${snapshot.wave} cleared — choose a reward`));
+    const row = el('div', 'reward-row');
+    snapshot.offers.forEach((offer, index) => {
+      const rarity = offer.rarity === null ? 'innate' : offer.rarity;
+      const card = el('button', `reward-card rarity-${rarity}`);
+      card.type = 'button';
+      card.style.animationDelay = `${index * 140}ms`;
+      card.appendChild(el('div', 'card-tier', RARITY_LABEL[offer.rarity === null ? 'null' : offer.rarity]));
+      card.appendChild(el('div', 'card-name', offer.name));
+      card.appendChild(el('div', 'card-blurb', offer.blurb));
+      if (offer.reward.kind === 'item') {
+        const item = offer.reward.item;
+        card.appendChild(el('div', 'card-meta', `${item.slot || 'carried'} · ${item.archetype} · wt ${item.weight}`));
+        for (const effect of item.effects) {
+          card.appendChild(el('div', 'card-effect', EFFECT_TEXT[effect.kind] ? EFFECT_TEXT[effect.kind](effect) : effect.kind));
+        }
+      } else if (offer.reward.kind === 'potion') {
+        card.appendChild(icon(POTION_ICON[offer.reward.id], 34));
+      } else {
+        const innate = offer.reward.innate;
+        card.appendChild(el('div', 'card-meta', `+${innate.potencyPermilles}‰ potency · stab ${innate.stability}`));
+      }
+      card.addEventListener('click', () => act(game.chooseReward(index)));
+      row.appendChild(card);
+    });
+    wrap.appendChild(row);
+  }
+
+  function buildRunEnd() {
+    const wrap = dom.runendOverlay;
+    wrap.replaceChildren();
+    wrap.appendChild(el('div', 'end-title', 'The run ends here'));
+    wrap.appendChild(el('div', 'end-sub', `You fell on wave ${snapshot.wave}. The waves cleared are the score.`));
+    const list = el('div', 'end-acquired');
+    if (snapshot.acquired.length === 0) {
+      list.appendChild(el('div', 'end-line dim', '(nothing acquired)'));
+    }
+    for (const acquired of snapshot.acquired) {
+      list.appendChild(el('div', 'end-line', acquired));
+    }
+    wrap.appendChild(list);
+    wrap.appendChild(el('div', 'end-stats',
+      `essence ☀${snapshot.solar ?? 0} ☾${snapshot.lunar ?? 0} · health ${snapshot.health ?? 0}/${snapshot.maxHealth ?? 60}`));
+    wrap.appendChild(button('primary', 'New Run', () => act(game.newRun())));
+  }
+
+  // ----- tooltips -----
+
+  let tooltipTarget = null;
+
+  document.addEventListener('pointerover', (event) => {
+    const node = event.target.closest ? event.target.closest('[data-tooltip]') : null;
+    if (!node) {
+      if (tooltipTarget) {
+        dom.tooltip.hidden = true;
+        tooltipTarget = null;
+      }
+      return;
+    }
+    if (node === tooltipTarget) return;
+    tooltipTarget = node;
+    buildTooltip(node);
+  });
+
+  document.addEventListener('pointermove', (event) => {
+    if (!tooltipTarget) return;
+    positionTooltip(event.clientX, event.clientY);
+  });
+
+  function attachTooltip(node, data) {
+    node.dataset.tooltip = '1';
+    node._tipData = data;
+  }
+
+  function buildTooltip(node) {
+    const data = node._tipData;
+    if (!data) return;
+    const tip = dom.tooltip;
+    tip.replaceChildren();
+    if (data.type === 'item') {
+      const item = data.item;
+      tip.appendChild(el('div', 'tip-name', item.name));
+      tip.appendChild(el('div', 'tip-blurb', item.blurb));
+      tip.appendChild(el('div', 'tip-meta',
+        `${item.slot || 'carried'} · ${item.archetype} · wt ${item.weight} · condition ${item.condition}${item.twoHanded ? ' · 2-handed' : ''}`));
+      for (const effect of item.effects) {
+        tip.appendChild(el('div', 'tip-effect', EFFECT_TEXT[effect.kind] ? EFFECT_TEXT[effect.kind](effect) : effect.kind));
+      }
+      if (item.set) {
+        tip.appendChild(el('div', 'tip-set', `set: ${item.set.name} (${item.set.threshold}) — ${item.set.bonusName}`));
+      }
+    } else if (data.type === 'potion') {
+      tip.appendChild(el('div', 'tip-name', data.potion.name));
+      tip.appendChild(el('div', 'tip-blurb', data.potion.blurb));
+      tip.appendChild(el('div', 'tip-meta', snapshot.phase === 'battle'
+        ? (snapshot.autobattle ? 'click to queue — applies next turn' : 'click to drink now')
+        : 'click to drink'));
+    } else {
+      tip.appendChild(el('div', 'tip-name', data.innate.name));
+      tip.appendChild(el('div', 'tip-blurb', data.innate.blurb));
+      tip.appendChild(el('div', 'tip-meta', `+${data.innate.potencyPermilles}‰ potency · stability ${data.innate.stability}`));
+    }
+    tip.hidden = false;
+  }
+
+  function positionTooltip(x, y) {
+    const tip = dom.tooltip;
+    const rect = tip.getBoundingClientRect();
+    tip.style.left = `${Math.min(x + 14, window.innerWidth - rect.width - 8)}px`;
+    tip.style.top = `${Math.min(y + 14, window.innerHeight - rect.height - 8)}px`;
+  }
+
+  // ===== go =====
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();

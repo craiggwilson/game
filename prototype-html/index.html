@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ashfall Descent — HTML prototype</title>
+  <link rel="stylesheet" href="src/style.css">
+  <!--
+    Headless screenshot driving: open with #phase=manage|battle|reward|runEnd
+    (optionally &steps=N to leave the battle mid-fight). See src/ui.js applyHash.
+  -->
+</head>
+<body>
+  <div id="app">
+    <header id="hud">
+      <div class="hud-group">
+        <span id="hud-wave" class="hud-wave">Wave 1</span>
+        <span id="hud-phase" class="hud-phase">manage</span>
+      </div>
+      <div class="hud-group hud-center">
+        <div class="hud-health">
+          <div class="hud-bar"><div id="hud-health-fill" class="hud-health-fill"></div></div>
+          <span id="hud-health-text" class="hud-health-text">60/60</span>
+        </div>
+        <span id="hud-essence" class="hud-essence"></span>
+        <span id="hud-stability" class="hud-stat"></span>
+        <span id="hud-weight" class="hud-stat"></span>
+        <span id="hud-preview" class="hud-stat"></span>
+        <span id="hud-state" class="hud-state state-blank">Blank</span>
+      </div>
+      <div class="hud-group">
+        <button id="btn-autobattle" type="button" class="chip on">Autobattle: ON</button>
+        <button id="btn-retreat" type="button" class="chip danger">Retreat</button>
+        <button id="btn-pause" type="button" class="chip">❚❚ Pause</button>
+        <span id="speed-group" class="speed-group">
+          <button type="button" data-speed="1">1×</button>
+          <button type="button" data-speed="2">2×</button>
+          <button type="button" data-speed="4">4×</button>
+        </span>
+        <button id="btn-log" type="button" class="chip">Log</button>
+        <input id="seed-input" type="number" class="seed-input" placeholder="seed" aria-label="run seed">
+        <button id="btn-newrun" type="button" class="chip">New Run</button>
+      </div>
+    </header>
+    <main id="main">
+      <aside id="panel-left" class="panel">
+        <h2 class="panel-title">Loadout</h2>
+        <div id="doll-grid" class="doll-grid"></div>
+        <div id="doll-stats" class="doll-stats"></div>
+      </aside>
+      <section id="panel-center" class="panel">
+        <div id="center">
+          <canvas id="scene"></canvas>
+          <div id="wave-banner" class="wave-banner"></div>
+          <div id="reward-overlay" class="overlay hidden"></div>
+          <div id="runend-overlay" class="overlay hidden"></div>
+        </div>
+        <div id="action-bar" class="action-bar"></div>
+      </section>
+      <aside id="panel-right" class="panel">
+        <h2 class="panel-title">Pack <span id="pack-count" class="count">0/4</span></h2>
+        <div id="pack-slots" class="pack-slots"></div>
+        <h2 class="panel-title">Belt</h2>
+        <div id="belt-slots" class="belt-slots"></div>
+        <h2 class="panel-title">Innates</h2>
+        <div id="innates-list" class="innates-list"></div>
+      </aside>
+    </main>
+    <footer id="log-panel" class="panel">
+      <div id="banner" class="banner"></div>
+      <div id="log" class="log"></div>
+    </footer>
+  </div>
+  <div id="tooltip" class="tooltip" hidden></div>
+  <div id="drag-ghost" class="drag-ghost" hidden></div>
+
+  <!-- Engine lane files (may 404 until they land; boot falls back to the mock). -->
+  <script src="src/engine.rng.js"></script>
+  <script src="src/engine.data.js"></script>
+  <script src="src/engine.combat.js"></script>
+  <script src="src/engine.game.js"></script>
+  <script src="src/mock.js"></script>
+  <script src="src/ui-scene.js"></script>
+  <script src="src/ui.js"></script>
+</body>
+</html>

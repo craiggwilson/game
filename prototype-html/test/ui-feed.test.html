@@ -1,0 +1,97 @@
+<!doctype html>
+<!-- Headless check for the scene event normalization: the engine's contract
+     events ({type, …flat}) and the mock's ({kind, …nested}) must both drive
+     the same animations. Run:
+       chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
+         --dump-dom file://$PWD/prototype-html/test/ui-feed.test.html
+-->
+<html>
+<head><meta charset="utf-8"><title>ui-feed tests — running</title></head>
+<body>
+<canvas id="scene" width="800" height="400"></canvas>
+<pre id="results"></pre>
+<script src="../src/ui-scene.js"></script>
+<script>
+'use strict';
+(function () {
+  const results = document.getElementById('results');
+  const lines = [];
+  let passed = 0;
+  let failed = 0;
+  function check(name, ok, detail) {
+    if (ok) { passed += 1; lines.push(`PASS ${name}`); }
+    else { failed += 1; lines.push(`FAIL ${name}${detail ? ` — ${detail}` : ''}`); }
+  }
+
+  const scene = window.GAME.scene.create(document.getElementById('scene'));
+  scene.setSnapshot({
+    battle: {
+      player: { name: 'player', health: { current: 60, max: 60 } },
+      enemies: [{ id: 1, name: 'Husk', health: { current: 30, max: 30 } }],
+    },
+  });
+  const husk = scene.units.get(1);
+  const player = scene.units.get('player');
+  check('units spawned', !!husk && !!player);
+
+  const floatTexts = () => scene.floaters.map((f) => f.text);
+  const hasFloater = (text) => scene.floaters.some((f) => f.text === text);
+
+  // 1. Engine contract strike (flat payload, crit, shield absorption).
+  scene.feed({
+    type: 'strike', crit: true,
+    damage: { health: 6, shield: 4, power: 14 },
+    damageType: 'physical', source: 'player', target: 'Husk',
+  });
+  check('engine strike: crit floater', hasFloater('-10')
+    && scene.floaters.some((f) => f.text === '-10' && f.crit), floatTexts().join(','));
+  check('engine strike: flash + shake', husk.flash > 0 && scene.shake > 0);
+  check('engine strike: shield shimmer', husk.shimmer > 0);
+
+  // 2. Engine dodge.
+  scene.feed({ type: 'dodge', attacker: 'Husk', victim: 'player' });
+  check('engine dodge: DODGE floater', hasFloater('DODGE'));
+
+  // 3. Engine stun.
+  scene.feed({ type: 'stun', target: 'Husk' });
+  check('engine stun: stun flag', husk.stun > 0);
+
+  // 4. Engine item trigger applying poison.
+  scene.feed({
+    type: 'itemTrigger',
+    kind: { kind: 'applyPoison', damagePerTick: 2, rounds: 3 },
+    restored: 0, target: 'Husk',
+  });
+  check('engine itemTrigger poison: bubbles + floater', husk.poisonT > 0 && hasFloater('POISONED'));
+
+  // 5. Engine auto-drink heal floater.
+  scene.feed({ type: 'autoDrink', restored: 12 });
+  check('engine autoDrink: heal floater', hasFloater('+12'));
+
+  // 6. Mock legacy shape (nested payload) still animates.
+  scene.feed({
+    kind: 'strike',
+    strike: {
+      crit: false, damage: { health: 5, shield: 0, power: 5 },
+      damageType: 'physical', source: 'player', target: 'Husk',
+    },
+  });
+  check('mock strike: floater', hasFloater('-5')
+    && scene.floaters.some((f) => f.text === '-5' && !f.crit));
+
+  // 7. Unknown/empty events are ignored without throwing.
+  let threw = false;
+  try {
+    scene.feed({});
+    scene.feed({ kind: 'bogus' });
+    scene.feed(null);
+  } catch (e) { threw = true; }
+  check('unknown events ignored', !threw);
+
+  results.textContent = lines.join('\n') + `\n${failed === 0 ? 'PASS' : 'FAIL'} ${passed}/${passed + failed}`;
+  document.title = failed === 0 ? `ui-feed tests — PASS ${passed}/${passed + failed}`
+    : `ui-feed tests — FAIL ${failed} of ${passed + failed}`;
+})();
+</script>
+</body>
+</html>

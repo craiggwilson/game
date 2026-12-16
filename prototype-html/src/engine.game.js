@@ -1,0 +1,562 @@
+// Engine lane: the run state machine — a port of prototype/src/{run,playback}.rs
+// responsibilities: phases (manage → battle → reward → runEnd), the actions,
+// seed wiring (battle_seed for fights, offer_seed for offers), apply_choice
+// routing, carry_back attrition, and the snapshot the UI reads.
+//
+// Deviations from the Bevy prototype, deliberate and documented:
+// - The engine is step-driven: `game.step()` drives one exchange; the UI owns
+//   all pacing (the Bevy clock lives in playback.rs and is replaced by the
+//   contract's step seam).
+// - `BattleState.queuedPotion` reports the belt index recorded at queue time
+//   (the belt can shift under consumption; the queued potion itself rides the
+//   battle).
+// - The snapshot's `state` for `corrupted` carries `ticks: 0`: Rust's
+//   Corrupted state has no tick counter, and the contract's shape asks for
+//   one; the placeholder is inert.
+// - Meta progression (shards, relics, save slot) is out of scope: the offer
+//   pool's unlocked-relic contribution is always empty.
+window.GAME = window.GAME || {};
+(function () {
+  'use strict';
+
+  const data = window.GAME.data;
+  const combat = window.GAME.combat;
+  const rng = window.GAME.rng;
+
+  // run.rs constants.
+  const START_HEALTH = 60;
+  const START_MAGICAL_SHIELD = 6;
+  const START_PHYSICAL_SHIELD = 6;
+  const BASE_POTENCY = 10;
+  const BASE_STABILITY = 60;
+  const DEFAULT_SEED = 0x55;
+
+  const SLOT_NAMES = { body: 'Body', boots: 'Boots', hand: 'Hand', helmet: 'Helmet', necklace: 'Necklace', ring: 'Ring' };
+
+  const cloneItem = (item) => ({ id: item.id, condition: item.condition });
+  const defsOf = (items) => items.map((item) => data.catalog[item.id]);
+
+  // run.rs: the one-line display of an item for the manage lists.
+  const itemLine = (def, item) => {
+    const slot = def.slot === null ? 'carried' : SLOT_NAMES[def.slot];
+    const handed = def.twoHanded ? ' · 2-handed' : '';
+    return `${slot} · ${def.archetype} · ${item.condition}%${handed}`;
+  };
+
+  // run.rs left_behind_reason: names the failed constraint.
+  const leftBehindReason = (items, rejection, weight, capacity) => {
+    if (rejection.code === 'noSlot') {
+      const packed = data.packCapacity();
+      return `pack full (${packed}/${packed})`;
+    }
+    if (rejection.code === 'slotFull') {
+      const slot = rejection.slot;
+      const taken = data.slotPositions(defsOf(items), slot);
+      const slotCap = data.slotCapacity(slot);
+      const plural = slotCap === 1 ? 'slot' : 'slots';
+      return `${SLOT_NAMES[slot].toLowerCase()} ${plural} full (${taken}/${slotCap})`;
+    }
+    return `too heavy (${weight}/${capacity})`;
+  };
+
+  // The one-line reason a manage-phase equip move was rejected: which slot
+  // is full at its capacity, the weight the loadout would exceed, or the
+  // slotless refusal (run.rs move_rejection_reason).
+  const equipMoveRejectionMessage = (state, def, rejection) => {
+    if (rejection.code === 'noSlot') return 'no slot — stays carried';
+    const carried = data.totalWeight(defsOf(state.items));
+    return leftBehindReason(
+      state.items,
+      rejection,
+      carried + data.archetypeWeight(def.archetype),
+      data.weightCapacity(state.stats.stability),
+    );
+  };
+
+  const createGame = (options) => {
+    const seed = options && options.seed !== undefined ? Number(options.seed) : DEFAULT_SEED;
+    const subscribers = new Set();
+
+    const freshRun = (runSeed) => ({
+      acquired: [],
+      autobattle: true,
+      battle: null,
+      health: START_HEALTH,
+      innates: [],
+      items: [],
+      log: [],
+      messages: [],
+      offers: null,
+      pack: [],
+      phase: 'manage',
+      potencyBuff: 0,
+      potions: data.startingKit(),
+      retreatSpent: false,
+      seed: runSeed,
+      state: { kind: 'blank' },
+      stats: { lunar: 0, solar: 0, stability: BASE_STABILITY },
+      wave: 1,
+    });
+
+    let run = freshRun(seed);
+
+    const notify = () => {
+      const snapshot = getState();
+      for (const fn of subscribers) fn(snapshot);
+    };
+
+    const push = (state, message) => {
+      state.messages.push(message);
+      if (state.messages.length > 16) state.messages.splice(0, state.messages.length - 16);
+    };
+
+    const ok = (state, message) => {
+      push(state, message);
+      notify();
+      return { ok: true, message };
+    };
+
+    const reject = (state, message) => ({ ok: false, message });
+
+    // ---- run.rs folds the engine reads ------------------------------------
+
+    const runLuck = (state) => data.chancesOf(defsOf(state.items).concat(defsOf(state.pack))).luck;
+
+    const playerCombatant = (state) => {
+      const combatant = combat.createCombatant(
+        state.health, START_MAGICAL_SHIELD, START_PHYSICAL_SHIELD, BASE_POTENCY,
+      );
+      // Attrition: the carried Health is the current; the maximum stays the
+      // run's budget.
+      combatant.health.max = START_HEALTH;
+      return {
+        autobattle: state.autobattle,
+        combatant,
+        innates: state.innates.map((innate) => ({ ...innate })),
+        items: state.items.map(cloneItem),
+        pack: state.pack.map(cloneItem),
+        potencyBuff: state.potencyBuff,
+        potions: state.potions.map((potion) => ({ ...potion })),
+        stats: {
+          lunar: state.stats.lunar,
+          solar: state.stats.solar,
+          stability: data.effectiveStabilityWithInnates(
+            BASE_STABILITY, defsOf(state.items), defsOf(state.pack), state.innates,
+          ),
+        },
+        state: { ...state.state },
+      };
+    };
+
+    // run.rs carry_back: only essence, the belt as the fight left it, the
+    // loadout, and the lifecycle state carry over; the readied potency buff
+    // dies with the battle.
+    const carryBack = (state, battle) => {
+      state.health = battle.player.combatant.health.current;
+      state.stats.solar = battle.player.stats.solar;
+      state.stats.lunar = battle.player.stats.lunar;
+      state.state = battle.player.state;
+      state.items = battle.player.items;
+      state.potions = battle.player.potions;
+      state.potencyBuff = 0;
+    };
+
+    // run.rs apply_choice: innate awakens; item routes equip → pack → left
+    // behind; potion belts or is left behind.
+    const applyChoice = (state, offer) => {
+      const reward = offer.reward;
+      if (reward.kind === 'innate') {
+        state.innates.push({ ...reward.innate });
+        state.acquired.push(reward.innate.name);
+        return `awakened ${reward.innate.name} (${reward.innate.blurb}) — permanent, weighs nothing`;
+      }
+      if (reward.kind === 'potion') {
+        const def = data.potionDefinitions[reward.potion];
+        if (state.potions.length < data.balance.potionBeltCapacity) {
+          state.potions.push({ id: reward.potion, uses: 1 });
+          state.acquired.push(def.name);
+          return `acquired ${def.name} (${def.blurb}) — belted (${state.potions.length}/${data.balance.potionBeltCapacity})`;
+        }
+        return `acquired ${def.name} (${def.blurb}) — belt full (${state.potions.length}/${data.balance.potionBeltCapacity}), left behind`;
+      }
+      const item = reward.item;
+      const itemDef = data.catalog[item.id];
+      const carried = data.totalWeight(defsOf(state.items));
+      const candidate = data.archetypeWeight(itemDef.archetype);
+      const capacity = data.weightCapacity(state.stats.stability);
+      const rejection = data.equipRejection(defsOf(state.items), itemDef, state.stats.stability);
+      if (rejection) {
+        if (data.canPack(state.pack)) {
+          state.pack.push(cloneItem(item));
+          state.acquired.push(offer.name);
+          return `acquired ${offer.name} (${offer.blurb}) — squired in pack (${state.pack.length}/${data.packCapacity()})`;
+        }
+        return `acquired ${offer.name} (${offer.blurb}) — ${leftBehindReason(state.items, rejection, carried + candidate, capacity)}, left behind`;
+      }
+      state.items.push(cloneItem(item));
+      state.acquired.push(offer.name);
+      const handed = itemDef.twoHanded ? ' (2-handed)' : '';
+      const worn = itemDef.slot === null ? 'carried' : SLOT_NAMES[itemDef.slot];
+      return `acquired ${offer.name} (${offer.blurb}) — equipped in ${worn}${handed} [${carried + candidate}/${capacity} weight]`;
+    };
+
+    // run.rs use_potion, between waves: the refusals (clean purify, an
+    // already-readied buff) report as rejections without spending the
+    // potion.
+    const usePotion = (state, index) => {
+      const potion = state.potions[index];
+      if (!potion) return { ok: false, line: 'no potion at that position' };
+      if (potion.id === 'healing') {
+        const standing = state.health;
+        state.health = Math.min(START_HEALTH, standing + data.balance.healingPotionRestore);
+        consumeBeltPotion(state, index);
+        return { ok: true, line: `you drink — +${state.health - standing} health (now ${state.health})` };
+      }
+      if (potion.id === 'purifying') {
+        if (state.state.kind === 'corrupted') {
+          state.state = { kind: 'blank' };
+          consumeBeltPotion(state, index);
+          return { ok: true, line: 'you drink — the corruption cleanses' };
+        }
+        return { ok: false, line: 'no corruption to cleanse — the potion stays on the belt' };
+      }
+      if (state.potencyBuff > 0) {
+        return { ok: false, line: 'a potency buff is already readied — the potion stays on the belt' };
+      }
+      state.potencyBuff = data.balance.potencyPotionPermilles;
+      consumeBeltPotion(state, index);
+      return { ok: true, line: 'you drink — the next fight strikes harder' };
+    };
+
+    const consumeBeltPotion = (state, index) => {
+      const potion = state.potions[index];
+      potion.uses -= 1;
+      if (potion.uses <= 0) state.potions.splice(index, 1);
+    };
+
+    // ---- the battle lifecycle ------------------------------------------------
+
+    const startBattle = () => {
+      if (run.phase !== 'manage') return reject(run, 'the battle is already under way');
+      const foes = data.generateWave(run.wave).enemies;
+      run.battle = combat.createBattle(
+        playerCombatant(run), foes, rng.battleSeed(run.seed, run.wave),
+      );
+      run.phase = 'battle';
+      run.log = [];
+      run.offers = null;
+      return ok(run, `wave ${run.wave} — the fight begins`);
+    };
+
+    // The battle's terminal outcome folds back into the run: a victory
+    // reveals the seeded offers; defeat or stalemate ends the run.
+    const finishBattle = (result) => {
+      const fought = run.battle;
+      run.log = fought.trace;
+      carryBack(run, fought);
+      run.battle = null;
+      if (result === 'victory') {
+        run.offers = data.offerRewards(run.seed, run.wave, runLuck(run));
+        run.phase = 'reward';
+      } else {
+        run.phase = 'runEnd';
+      }
+    };
+
+    const step = () => {
+      if (run.phase !== 'battle' || !run.battle || run.battle.ended) {
+        return { kind: 'noop', message: 'no battle in progress' };
+      }
+      const outcome = combat.step(run.battle);
+      if (outcome.kind === 'roundComplete' && outcome.outcome !== 'ongoing') {
+        finishBattle(outcome.outcome);
+        notify();
+        return outcome;
+      }
+      notify();
+      return outcome;
+    };
+
+    // ---- snapshot ------------------------------------------------------------
+
+    const snapshotItem = (item) => {
+      const def = data.catalog[item.id];
+      const set = data.sets[def.set];
+      const bonus = set.bonus;
+      const bonusName = bonus
+        ? bonus.kind === 'potency' ? 'potency'
+          : bonus.kind === 'stability' ? 'stability'
+          : 'resistance'
+        : null;
+      const bonusBlurb = bonus
+        ? bonus.kind === 'potency' ? `+${bonus.amount}‰ potency`
+          : bonus.kind === 'stability' ? `+${bonus.amount} stability`
+          : `+${bonus.amount} ${bonus.damageType} resistance`
+        : null;
+      return {
+        archetype: def.archetype,
+        blurb: def.blurb,
+        condition: item.condition,
+        effects: def.effects.map((effect) => ({ ...effect })),
+        energyModifier: def.energyModifier,
+        id: def.id,
+        name: def.name,
+        set: { bonusBlurb, bonusName, id: set.id, name: set.name, threshold: set.threshold },
+        slot: def.slot,
+        twoHanded: def.twoHanded,
+        weight: data.archetypeWeight(def.archetype),
+      };
+    };
+
+    const combatantSnapshot = (combatant, name) => ({
+      attacks: combatant.attacks.map((attack) => ({ ...attack })),
+      chances: {
+        counter: combatant.chances.counterChance,
+        crit: combatant.chances.critChance,
+        critDamage: combatant.chances.critDamage,
+        dodge: combatant.chances.dodge,
+        luck: combatant.chances.luck,
+        stun: combatant.chances.stunChance,
+      },
+      health: { ...combatant.health },
+      magicalShield: { ...combatant.magicalShield },
+      name,
+      physicalShield: { ...combatant.physicalShield },
+      poison: combatant.poison ? { ...combatant.poison } : null,
+      resistances: {
+        lunar: { ...combatant.resistances.lunar },
+        physical: { ...combatant.resistances.physical },
+        poison: { ...combatant.resistances.poison },
+        solar: { ...combatant.resistances.solar },
+      },
+      stunned: combatant.stunned,
+    });
+
+    const enemySnapshot = (enemy) => ({
+      ...combatantSnapshot(enemy.combatant, enemy.entry.name),
+      essence: { ...enemy.entry.essence },
+      id: enemy.id,
+      innatePoison: enemy.entry.innatePoison ? { ...enemy.entry.innatePoison } : null,
+    });
+
+    const stateSnapshot = (state) => (state.kind === 'unique'
+      ? { ability: state.ability, kind: 'unique' }
+      : state.kind === 'transformed'
+        ? { kind: 'transformed', ticks: state.ticks, type: state.type }
+        : state.kind === 'corrupted'
+          ? { kind: 'corrupted', ticks: 0 }
+          : { kind: 'blank' });
+
+    // run.rs strike_preview: the base strike's power with the current
+    // loadout folded.
+    const strikePreview = (state) => {
+      const stats = {
+        lunar: state.stats.lunar,
+        solar: state.stats.solar,
+        stability: data.effectiveStabilityWithInnates(
+          BASE_STABILITY, defsOf(state.items), defsOf(state.pack), state.innates,
+        ),
+      };
+      const affinity = data.affinityBonus(defsOf(state.items));
+      const bonus = data.potencyBonus(defsOf(state.items).concat(defsOf(state.pack)))
+        + state.innates.reduce((sum, innate) => sum + innate.potencyPermilles, 0)
+        + (affinity ? affinity.potencyPermilles : 0)
+        + data.setPotencyBonus(defsOf(state.items))
+        + state.potencyBuff;
+      return combat.effectivePowerWithItemBonus(BASE_POTENCY, stats, state.state, bonus);
+    };
+
+    const getState = () => {
+      const fighting = run.phase === 'battle' && run.battle !== null;
+      const player = fighting ? run.battle.player : null;
+      return {
+        acquired: [...run.acquired],
+        autobattle: run.autobattle,
+        battle: fighting ? {
+          designated: run.battle.designatedTarget,
+          enemies: run.battle.enemies.map(enemySnapshot),
+          over: run.battle.ended ? { result: 'retreated' } : null,
+          player: combatantSnapshot(player.combatant, 'player'),
+          queuedPotion: run.battle.queuedBeltIndex,
+          round: run.battle.round,
+          stepping: run.battle.stepping !== null,
+        } : null,
+        belt: run.potions.map((potion) => ({
+          blurb: data.potionDefinitions[potion.id].blurb,
+          id: potion.id,
+          name: data.potionDefinitions[potion.id].name,
+        })),
+        effectiveStability: player
+          ? player.stats.stability
+          : data.effectiveStabilityWithInnates(BASE_STABILITY, defsOf(run.items), defsOf(run.pack), run.innates),
+        health: player ? player.combatant.health.current : run.health,
+        innates: run.innates.map((innate) => ({ ...innate })),
+        loadout: run.items.map(snapshotItem),
+        log: fighting ? run.battle.trace.slice() : run.log.slice(),
+        maxHealth: START_HEALTH,
+        messages: [...run.messages],
+        offers: run.offers ? run.offers.map((offer) => ({
+          blurb: offer.blurb,
+          name: offer.name,
+          rarity: offer.rarity,
+          reward: offer.reward.kind === 'item'
+            ? { item: snapshotItem(offer.reward.item), kind: 'item' }
+            : offer.reward.kind === 'innate'
+              ? { innate: { ...offer.reward.innate }, kind: 'innate' }
+              : { kind: 'potion', potion: offer.reward.potion },
+        })) : null,
+        pack: run.pack.map(snapshotItem),
+        phase: run.phase,
+        potencyBuff: player ? player.potencyBuff : run.potencyBuff,
+        retreatSpent: run.retreatSpent,
+        seed: run.seed,
+        solar: player ? player.stats.solar : run.stats.solar,
+        lunar: player ? player.stats.lunar : run.stats.lunar,
+        stability: BASE_STABILITY,
+        state: stateSnapshot(player ? player.state : run.state),
+        strikePreview: strikePreview(run),
+        wave: run.wave,
+        weight: {
+          carried: data.totalWeight(defsOf(run.items)),
+          capacity: data.weightCapacity(BASE_STABILITY),
+        },
+      };
+    };
+
+    // ---- the actions ------------------------------------------------------------
+
+    const actions = {
+      chooseReward(offerIndex) {
+        if (run.phase !== 'reward') return reject(run, 'there is no reward to choose');
+        const offer = run.offers[offerIndex];
+        if (!offer) return reject(run, 'no offer at that position');
+        const line = applyChoice(run, offer);
+        run.offers = null;
+        run.wave += 1;
+        run.phase = 'manage';
+        return ok(run, line);
+      },
+
+      designate(enemyId) {
+        if (run.phase !== 'battle' || !run.battle) return reject(run, 'there is no battle');
+        if (run.battle.stepping !== null) return reject(run, 'the round is still in progress');
+        if (run.autobattle) return reject(run, 'turn autobattle off to designate a target');
+        const enemy = run.battle.enemies.find((foe) => foe.id === enemyId);
+        if (!enemy) return reject(run, 'no enemy standing there');
+        combat.designate(run.battle, enemyId);
+        return ok(run, `designated ${enemy.entry.name}`);
+      },
+
+      drink(beltIndex) {
+        if (run.phase !== 'battle' || !run.battle) return reject(run, 'there is no battle');
+        if (run.battle.stepping !== null) return reject(run, 'the round is still in progress');
+        if (run.autobattle) return reject(run, 'turn autobattle off to drink between rounds');
+        const potion = run.battle.player.potions[beltIndex];
+        const name = potion ? data.potionDefinitions[potion.id].name : 'potion';
+        const before = run.battle.player.combatant.health.current;
+        if (!combat.drink(run.battle, beltIndex)) return reject(run, 'no potion on the belt there');
+        const restored = run.battle.player.combatant.health.current - before;
+        return ok(run, restored > 0
+          ? `you drink the ${name} — +${restored} health (now ${before + restored})`
+          : `you drink the ${name} — the effect lands now`);
+      },
+
+      drinkPotion(beltIndex) {
+        if (run.phase !== 'manage') return reject(run, 'potions are drunk between waves');
+        const { ok: used, line } = usePotion(run, beltIndex);
+        return used ? ok(run, line) : reject(run, line);
+      },
+
+      equipFromPack(packIndex) {
+        if (run.phase !== 'manage') return reject(run, 'the loadout is managed between waves');
+        const item = run.pack[packIndex];
+        if (!item) return reject(run, 'nothing at that position');
+        const def = data.catalog[item.id];
+        const rejection = data.equipRejection(defsOf(run.items), def, run.stats.stability);
+        if (rejection) return reject(run, equipMoveRejectionMessage(run, def, rejection));
+        run.pack.splice(packIndex, 1);
+        run.items.push(item);
+        return ok(run, `equipped ${itemLine(def, item)}`);
+      },
+
+      firePackItem(packIndex) {
+        if (run.phase !== 'battle' || !run.battle) return reject(run, 'there is no battle');
+        if (run.battle.stepping !== null) return reject(run, 'the round is still in progress');
+        if (run.autobattle) return reject(run, 'turn autobattle off to fire carried items');
+        if (!combat.usePackItem(run.battle, packIndex)) {
+          const item = run.battle.player.pack[packIndex];
+          return reject(run, !item
+            ? 'no carried item there'
+            : 'that carried item has no trigger to fire');
+        }
+        return ok(run, 'you fire the carried item — the effect lands now');
+      },
+
+      newRun(newSeed) {
+        run = freshRun(newSeed !== undefined ? Number(newSeed) : run.seed);
+        notify();
+        return { ok: true, message: `a fresh run begins — wave 1` };
+      },
+
+      queuePotion(beltIndex) {
+        if (run.phase !== 'battle' || !run.battle) return reject(run, 'there is no battle');
+        if (run.battle.stepping !== null) return reject(run, 'the round is still in progress');
+        if (!run.autobattle) return reject(run, 'queueing is the autobattle pause-and-queue');
+        if (combat.queuePotion(run.battle, beltIndex)) {
+          return ok(run, 'potion queued — it applies at the start of your next turn');
+        }
+        return reject(run, run.battle.queuedPotion !== null
+          ? 'a potion is already queued — it applies next turn'
+          : 'no potion on the belt there');
+      },
+
+      retreat() {
+        if (run.phase !== 'battle' || !run.battle) return reject(run, 'there is no battle');
+        if (run.battle.stepping !== null) return reject(run, 'the round is still in progress');
+        if (run.retreatSpent) {
+          return reject(run, 'the retreat is spent — this run has no retreat left');
+        }
+        run.retreatSpent = true;
+        combat.retreat(run.battle);
+        run.log = run.battle.trace;
+        carryBack(run, run.battle);
+        run.battle = null;
+        // The wave repeats: the index stays put and the same deterministic
+        // encounter is re-fought with the attrition it carried out.
+        run.phase = 'manage';
+        return ok(run, 'you retreat — the wave repeats, its reward forfeit');
+      },
+
+      startBattle() {
+        return startBattle();
+      },
+
+      step() {
+        const outcome = step();
+        if (outcome.kind === 'noop') return reject(run, outcome.message);
+        return outcome;
+      },
+
+      toggleAutobattle() {
+        if (run.phase !== 'manage') return reject(run, 'the setting is flipped between waves');
+        run.autobattle = !run.autobattle;
+        return ok(run, `autobattle: ${run.autobattle ? 'on' : 'off'} — ${run.autobattle ? 'combat resolves automatically' : 'combat steps round by round'}`);
+      },
+
+      unequipToPack(loadoutIndex) {
+        if (run.phase !== 'manage') return reject(run, 'the loadout is managed between waves');
+        const item = run.items[loadoutIndex];
+        if (!data.canPack(run.pack)) return reject(run, `pack full (${data.packCapacity()}/${data.packCapacity()})`);
+        if (!item) return reject(run, 'nothing at that position');
+        const def = data.catalog[item.id];
+        run.items.splice(loadoutIndex, 1);
+        run.pack.push(item);
+        return ok(run, `unequipped ${itemLine(def, item)}`);
+      },
+    };
+
+    return { ...actions, getState, subscribe(fn) { subscribers.add(fn); return () => subscribers.delete(fn); } };
+  };
+
+  window.GAME.engine = { createGame };
+})();

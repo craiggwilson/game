@@ -37,6 +37,7 @@ pub fn run_snapshot(engine: &Engine) -> Value {
     };
     json!({
         "acquired": engine.acquired,
+        "affinity": affinity_snapshot(engine),
         "autobattle": engine.autobattle,
         "battle": battle_snapshot(engine),
         "belt": belt_snapshot(&engine.potions),
@@ -63,6 +64,9 @@ pub fn run_snapshot(engine: &Engine) -> Value {
         "potencyBuff": player.map_or(engine.potency_buff, |live| live.potency_buff),
         "retreatSpent": engine.retreat_spent,
         "seed": engine.seed,
+        // One row per set with an equipped member (pack never counts):
+        // the core-backed progress rows, sorted as engine.game.js pins.
+        "sets": engine.set_progress(),
         "solar": player.map_or(engine.stats.solar, |live| live.stats.solar),
         "lunar": player.map_or(engine.stats.lunar, |live| live.stats.lunar),
         "stability": BASE_STABILITY,
@@ -83,6 +87,17 @@ pub fn run_snapshot(engine: &Engine) -> Value {
             "carried": game::itemization::total_weight(&engine.items),
             "capacity": game::balance::weight_capacity(BASE_STABILITY),
         },
+    })
+}
+
+/// The Balanced Alignment affinity fold over the loadout (the core's own
+/// fold — the same one `strike_preview` reads), or null.
+fn affinity_snapshot(engine: &Engine) -> Value {
+    game::itemization::affinity_bonus(&engine.items).map_or(Value::Null, |bonus| {
+        json!({
+            "name": bonus.name,
+            "potencyPermilles": bonus.potency_permilles,
+        })
     })
 }
 

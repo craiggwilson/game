@@ -97,18 +97,22 @@ structural, not transcribed.
 
 ## Layout
 
-- **Left**: loadout doll (drag & drop), pack, potion belt, innates, and a
-  trash zone — drag (or click-select then click) any item onto it to discard
-  and make room when pack and slots are full. Filled slots are colored by
-  the item's rarity (the reward-card palette: gray / blue / gold).
+- **Left**: the "You" block (health + both shield bars) at the very top,
+  then the loadout doll (drag & drop), the character sheet (attack, chances,
+  energy & stability, load — grouped, labeled, with units), the sets section
+  (progress pips with the threshold marked, active state, what each bonus
+  provides, plus the affinity line), pack, potion belt, innates, and a trash
+  zone — drag (or click-select then click) any item onto it to discard and
+  make room when pack and slots are full. Filled slots are colored by the
+  item's rarity (gray / blue / gold); item tooltips take the same rarity
+  border.
 - **Center**: canvas battle scene (sprites, animations, particles), wave
-  banners, reward cards, run-end overlay, phase action bar. The battle log
-  is hidden by default — the Log chip toggles it at a fixed height so the
-  scene never creeps.
-- **Right**: a "You" block (health + both shield bars) above the bestiary —
-  live enemy cards during battle (health, shield bars, attacks, resistances,
-  essence, click-to-designate, fallen dimmed) and the incoming wave's
-  deterministic roster between waves (`wavePreview`).
+  banners, reward cards (item glyph + set line), run-end overlay, phase
+  action bar. The battle log is hidden by default — the Log chip toggles it
+  at a fixed height so the scene never creeps.
+- **Right**: the bestiary — live enemy cards during battle (health, shield
+  bars, attacks, resistances, essence, click-to-designate, fallen dimmed)
+  and the incoming wave's deterministic roster between waves (`wavePreview`).
 
 ## Out of scope (deliberately)
 

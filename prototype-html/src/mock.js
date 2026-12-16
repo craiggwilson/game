@@ -9,6 +9,47 @@
   const clone = (value) => JSON.parse(JSON.stringify(value));
   const PLAYER_SOURCE = 'player';
 
+  // A minimal named set so the standalone demo shows the sets section: the
+  // run starts with Iron Sword equipped and Ash Robe in the pack, so the row
+  // reads 1/2 until the player equips the robe (then ACTIVE + affinity).
+  const ASHFALL_PACT = {
+    id: 'ashfall-pact',
+    name: 'Ashfall Pact',
+    threshold: 2,
+    bonusName: 'Cinder Strength',
+    bonusBlurb: '+100‰ attack potency',
+    members: ['iron-sword', 'ash-robe'],
+  };
+  const SETS = { [ASHFALL_PACT.id]: ASHFALL_PACT };
+  // The Item.set shape for a member of the demo set.
+  const ashfallSet = () => ({
+    id: ASHFALL_PACT.id,
+    name: ASHFALL_PACT.name,
+    threshold: ASHFALL_PACT.threshold,
+    bonusName: ASHFALL_PACT.bonusName,
+    bonusBlurb: ASHFALL_PACT.bonusBlurb,
+  });
+
+  // A second demo set on two reward items: the wave-1 card shows the bare
+  // name (no equipped member yet — the fallback path), and equipping the fang
+  // lights the row up.
+  const VENOMSOAK_REGALIA = {
+    id: 'venomsoak-regalia',
+    name: 'Venomsoak Regalia',
+    threshold: 2,
+    bonusName: 'Bleed Out',
+    bonusBlurb: '+150‰ attack potency',
+    members: ['venomsoak-fang', 'deepsea-tome'],
+  };
+  SETS[VENOMSOAK_REGALIA.id] = VENOMSOAK_REGALIA;
+  const venomsoakSet = () => ({
+    id: VENOMSOAK_REGALIA.id,
+    name: VENOMSOAK_REGALIA.name,
+    threshold: VENOMSOAK_REGALIA.threshold,
+    bonusName: VENOMSOAK_REGALIA.bonusName,
+    bonusBlurb: VENOMSOAK_REGALIA.bonusBlurb,
+  });
+
   // ===== catalog (a small subset, enough to demo equip/drag/tooltips) =====
 
   const ITEMS = {
@@ -23,7 +64,7 @@
       condition: 100,
       weight: 3,
       energyModifier: 0,
-      set: null,
+      set: ashfallSet(),
       effects: [{ kind: 'critChance', amount: 100 }],
     },
     'amber-ring': {
@@ -51,7 +92,7 @@
       condition: 100,
       weight: 1,
       energyModifier: 0,
-      set: null,
+      set: ashfallSet(),
       effects: [{ kind: 'resist', damageType: 'solar', amount: 2 }],
     },
     'venomsoak-fang': {
@@ -65,7 +106,7 @@
       condition: 100,
       weight: 2,
       energyModifier: 0,
-      set: null,
+      set: venomsoakSet(),
       effects: [{ kind: 'applyPoison', damagePerTick: 2, rounds: 3 }],
     },
     'moonveil-chime': {
@@ -107,7 +148,7 @@
       condition: 100,
       weight: 1,
       energyModifier: 0,
-      set: null,
+      set: venomsoakSet(),
       effects: [{ kind: 'rebuildShield', which: 'magical', amount: 4 }],
     },
   };
@@ -302,6 +343,37 @@
     }));
   }
 
+  // One row per set with an equipped member (pack items never count — the
+  // core's semantics).
+  function setProgressOf(loadout) {
+    const rows = [];
+    for (const set of Object.values(SETS)) {
+      const equipped = loadout.filter((item) => item.set && item.set.id === set.id).length;
+      if (equipped === 0) continue;
+      rows.push({
+        id: set.id,
+        name: set.name,
+        equipped,
+        total: set.members.length,
+        threshold: set.threshold,
+        active: equipped >= set.threshold,
+        bonusName: set.bonusName,
+        bonusBlurb: set.bonusBlurb,
+      });
+    }
+    return rows;
+  }
+
+  // The Balanced Alignment fold: one physical AND one magic archetype in the
+  // loadout (same rule as the engine's affinityBonus).
+  function affinityFoldOf(loadout) {
+    const physical = loadout.some((item) => item.archetype === 'physical');
+    const magic = loadout.some((item) => item.archetype === 'magic');
+    return physical && magic
+      ? { name: 'Balanced Alignment', potencyPermilles: 150 }
+      : null;
+  }
+
   // The chance-slot fold the real engine performs (items.rs applyChances),
   // so the doll stats read the same between engines.
   function foldChances(defs) {
@@ -400,6 +472,8 @@
         wavePreviewFor: this.phase === 'manage' ? this.wave
           : this.phase === 'reward' ? this.wave + 1
             : null,
+        sets: setProgressOf(this.loadout),
+        affinity: affinityFoldOf(this.loadout),
         messages: clone(this.messages),
         log: clone(this.log),
         battle: this.battle ? clone(this.battle) : null,

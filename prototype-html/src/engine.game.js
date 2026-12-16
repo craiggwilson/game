@@ -279,9 +279,7 @@ window.GAME = window.GAME || {};
 
     // ---- snapshot ------------------------------------------------------------
 
-    const snapshotItem = (item) => {
-      const def = data.catalog[item.id];
-      const set = data.sets[def.set];
+    const setBonusStrings = (set) => {
       const bonus = set.bonus;
       const bonusName = bonus
         ? bonus.kind === 'potency' ? 'potency'
@@ -293,6 +291,47 @@ window.GAME = window.GAME || {};
           : bonus.kind === 'stability' ? `+${bonus.amount} stability`
           : `+${bonus.amount} ${bonus.damageType} resistance`
         : null;
+      return { bonusBlurb, bonusName };
+    };
+
+    // The set progress rows: one per set with an equipped member — pack
+    // items never count (the core's semantics). Sorted equipped desc,
+    // then id asc, so the order is pinned and deterministic.
+    const setProgress = () => {
+      const equipped = new Map();
+      for (const item of run.items) {
+        const def = data.catalog[item.id];
+        equipped.set(def.set, (equipped.get(def.set) ?? 0) + 1);
+      }
+      const totals = new Map();
+      for (const def of Object.values(data.catalog)) {
+        totals.set(def.set, (totals.get(def.set) ?? 0) + 1);
+      }
+      const rows = [];
+      for (const [id, count] of equipped) {
+        const set = data.sets[id];
+        const { bonusBlurb, bonusName } = setBonusStrings(set);
+        rows.push({
+          active: count >= set.threshold,
+          bonusBlurb,
+          bonusName,
+          equipped: count,
+          id,
+          name: set.name,
+          threshold: set.threshold,
+          total: totals.get(id) ?? 0,
+        });
+      }
+      rows.sort((a, b) => (
+        b.equipped - a.equipped || (a.id < b.id ? -1 : (a.id > b.id ? 1 : 0))
+      ));
+      return rows;
+    };
+
+    const snapshotItem = (item) => {
+      const def = data.catalog[item.id];
+      const set = data.sets[def.set];
+      const { bonusBlurb, bonusName } = setBonusStrings(set);
       return {
         archetype: def.archetype,
         blurb: def.blurb,
@@ -383,6 +422,9 @@ window.GAME = window.GAME || {};
       const player = fighting ? run.battle.player : null;
       return {
         acquired: [...run.acquired],
+        // The Balanced Alignment fold over the loadout, or null (the same
+        // fold strike_preview reads).
+        affinity: data.affinityBonus(defsOf(run.items)),
         autobattle: run.autobattle,
         battle: fighting ? {
           designated: run.battle.designatedTarget,
@@ -423,6 +465,9 @@ window.GAME = window.GAME || {};
         potencyBuff: player ? player.potencyBuff : run.potencyBuff,
         retreatSpent: run.retreatSpent,
         seed: run.seed,
+        // One row per set with an equipped member (pack never counts):
+        // progress, threshold activation, and the bonus strings.
+        sets: setProgress(),
         solar: player ? player.stats.solar : run.stats.solar,
         lunar: player ? player.stats.lunar : run.stats.lunar,
         stability: BASE_STABILITY,

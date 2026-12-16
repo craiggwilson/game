@@ -91,11 +91,11 @@ pub const fn set_id(set: SetId) -> &'static str {
     }
 }
 
-/// The snapshot's set object: id, name, threshold, and the bonus's name and
-/// blurb (null for a single-item set's absent bonus).
-pub fn set_snapshot(set: SetId) -> Value {
-    let definition = catalog::definition(set);
-    let (bonus_name, bonus_blurb) = match definition.bonus {
+/// The bonus's snapshot strings: the bonus kind's name and the formatted
+/// blurb (null for a single-item set's absent bonus). Shared by the set
+/// snapshot and the set progress rows so the strings never diverge.
+pub fn bonus_strings(bonus: Option<game::catalog::SetBonus>) -> (Option<&'static str>, Option<String>) {
+    match bonus {
         Some(game::catalog::SetBonus::Potency(amount)) => {
             (Some("potency"), Some(format!("+{amount}‰ potency")))
         }
@@ -113,7 +113,14 @@ pub fn set_snapshot(set: SetId) -> Value {
             )),
         ),
         None => (None, None),
-    };
+    }
+}
+
+/// The snapshot's set object: id, name, threshold, and the bonus's name and
+/// blurb (null for a single-item set's absent bonus).
+pub fn set_snapshot(set: SetId) -> Value {
+    let definition = catalog::definition(set);
+    let (bonus_name, bonus_blurb) = bonus_strings(definition.bonus);
     json!({
         "bonusBlurb": bonus_blurb.map_or(Value::Null, Value::from),
         "bonusName": bonus_name.map_or(Value::Null, Value::from),

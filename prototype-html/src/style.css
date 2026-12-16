@@ -265,8 +265,74 @@ button.danger:hover { filter: brightness(1.25); }
   75% { transform: translateX(-3px); }
 }
 
-.doll-stats { font-size: 11px; color: var(--ink-dim); }
-.stat-line { padding: 2px 0; border-bottom: 1px dotted #241f2e; }
+/* ===== character sheet (left pane, authoritative detail) ===== */
+
+.char-sheet { margin: 8px 0 10px; }
+.sheet-group { margin-bottom: 8px; }
+.sheet-header {
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 2px;
+  color: var(--gold);
+  border-bottom: 1px solid var(--panel-edge);
+  padding-bottom: 2px;
+  margin-bottom: 3px;
+}
+.sheet-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  padding: 1px 0;
+}
+.sheet-label { color: var(--ink-dim); }
+.sheet-value { color: var(--ink); text-align: right; }
+
+/* ===== sets & affinity ===== */
+
+.sets-section { margin-bottom: 10px; }
+.sets-section.hidden { display: none; }
+.set-row {
+  border: 1px solid var(--panel-edge);
+  border-radius: 5px;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  background: #1a1721;
+}
+.set-row.active {
+  border-color: var(--gold);
+  box-shadow: 0 0 8px rgba(230, 180, 80, 0.25);
+}
+.set-head { display: flex; align-items: baseline; gap: 8px; }
+.set-name { font-weight: bold; color: var(--purple); font-size: 12px; }
+.set-row.active .set-name { color: var(--gold); }
+.set-count { color: var(--ink-dim); font-size: 11px; }
+.set-active-mark {
+  margin-left: auto;
+  color: var(--gold);
+  font-size: 10px;
+  letter-spacing: 1px;
+}
+.set-pips { display: flex; gap: 3px; margin: 5px 0 4px; }
+.set-pip {
+  width: 12px;
+  height: 6px;
+  background: #0d0b10;
+  border: 1px solid var(--panel-edge);
+  border-radius: 2px;
+}
+.set-pip.filled { background: var(--purple); border-color: var(--purple); }
+.set-row.active .set-pip.filled { background: var(--gold); border-color: var(--gold); }
+.set-pip.threshold { border-color: var(--steel); border-style: dashed; }
+.set-bonus { font-size: 10px; color: var(--ink-dim); }
+.set-row.active .set-bonus { color: var(--green); }
+.affinity-row {
+  font-size: 11px;
+  color: #7aa7e8;
+  padding: 3px 8px;
+  border: 1px dashed #3a4a6a;
+  border-radius: 5px;
+}
 
 /* ===== pack / belt / innates ===== */
 
@@ -430,6 +496,7 @@ button.danger:hover { filter: brightness(1.25); }
 .card-blurb { color: var(--ink-dim); font-size: 12px; flex: 1; }
 .card-meta { font-size: 11px; color: var(--steel); }
 .card-effect { font-size: 11px; color: var(--green); }
+.card-set { font-size: 10px; color: var(--purple); margin-top: 2px; }
 
 /* ===== log ===== */
 

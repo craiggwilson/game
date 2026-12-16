@@ -80,6 +80,7 @@
   }
 
   const RARITY_TIER_CLASS = { common: 'tier-common', uncommon: 'tier-uncommon', rare: 'tier-rare' };
+  const RARITY_BORDER = { common: '#6a7078', uncommon: '#4d80cc', rare: '#e6b450' };
 
   // ===== boot =====
 
@@ -149,7 +150,8 @@
       'btn-pause', 'speed-group', 'btn-log', 'seed-input', 'btn-newrun', 'doll-grid', 'doll-stats',
       'pack-slots', 'pack-count', 'belt-slots', 'innates-list', 'scene', 'center', 'action-bar',
       'wave-banner', 'reward-overlay', 'runend-overlay', 'log', 'log-panel', 'banner', 'tooltip',
-      'drag-ghost', 'foe-title', 'foe-list', 'trash-zone', 'player-block']) {
+      'drag-ghost', 'foe-title', 'foe-list', 'trash-zone', 'player-block', 'char-sheet',
+      'sets-section']) {
       dom[id.replace(/-(\w)/g, (m, c) => c.toUpperCase())] = document.getElementById(id);
     }
     dom.tooltip.hidden = true;
@@ -340,6 +342,8 @@
     if (snapshot.phase !== 'manage') manageAttention = false;
     renderHud();
     renderDoll();
+    renderCharSheet();
+    renderSets();
     renderPackAndBelt();
     renderBestiary();
     renderPlayerBlock();
@@ -451,23 +455,109 @@
       }
       dom.dollGrid.appendChild(slot);
     }
-    renderDollStats();
   }
 
-  function renderDollStats() {
-    const battle = snapshot.battle;
+  // ----- left: the character sheet (the authoritative detail; the HUD is the
+  // quick-glance strip) -----
+
+  function renderCharSheet() {
+    const s = snapshot;
+    const sheet = dom.charSheet;
+    sheet.replaceChildren();
+    const battle = s.battle;
     // The run-level fold between waves (the engine computes it); the live
     // combatant's profile in battle. Never a hardcoded profile — the rules
     // grant the player no base chances, only item folds.
     const chances = battle ? battle.player.chances
-      : snapshot.chances || { crit: 0, critDamage: 0, dodge: 0, stun: 0, counter: 0, luck: 0 };
-    const lines = [
-      `crit ${chances.crit}‰ · crit dmg ${chances.critDamage}‰`,
-      `dodge ${chances.dodge}‰ · counter ${chances.counter}‰`,
-      `stun ${chances.stun}‰ · luck ${chances.luck}‰`,
-    ];
-    if (snapshot.potencyBuff > 0) lines.push(`potency buff +${snapshot.potencyBuff}‰`);
-    dom.dollStats.replaceChildren(...lines.map((line) => el('div', 'stat-line', line)));
+      : s.chances || { crit: 0, critDamage: 0, dodge: 0, stun: 0, counter: 0, luck: 0 };
+    sheet.appendChild(sheetGroup('Attack', [
+      ['strike preview', `${s.strikePreview ?? 0}`],
+      ...(s.potencyBuff > 0 ? [['potency buff', `+${s.potencyBuff}‰ readied`]] : []),
+    ]));
+    sheet.appendChild(sheetGroup('Chances', [
+      ['crit', `${chances.crit ?? 0}‰`],
+      ['crit damage', `${chances.critDamage ?? 0}‰`],
+      ['dodge', `${chances.dodge ?? 0}‰`],
+      ['counter', `${chances.counter ?? 0}‰`],
+      ['stun', `${chances.stun ?? 0}‰`],
+      ['luck', `${chances.luck ?? 0}‰`],
+    ]));
+    const solar = s.solar ?? 0;
+    const lunar = s.lunar ?? 0;
+    const state = s.state || { kind: 'blank' };
+    sheet.appendChild(sheetGroup('Energy & Stability', [
+      ['solar', `${solar}`],
+      ['lunar', `${lunar}`],
+      ['signature', `${solar + lunar}`],
+      ['state', `${stateLabel(state)} — ${stateMeaning(state)}`],
+      ['stability', s.effectiveStability !== s.stability
+        ? `${s.stability} → ${s.effectiveStability}` : `${s.stability}`],
+    ]));
+    sheet.appendChild(sheetGroup('Load', [
+      ['weight', `${s.weight ? s.weight.carried : 0}/${s.weight ? s.weight.capacity : 0}`],
+    ]));
+  }
+
+  function sheetGroup(header, rows) {
+    const group = el('div', 'sheet-group');
+    group.appendChild(el('div', 'sheet-header', header));
+    for (const [label, value] of rows) {
+      const row = el('div', 'sheet-row');
+      row.appendChild(el('span', 'sheet-label', label));
+      row.appendChild(el('span', 'sheet-value', value));
+      group.appendChild(row);
+    }
+    return group;
+  }
+
+  function stateMeaning(state) {
+    if (state.kind === 'unique') return 'ascended, the signature is spent';
+    if (state.kind === 'transformed') return `wielding ${state.type} power for ${state.ticks} more rounds`;
+    if (state.kind === 'corrupted') return `unstable for ${state.ticks} more rounds — purify or stabilize`;
+    return 'no lifecycle state';
+  }
+
+  // ----- left: sets & affinity (hidden entirely when the engine build has no
+  // sets field — graceful degradation, never a throw) -----
+
+  function renderSets() {
+    const section = dom.setsSection;
+    const sets = snapshot.sets;
+    if (!Array.isArray(sets) || sets.length === 0 && !snapshot.affinity) {
+      section.classList.add('hidden');
+      section.replaceChildren();
+      return;
+    }
+    section.classList.remove('hidden');
+    section.replaceChildren();
+    section.appendChild(el('div', 'panel-title', 'Sets'));
+    for (const set of sets) {
+      section.appendChild(setRow(set));
+    }
+    if (snapshot.affinity) {
+      section.appendChild(el('div', 'affinity-row',
+        `${snapshot.affinity.name} — +${snapshot.affinity.potencyPermilles}‰ potency`));
+    }
+  }
+
+  function setRow(set) {
+    const row = el('div', 'set-row' + (set.active ? ' active' : ''));
+    const head = el('div', 'set-head');
+    head.appendChild(el('span', 'set-name', set.name));
+    head.appendChild(el('span', 'set-count', `${set.equipped}/${set.total}`));
+    if (set.active) head.appendChild(el('span', 'set-active-mark', '✓ ACTIVE'));
+    row.appendChild(head);
+    // Progress track: one pip per catalog member, filled by equipped count,
+    // the threshold pip outlined so the activation point reads at a glance.
+    const pips = el('div', 'set-pips');
+    for (let i = 0; i < set.total; i += 1) {
+      const pip = el('span', 'set-pip' + (i < set.equipped ? ' filled' : ''));
+      if (i === set.threshold - 1) pip.classList.add('threshold');
+      pips.appendChild(pip);
+    }
+    row.appendChild(pips);
+    row.appendChild(el('div', 'set-bonus', `${set.bonusName} — ${set.bonusBlurb}`));
+    return row;
   }
 
   // ----- left: pack, belt, innates (rendered from the right-hand ids so the
@@ -904,9 +994,21 @@
       card.appendChild(el('div', 'card-blurb', offer.blurb));
       if (offer.reward.kind === 'item') {
         const item = offer.reward.item;
+        // The per-item glyph (art-lane sprite, archetype fallback), as the
+        // potion cards already do.
+        card.appendChild(itemIcon(item, 40));
         card.appendChild(el('div', 'card-meta', `${item.slot || 'carried'} · ${item.archetype} · wt ${item.weight}`));
         for (const effect of item.effects) {
           card.appendChild(el('div', 'card-effect', EFFECT_TEXT[effect.kind] ? EFFECT_TEXT[effect.kind](effect) : effect.kind));
+        }
+        if (item.set) {
+          // Progress context from the engine's set fold when present; the
+          // bare set name otherwise.
+          const progress = Array.isArray(snapshot.sets)
+            && snapshot.sets.find((row) => row.id === item.set.id);
+          card.appendChild(el('div', 'card-set', progress
+            ? `${item.set.name} — ${progress.equipped}/${progress.total} equipped`
+            : `set: ${item.set.name}`));
         }
       } else if (offer.reward.kind === 'potion') {
         card.appendChild(icon(POTION_ICON[offer.reward.id], 34));
@@ -971,8 +1073,13 @@
     if (!data) return;
     const tip = dom.tooltip;
     tip.replaceChildren();
+    // Non-item tooltips keep the default gold border.
+    tip.style.borderColor = '';
     if (data.type === 'item') {
       const item = data.item;
+      // The tooltip border carries the item's rarity; absent rarity (old
+      // engine builds) keeps the default gold border.
+      tip.style.borderColor = RARITY_BORDER[item.rarity] || '';
       tip.appendChild(el('div', 'tip-name', item.name));
       if (item.rarity) {
         tip.appendChild(el('div', 'tip-tier ' + (RARITY_TIER_CLASS[item.rarity] || ''),

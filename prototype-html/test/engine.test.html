@@ -517,6 +517,112 @@
     }
   }
 
+  // ---- Gate 9: set progress + the affinity fold -------------------------------
+  // The catalog has no threshold-3 set (nine threshold-2 sets + nine
+  // single-item sets), so the contract's illustrative 3-threshold gate
+  // adapts to the real catalog: threshold-2 activation (1 → false,
+  // 2 → true) plus a third member keeping the set active. Seed 85's
+  // stream, driven at fixed offer indices:
+  //   w1 Granite Signet (petrificant, physical ring) · w2 Lunar Signet
+  //   (massiveRift, magic ring) → affinity present · w3 Stonebound Charm
+  //   (petrificant, slotless) → pack: the set's equipped count must not
+  //   grow · w4 Emberguard Plate · w5 Venom Vial · w6 Lunar Signet →
+  //   pack (rings full) · w7 Riftwrath Focus → massiveRift completes ·
+  //   w8 Iron Sword → pack (two-handed, hands hold one) · w9 Arcane
+  //   Focus → massiveRift's third member.
+  {
+    const game = engine.createGame({ seed: 85 });
+    const driveWave = () => {
+      game.startBattle();
+      let outcome = 'ongoing';
+      while (outcome === 'ongoing') {
+        const result = game.step();
+        if (result.kind === 'roundComplete') outcome = result.outcome;
+      }
+      if (outcome !== 'victory') {
+        throw new Error(`gate 9: wave ${game.getState().wave} was lost (${outcome})`);
+      }
+      return outcome;
+    };
+    const pick = (index) => {
+      const result = game.chooseReward(index);
+      if (!result.ok) throw new Error(`gate 9: chooseReward(${index}): ${result.message}`);
+      return game.getState();
+    };
+    const rowOf = (snapshot, id) => snapshot.sets.find((row) => row.id === id) ?? null;
+
+    const fresh = game.getState();
+    check('gate 9: a fresh run has no sets and no affinity',
+      fresh.sets.length === 0 && fresh.affinity === null);
+
+    driveWave();
+    const afterW1 = pick(0);
+    const petrificant1 = rowOf(afterW1, 'petrificant');
+    check('gate 9: one equipped member is below the threshold',
+      afterW1.sets.length === 1
+      && petrificant1 !== null && petrificant1.equipped === 1
+      && petrificant1.active === false && petrificant1.threshold === 2
+      && petrificant1.total === 4 && petrificant1.name === 'Petrificant Guard'
+      && afterW1.affinity === null,
+      JSON.stringify(afterW1.sets));
+
+    driveWave();
+    const afterW2 = pick(1);
+    check('gate 9: the second archetype wakes the affinity, rows sort id-asc on ties',
+      afterW2.sets.length === 2
+      && afterW2.sets[0].id === 'massiveRift' && afterW2.sets[0].equipped === 1
+      && afterW2.sets[1].id === 'petrificant' && afterW2.sets[1].equipped === 1
+      && afterW2.affinity !== null
+      && afterW2.affinity.name === 'Balanced Alignment'
+      && afterW2.affinity.potencyPermilles === 150,
+      JSON.stringify({ sets: afterW2.sets.map((row) => `${row.id}:${row.equipped}`), affinity: afterW2.affinity }));
+
+    driveWave();
+    const afterW3 = pick(0);
+    check('gate 9: a pack member never counts toward the set',
+      rowOf(afterW3, 'petrificant').equipped === 1
+      && afterW3.pack.some((item) => item.id === 'stonebound-charm'),
+      `petrificant equipped ${rowOf(afterW3, 'petrificant').equipped}`);
+
+    driveWave();
+    pick(0); // w4: Emberguard Plate (emberguardAegis)
+    driveWave();
+    const afterW5 = pick(0);
+    check('gate 9: each set row reports its catalog total',
+      rowOf(afterW5, 'blightbound').total === 3
+      && rowOf(afterW5, 'emberguardAegis').total === 4
+      && rowOf(afterW5, 'massiveRift').total === 5,
+      JSON.stringify(afterW5.sets.map((row) => `${row.id}:${row.total}`)));
+    driveWave();
+    pick(0); // w6: Lunar Signet → pack (rings full)
+    driveWave();
+    const afterW7 = pick(0);
+    const rift2 = rowOf(afterW7, 'massiveRift');
+    check('gate 9: the second member activates the set',
+      rift2.equipped === 2 && rift2.active === true
+      && rift2.bonusName === 'potency' && rift2.bonusBlurb === '+200‰ potency',
+      JSON.stringify(rift2));
+    driveWave();
+    pick(0); // w8: Iron Sword → pack (two-handed, both hands occupied)
+    // Free a hand (unequip the Venom Vial) so w9's Arcane Focus equips
+    // as massiveRift's third member.
+    const venomIndex = game.getState().loadout.findIndex((item) => item.id === 'venom-vial');
+    const unequipped = game.unequipToPack(venomIndex);
+    if (!unequipped.ok) throw new Error(`gate 9: unequipToPack: ${unequipped.message}`);
+    driveWave();
+    const afterW9 = pick(0);
+    const rift3 = rowOf(afterW9, 'massiveRift');
+    check('gate 9: a third member keeps the set active',
+      rift3.equipped === 3 && rift3.active === true,
+      JSON.stringify(rift3));
+    // The progress row's bonus strings match the item-level set strings.
+    const riftItem = afterW9.loadout.find((item) => item.id === 'lunar-signet');
+    check('gate 9: the row bonus strings match Item.set',
+      riftItem !== null && riftItem.set.id === 'massiveRift'
+      && riftItem.set.bonusName === rift3.bonusName
+      && riftItem.set.bonusBlurb === rift3.bonusBlurb);
+  }
+
   // ---- report -----------------------------------------------------------------
   lines.push('', `PASS ${passed}/${passed + failed}`);
   const results = document.getElementById('results');

@@ -276,7 +276,50 @@
     check('discard: the reward phase refuses', !inReward.ok, inReward.message);
   }
 
-  // ---- (g) the .wasm binary size -------------------------------------------
+  // ---- (g) sets + affinity: the bridge's core-backed rows deep-equal the
+  // JS engine's on the same loadout (seed 85, two waves: w1 Granite
+  // Signet (petrificant), w2 Lunar Signet (massiveRift) → the affinity
+  // fold applies).
+  {
+    const wasmGame = await bridge.createGame({ seed: 85 });
+    const jsGame = window.GAME.engine.createGame({ seed: 85 });
+    const fight = (driver) => {
+      let guard = 0;
+      for (;;) {
+        guard += 1;
+        if (guard > 10_000) return 'unresolved';
+        const result = driver.step();
+        if (result.kind === 'roundComplete' && result.outcome !== 'ongoing') {
+          return result.outcome;
+        }
+      }
+    };
+    const drive = (driver, pickIndex) => {
+      driver.startBattle();
+      if (fight(driver) !== 'victory') return false;
+      return driver.chooseReward(pickIndex).ok;
+    };
+    const reached = drive(wasmGame, 0) && drive(jsGame, 0)
+      && drive(wasmGame, 1) && drive(jsGame, 1);
+    check('sets/affinity: both engines clear the two-wave drive', reached);
+    const wasmState = wasmGame.getState();
+    const jsState = jsGame.getState();
+    eqDeep('sets/affinity: the bridge deep-equals the JS engine',
+      { affinity: wasmState.affinity, sets: wasmState.sets },
+      { affinity: jsState.affinity, sets: jsState.sets });
+    check('sets/affinity: the fold applies and both sets row, sorted',
+      wasmState.affinity !== null
+      && wasmState.affinity.name === 'Balanced Alignment'
+      && wasmState.affinity.potencyPermilles === 150
+      && wasmState.sets.length === 2
+      && wasmState.sets[0].id === 'massiveRift' && wasmState.sets[0].equipped === 1
+      && wasmState.sets[0].active === false
+      && wasmState.sets[1].id === 'petrificant' && wasmState.sets[1].equipped === 1
+      && wasmState.sets[1].active === false,
+      JSON.stringify({ affinity: wasmState.affinity, sets: wasmState.sets }));
+  }
+
+  // ---- (h) the .wasm binary size -------------------------------------------
   {
     const bytes = window.GAME.wasmData ? atob(window.GAME.wasmData.base64).length : 0;
     const mib = bytes / 1048576;

@@ -14,7 +14,7 @@ use game::balance;
 use game::battle::{
     Battle, BattleCombatant, PlayerCombatant, RoundOutcome, StepOutcome,
 };
-use game::components::{Health, Item, UniquenessState};
+use game::components::{Health, Item, SetId, UniquenessState};
 use game::itemization::{self, EquipRejection, MoveRejection};
 use game::items;
 use game::potions::{self, Potion, PotionBelt, PotionId};
@@ -169,6 +169,48 @@ impl Engine {
             + game::catalog::set_potency_bonus(&self.items)
             + self.potency_buff;
         game::combat::effective_power_with_item_bonus(BASE_POTENCY, &stats, &self.state, bonus)
+    }
+
+    /// The set progress rows: one per set with an EQUIPPED member (the
+    /// loadout's items; pack members never count — the core's
+    /// `set_bonuses` semantics), sorted equipped desc then id asc — the
+    /// order `engine.game.js` pins. `total` is the catalog's membership
+    /// count for the set; `active` is the contract's literal
+    /// `equipped >= threshold` (a single-item set's threshold is 0, so an
+    /// equipped member reports active with a null bonus — the core's
+    /// fold never fires it; the item's own power is the set).
+    pub fn set_progress(&self) -> Value {
+        let mut counts: Vec<(SetId, usize)> = Vec::new();
+        for item in &self.items {
+            match counts.iter_mut().find(|(set, _)| *set == item.set) {
+                Some((_, count)) => *count += 1,
+                None => counts.push((item.set, 1)),
+            }
+        }
+        counts.sort_by(|a, b| {
+            b.1.cmp(&a.1).then_with(|| catalog::set_id(a.0).cmp(catalog::set_id(b.0)))
+        });
+        json!(counts
+            .iter()
+            .map(|(set, equipped)| {
+                let definition = game::catalog::definition(*set);
+                let total = catalog::all()
+                    .iter()
+                    .filter(|row| row.item.set == *set)
+                    .count();
+                let (bonus_name, bonus_blurb) = catalog::bonus_strings(definition.bonus);
+                json!({
+                    "active": equipped >= &definition.threshold,
+                    "bonusBlurb": bonus_blurb.map_or(Value::Null, Value::from),
+                    "bonusName": bonus_name.map_or(Value::Null, Value::from),
+                    "equipped": equipped,
+                    "id": catalog::set_id(*set),
+                    "name": definition.name,
+                    "threshold": definition.threshold,
+                    "total": total,
+                })
+            })
+            .collect::<Vec<_>>())
     }
 
     /// Builds the player's battle state from the carried-over run: Health

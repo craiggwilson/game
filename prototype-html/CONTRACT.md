@@ -153,6 +153,11 @@ Any phase:
                              // generateWave(run.wave + 1) (the counter has
                              // not advanced yet there); null in battle/runEnd
   wavePreviewFor: null | number, // the wave number wavePreview describes
+  // Sets with at least one EQUIPPED member (pack items never count toward
+  // completion — the core's semantics): progress + the bonus they grant.
+  sets: [SetProgress],
+  // The Balanced Alignment affinity fold over the loadout, or null.
+  affinity: { name, potencyPermilles } | null,
   state: { kind: 'blank' }
        | { kind: 'unique', ability: '...' }
        | { kind: 'transformed', type: 'solar'|'lunar', ticks: n }
@@ -216,6 +221,17 @@ FoePreview = {                     // wavePreview rows (wave.rs generate_wave)
   essence: { solar, lunar },
   innatePoison: null | { damagePerTick, rounds },
   resistances: null | {...},       // null = neutral profile
+}
+SetProgress = {                    // one row per set with an equipped member
+  id, name,
+  equipped: 2,                      // equipped members (NOT pack)
+  total: 4,                         // catalog items in the set
+  threshold: 3,                     // equipped count that activates the bonus
+  active: false,                    // equipped >= threshold — nuance:
+                                    // single-item sets never fire the core's
+                                    // fold; both engines compute the row
+                                    // identically (documented in code)
+  bonusName, bonusBlurb,            // the set's bonus (same strings as Item.set)
 }
 Strike = { crit, damage: {health, shield, power}, damageType: 'physical'|'solar'|'lunar'|'poison',
            source, target }        // source/target: 'player' or the enemy name

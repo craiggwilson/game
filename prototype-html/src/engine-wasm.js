@@ -29,6 +29,7 @@ window.GAME = window.GAME || {};
   const ACTIONS = {
     chooseReward: 'choose_reward',
     designate: 'designate',
+    discard: 'discard',
     drink: 'drink',
     drinkPotion: 'drink_potion',
     equipFromPack: 'equip_from_pack',

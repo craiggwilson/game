@@ -16,6 +16,7 @@
       id: 'iron-sword',
       name: 'Iron Sword',
       blurb: 'crit chance +100‰',
+      rarity: 'common',
       archetype: 'physical',
       slot: 'hand',
       twoHanded: true,
@@ -29,6 +30,7 @@
       id: 'amber-ring',
       name: 'Amber Ring',
       blurb: 'attack potency +100‰',
+      rarity: 'rare',
       archetype: 'artifact',
       slot: 'ring',
       twoHanded: false,
@@ -42,6 +44,7 @@
       id: 'ash-robe',
       name: 'Ash Robe',
       blurb: 'solar resistance +2',
+      rarity: 'common',
       archetype: 'magic',
       slot: 'body',
       twoHanded: false,
@@ -55,6 +58,7 @@
       id: 'venomsoak-fang',
       name: 'Venomsoak Fang',
       blurb: 'poisons strikes, 2 per tick for 3 rounds',
+      rarity: 'rare',
       archetype: 'artifact',
       slot: 'hand',
       twoHanded: false,
@@ -68,6 +72,7 @@
       id: 'moonveil-chime',
       name: 'Moonveil Chime',
       blurb: 'lunar resistance +3',
+      rarity: 'uncommon',
       archetype: 'magic',
       slot: 'necklace',
       twoHanded: false,
@@ -81,6 +86,7 @@
       id: 'emberguard-circlet',
       name: 'Emberguard Circlet',
       blurb: 'physical resistance +3',
+      rarity: 'common',
       archetype: 'physical',
       slot: 'helmet',
       twoHanded: false,
@@ -94,6 +100,7 @@
       id: 'deepsea-tome',
       name: 'Deep Sea Tome',
       blurb: 'magical shield rebuild +4 on fire',
+      rarity: 'uncommon',
       archetype: 'magic',
       slot: 'body',
       twoHanded: false,
@@ -622,6 +629,22 @@
 
     weightCarried() {
       return this.loadout.concat(this.pack).reduce((sum, item) => sum + item.weight, 0);
+    }
+
+    // The make-room counterpart to a reward's "left behind" path: destroy an
+    // item outright, freeing its slot position and weight (manage only).
+    discard(zone, index) {
+      if (this.phase !== 'manage') {
+        return { ok: false, message: 'the trash waits for the manage phase' };
+      }
+      const list = zone === 'pack' ? this.pack : zone === 'loadout' ? this.loadout : null;
+      if (!list) return { ok: false, message: 'only the pack and the loadout can be trashed' };
+      const item = list[index];
+      if (!item) return { ok: false, message: 'nothing there to discard' };
+      list.splice(index, 1);
+      this.say(`discarded ${item.name} from the ${zone}`);
+      this.notify();
+      return { ok: true, message: `discarded ${item.name}` };
     }
 
     drinkPotion(beltIndex) {

@@ -364,6 +364,159 @@
       second.message);
   }
 
+  // ---- Gate 7: rarity on the catalog and the snapshot ------------------------
+  {
+    // Every catalog entry carries a valid tier; the distribution is the
+    // core's: 21 common / 19 uncommon / 8 rare = 48 items.
+    const entries = Object.values(data.catalog);
+    const tiers = { common: 0, uncommon: 0, rare: 0 };
+    let invalid = 0;
+    for (const def of entries) {
+      if (def.rarity in tiers) tiers[def.rarity] += 1;
+      else invalid += 1;
+    }
+    check('gate 7: every catalog entry has a valid rarity', invalid === 0 && entries.length === 48,
+      `${entries.length} entries, ${invalid} invalid`);
+    eq('gate 7: catalog rarity distribution', tiers, { common: 21, uncommon: 19, rare: 8 });
+    // The snapshot passes the catalog tier through on offers and loadout.
+    const game = engine.createGame({ seed: 85 });
+    const drive = () => {
+      game.startBattle();
+      let outcome = 'ongoing';
+      while (outcome === 'ongoing') {
+        const result = game.step();
+        if (result.kind === 'roundComplete') outcome = result.outcome;
+      }
+      return outcome;
+    };
+    check('gate 7: wave 1 clears', drive() === 'victory');
+    const reward = game.getState();
+    const offerTiers = reward.offers.map((offer) => (
+      offer.reward.kind === 'item'
+        ? data.catalog[offer.reward.item.id].rarity === offer.reward.item.rarity
+        : true
+    ));
+    check('gate 7: offer items carry the catalog rarity', offerTiers.every(Boolean),
+      JSON.stringify(reward.offers.map((offer) => offer.reward.item && offer.reward.item.rarity)));
+    game.chooseReward(pickOffer(reward).index);
+    const managed = game.getState();
+    const loadoutTiers = managed.loadout.map((item) => (
+      data.catalog[item.id].rarity === item.rarity
+    ));
+    check('gate 7: loadout items carry the catalog rarity',
+      loadoutTiers.length > 0 && loadoutTiers.every(Boolean),
+      JSON.stringify(managed.loadout.map((item) => `${item.id}:${item.rarity}`)));
+  }
+
+  // ---- Gate 8: discard (the make-room counterpart) ----------------------------
+  // Seed 85, driven with a pack-stuffing picker (prefer equip-rejected
+  // offers, which route to the pack; else the build-score picker): the
+  // pack fills with slotless and slot-full items through wave 8, where
+  // the discard scenario runs.
+  {
+    const game = engine.createGame({ seed: 85 });
+    const stuffPicker = (snapshot) => {
+      for (let index = 0; index < snapshot.offers.length; index += 1) {
+        const reward = snapshot.offers[index].reward;
+        if (reward.kind === 'item'
+          && data.equipRejection(snapshot.loadout, reward.item, snapshot.stability) !== null) {
+          return index;
+        }
+      }
+      return pickOffer(snapshot).index;
+    };
+    const driveWave = () => {
+      game.startBattle();
+      let outcome = 'ongoing';
+      for (let guard = 0; guard < 5000 && outcome === 'ongoing'; guard += 1) {
+        const result = game.step();
+        if (result.kind === 'roundComplete') outcome = result.outcome;
+      }
+      return outcome;
+    };
+    // Waves 1–8: the pack fills (Emberward Charm, Stonebound Charm,
+    // Moonveil Plate, Iron Sword), the loadout takes the rest.
+    let wave = 1;
+    let packed = false;
+    for (; wave <= 8; wave += 1) {
+      if (driveWave() !== 'victory') break;
+      const snapshot = game.getState();
+      game.chooseReward(stuffPicker(snapshot));
+      if (game.getState().pack.length === 4) {
+        packed = true;
+        break;
+      }
+    }
+    check('gate 8: the pack stuffs to capacity through wave 8', packed,
+      `stopped at wave ${wave}, pack ${game.getState().pack.length}`);
+
+    // (c) Bad zone and index are refused without mutating state.
+    const before = game.getState();
+    const badZone = game.discard('belly', 0);
+    const badIndex = game.discard('pack', 99);
+    const badLoadout = game.discard('loadout', 99);
+    const after = game.getState();
+    check('gate 8: a bad zone is refused', !badZone.ok, badZone.message);
+    check('gate 8: a bad index is refused', !badIndex.ok && !badLoadout.ok,
+      `${badIndex.message} / ${badLoadout.message}`);
+    check('gate 8: refusals leave state untouched',
+      after.pack.length === before.pack.length
+      && after.loadout.length === before.loadout.length
+      && after.weight.carried === before.weight.carried);
+
+    // (a) Discard frees the pack slot, then a loadout slot + weight.
+    const ironSword = before.pack.findIndex((item) => item.id === 'iron-sword');
+    const discardedPack = ironSword >= 0 ? game.discard('pack', ironSword) : { ok: false, message: 'no iron sword' };
+    const weightBefore = before.weight.carried;
+    const emberguard = before.loadout.findIndex((item) => item.id === 'emberguard-plate');
+    const discardedLoadout = emberguard >= 0 ? game.discard('loadout', emberguard) : { ok: false, message: 'no plate' };
+    const freed = game.getState();
+    check('gate 8: discarding the pack item frees the pack slot',
+      discardedPack.ok && freed.pack.length === before.pack.length - 1,
+      `${discardedPack.message}, pack ${freed.pack.length}`);
+    check('gate 8: discarding the loadout item frees slot and weight',
+      discardedLoadout.ok && freed.loadout.length === before.loadout.length - 1
+      && freed.weight.carried === weightBefore - 3,
+      `${discardedLoadout.message}, weight ${freed.weight.carried} (was ${weightBefore})`);
+    // The freed body slot now takes the pack's Moonveil Plate.
+    const moonveil = freed.pack.findIndex((item) => item.id === 'moonveil-plate');
+    const equipped = moonveil >= 0 ? game.equipFromPack(moonveil) : { ok: false, message: 'no plate in pack' };
+    check('gate 8: the freed slot equips the pack item',
+      equipped.ok && game.getState().loadout.some((item) => item.id === 'moonveil-plate'),
+      equipped.message);
+
+    // (b) Discard is manage-phase only.
+    driveWave();
+    const inReward = game.getState();
+    const rewardRejection = inReward.phase === 'reward' ? game.discard('pack', 0) : { ok: true };
+    check('gate 8: discard is refused in the reward phase',
+      inReward.phase === 'reward' && !rewardRejection.ok, rewardRejection.message);
+    game.chooseReward(stuffPicker(inReward));
+    // The freed pack room takes the next pack-routing reward (wave 11's
+    // Plaguecharm): the message proves the reward fits.
+    let squired = null;
+    for (let guard = 0; guard < 6 && game.getState().phase !== 'runEnd'; guard += 1) {
+      if (driveWave() !== 'victory') break;
+      const snapshot = game.getState();
+      const chosen = game.chooseReward(stuffPicker(snapshot));
+      if (chosen.message.includes('squired in pack')) {
+        squired = chosen.message;
+        break;
+      }
+    }
+    check('gate 8: a discarded pack slot takes the next routed reward',
+      squired !== null, squired ?? 'no pack-routing reward appeared before the run ended');
+    // Battle-phase refusal, on the next fight.
+    if (game.getState().phase === 'manage') {
+      game.startBattle();
+      const battleRejection = game.discard('loadout', 0);
+      check('gate 8: discard is refused in the battle phase',
+        !battleRejection.ok, battleRejection.message);
+    } else {
+      check('gate 8: discard is refused in the battle phase', false, 'no battle reached');
+    }
+  }
+
   // ---- report -----------------------------------------------------------------
   lines.push('', `PASS ${passed}/${passed + failed}`);
   const results = document.getElementById('results');

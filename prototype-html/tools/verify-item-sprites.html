@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>item sprite verify — running…</title>
+<style>body { font: 13px/1.4 monospace; } #results { white-space: pre-wrap; } .fail { color: #c22; }</style>
+</head>
+<body>
+<h1>Item sprite verification (PNGs on disk)</h1>
+<p>Checks every <code>assets/sprites/items/&lt;id&gt;.png</code>: 16×16, opaque
+band, declared palette, color count, pairwise distinctness. Run via
+<code>tools/make-item-sprites.sh</code> or directly:</p>
+<pre>chromium --headless=new --no-sandbox --disable-gpu --disable-dev-shm-usage \
+  --allow-file-access-from-files --dump-dom \
+  file://…/prototype-html/tools/verify-item-sprites.html</pre>
+<pre id="results">running…</pre>
+<script src="../src/engine.data.js"></script>
+<script src="item-sprite-lib.js"></script>
+<script src="sprite-checks.js"></script>
+<script>
+'use strict';
+(function () {
+  const C = window.SPRITE_CHECKS;
+  const catalog = window.GAME.data.catalog;
+  const ids = Object.keys(catalog);
+  const base = '../assets/sprites/items/';
+
+  // One <img> per catalog id; the window load event fires only once every
+  // image has loaded (or errored), so the headless --dump-dom below always
+  // sees the finished report. A missing file shows up as naturalWidth 0.
+  for (const id of ids) {
+    const img = document.createElement('img');
+    img.src = base + encodeURIComponent(id) + '.png';
+    img.dataset.id = id;
+    img.style.display = 'none';
+    document.body.appendChild(img);
+  }
+
+  window.addEventListener('load', () => {
+    const lines = [];
+    let pass = 0;
+    let fail = 0;
+    const check = (name, ok, detail) => {
+      if (ok) { pass += 1; lines.push('PASS ' + name); } else { fail += 1; lines.push('FAIL ' + name + (detail ? ' — ' + detail : '')); }
+    };
+
+    const icons = [];
+    for (const img of document.querySelectorAll('img')) {
+      const id = img.dataset.id;
+      if (img.naturalWidth !== 16 || img.naturalHeight !== 16) {
+        check('icon ' + id + ' is a 16×16 PNG', false,
+          img.naturalWidth === 0 ? 'file missing or unreadable' : img.naturalWidth + '×' + img.naturalHeight);
+        continue;
+      }
+      const c = document.createElement('canvas');
+      c.width = 16; c.height = 16;
+      const ctx = c.getContext('2d');
+      ctx.drawImage(img, 0, 0);
+      let data;
+      try {
+        data = ctx.getImageData(0, 0, 16, 16).data;
+      } catch (e) {
+        check('icon ' + id + ' readable', false, e.message);
+        continue;
+      }
+      check('icon ' + id + ' is a 16×16 PNG', true, '');
+      icons.push({ id, data });
+    }
+
+    if (icons.length === ids.length) {
+      const report = C.checkIcons(icons);
+      lines.push(...report.lines);
+      pass += report.pass;
+      fail += report.fail;
+    } else {
+      fail += 1;
+      lines.push('FAIL pixel checks — only ' + icons.length + '/' + ids.length + ' icons loaded');
+    }
+
+    const results = document.getElementById('results');
+    results.textContent = lines.join('\n');
+    if (fail > 0) results.className = 'fail';
+    document.title = fail === 0
+      ? 'item sprites verify: PASS ' + pass + '/' + (pass + fail)
+      : 'item sprites verify: FAIL ' + fail;
+  });
+})();
+</script>
+</body>
+</html>

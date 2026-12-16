@@ -31,6 +31,8 @@ pub struct Entry {
     pub name: &'static str,
     /// The one-line description.
     pub blurb: &'static str,
+    /// The catalog rarity tier (the reward cards' gray/blue/gold palette).
+    pub rarity: &'static str,
     /// The core item row, forged exactly as [`game::reward`] forges it.
     pub item: Item,
 }
@@ -248,6 +250,7 @@ fn build() -> Vec<Entry> {
             "iron-sword",
             "Iron Sword",
             "+15% attack potency",
+            "common",
             two_handed(forged(
                 ItemArchetype::Physical,
                 vec![effect(EffectKind::Potency(150))],
@@ -260,6 +263,7 @@ fn build() -> Vec<Entry> {
             "arcane-focus",
             "Arcane Focus",
             "grants a solar strike",
+            "common",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(solar(6))],
@@ -272,6 +276,7 @@ fn build() -> Vec<Entry> {
             "rift-edge",
             "Rift Edge",
             "grants a solar strike",
+            "common",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(solar(8))],
@@ -284,6 +289,7 @@ fn build() -> Vec<Entry> {
             "lunar-signet",
             "Lunar Signet",
             "grants a lunar strike",
+            "common",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(lunar(5))],
@@ -296,6 +302,7 @@ fn build() -> Vec<Entry> {
             "venom-vial",
             "Venom Vial",
             "poisons the front enemy",
+            "common",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(poison(2, 3))],
@@ -308,6 +315,7 @@ fn build() -> Vec<Entry> {
             "abyssal-charm",
             "Abyssal Charm",
             "+3 stability",
+            "common",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(EffectKind::Stability(3))],
@@ -320,6 +328,7 @@ fn build() -> Vec<Entry> {
             "petrified-plate",
             "Petrified Plate",
             "+2 physical resistance",
+            "common",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(resist(2, DamageType::Physical))],
@@ -332,6 +341,7 @@ fn build() -> Vec<Entry> {
             "granite-signet",
             "Granite Signet",
             "+2 physical resistance",
+            "common",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(resist(2, DamageType::Physical))],
@@ -344,6 +354,7 @@ fn build() -> Vec<Entry> {
             "plaguecharm",
             "Plaguecharm",
             "poisons the front enemy",
+            "common",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(poison(1, 3))],
@@ -356,6 +367,7 @@ fn build() -> Vec<Entry> {
             "cinderfall-edge",
             "Cinderfall Edge",
             "grants a solar strike",
+            "common",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(solar(7))],
@@ -368,6 +380,7 @@ fn build() -> Vec<Entry> {
             "cindertouch-charm",
             "Cindertouch Charm",
             "+8% attack potency",
+            "common",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(EffectKind::Potency(80))],
@@ -380,6 +393,7 @@ fn build() -> Vec<Entry> {
             "moonveil-plate",
             "Moonveil Plate",
             "+2 lunar resistance",
+            "common",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(resist(2, DamageType::Lunar))],
@@ -392,6 +406,7 @@ fn build() -> Vec<Entry> {
             "veiled-signet",
             "Veiled Signet",
             "+2 lunar resistance",
+            "common",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(resist(2, DamageType::Lunar))],
@@ -404,6 +419,7 @@ fn build() -> Vec<Entry> {
             "nightsky-helm",
             "Nightsky Helm",
             "+2 lunar resistance",
+            "common",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(resist(2, DamageType::Lunar))],
@@ -416,6 +432,7 @@ fn build() -> Vec<Entry> {
             "moonmist-charm",
             "Moonmist Charm",
             "+1 lunar resistance",
+            "common",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(resist(1, DamageType::Lunar))],
@@ -428,6 +445,7 @@ fn build() -> Vec<Entry> {
             "stillwater-signet",
             "Stillwater Signet",
             "+4 stability",
+            "common",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(EffectKind::Stability(4))],
@@ -440,6 +458,7 @@ fn build() -> Vec<Entry> {
             "calmstone-boots",
             "Calmstone Boots",
             "+3 stability",
+            "common",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(EffectKind::Stability(3))],
@@ -452,6 +471,7 @@ fn build() -> Vec<Entry> {
             "still-charm",
             "Still Charm",
             "+2 stability",
+            "common",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(EffectKind::Stability(2))],
@@ -464,6 +484,7 @@ fn build() -> Vec<Entry> {
             "adderfocus",
             "Adderfocus",
             "poisons the front enemy",
+            "common",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(poison(2, 3))],
@@ -476,6 +497,7 @@ fn build() -> Vec<Entry> {
             "cinderward-signet",
             "Cinderward Signet",
             "+2 solar resistance",
+            "common",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(resist(2, DamageType::Solar))],
@@ -488,6 +510,7 @@ fn build() -> Vec<Entry> {
             "emberward-charm",
             "Emberward Charm",
             "+1 solar resistance",
+            "common",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(resist(1, DamageType::Solar))],
@@ -500,6 +523,7 @@ fn build() -> Vec<Entry> {
             "wardstone",
             "Wardstone",
             "+3 physical resistance",
+            "uncommon",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(resist(3, DamageType::Physical))],
@@ -512,6 +536,7 @@ fn build() -> Vec<Entry> {
             "lodestone",
             "Lodestone",
             "+10 stability",
+            "uncommon",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(EffectKind::Stability(10))],
@@ -524,6 +549,7 @@ fn build() -> Vec<Entry> {
             "tidebound-ring",
             "Tidebound Ring",
             "+5 stability",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(EffectKind::Stability(5))],
@@ -536,8 +562,9 @@ fn build() -> Vec<Entry> {
             "stonebound-charm",
             "Stonebound Charm",
             "+3 physical resistance",
+            "uncommon",
             forged(
-                ItemArchetype::Magic,
+                ItemArchetype::Physical,
                 vec![effect(resist(3, DamageType::Physical))],
                 0,
                 None,
@@ -548,6 +575,7 @@ fn build() -> Vec<Entry> {
             "blight-ring",
             "Blight Ring",
             "poisons the front enemy",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(poison(3, 3))],
@@ -560,6 +588,7 @@ fn build() -> Vec<Entry> {
             "era-6-elixir",
             "Era 6 Elixir",
             "purifies corruption",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(EffectKind::Purify)],
@@ -572,6 +601,7 @@ fn build() -> Vec<Entry> {
             "deep-sea-charm",
             "Deep Sea Charm",
             "+6 stability",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(EffectKind::Stability(6))],
@@ -584,6 +614,7 @@ fn build() -> Vec<Entry> {
             "riftwrath-focus",
             "Riftwrath Focus",
             "grants a potent solar strike",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(solar(10))],
@@ -596,6 +627,7 @@ fn build() -> Vec<Entry> {
             "emberlash-focus",
             "Emberlash Focus",
             "grants a solar strike",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(solar(9))],
@@ -608,6 +640,7 @@ fn build() -> Vec<Entry> {
             "emberwrath-sigil",
             "Emberwrath Sigil",
             "+12% attack potency",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(EffectKind::Potency(120))],
@@ -620,6 +653,7 @@ fn build() -> Vec<Entry> {
             "ashen-signet",
             "Ashen Signet",
             "grants a solar strike",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(solar(5))],
@@ -632,6 +666,7 @@ fn build() -> Vec<Entry> {
             "umbral-wardstone",
             "Umbral Wardstone",
             "+3 lunar resistance",
+            "uncommon",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(resist(3, DamageType::Lunar))],
@@ -644,6 +679,7 @@ fn build() -> Vec<Entry> {
             "vigil-plate",
             "Vigil Plate",
             "+6 stability",
+            "uncommon",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(EffectKind::Stability(6))],
@@ -656,6 +692,7 @@ fn build() -> Vec<Entry> {
             "purifying-locket",
             "Purifying Locket",
             "purifies corruption",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(EffectKind::Purify)],
@@ -668,6 +705,7 @@ fn build() -> Vec<Entry> {
             "regal-venom",
             "Regal Venom",
             "poisons the front enemy",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(poison(3, 4))],
@@ -680,6 +718,7 @@ fn build() -> Vec<Entry> {
             "venomsoak-band",
             "Venomsoak Band",
             "poisons the front enemy",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(poison(3, 3))],
@@ -692,6 +731,7 @@ fn build() -> Vec<Entry> {
             "toadstone-sigil",
             "Toadstone Sigil",
             "poisons the front enemy",
+            "uncommon",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(poison(2, 4))],
@@ -704,6 +744,7 @@ fn build() -> Vec<Entry> {
             "emberguard-plate",
             "Emberguard Plate",
             "+2 solar resistance",
+            "uncommon",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(resist(2, DamageType::Solar))],
@@ -716,6 +757,7 @@ fn build() -> Vec<Entry> {
             "aegis-of-embers",
             "Aegis of Embers",
             "rebuilds the physical shield",
+            "uncommon",
             forged(
                 ItemArchetype::Artifact,
                 vec![effect(rebuild(4, ShieldKind::Physical))],
@@ -728,6 +770,7 @@ fn build() -> Vec<Entry> {
             "chaos-orb",
             "Chaos Orb",
             "+25% attack potency, destabilizing",
+            "rare",
             forged(
                 ItemArchetype::Artifact,
                 vec![effect(EffectKind::Potency(250))],
@@ -740,6 +783,7 @@ fn build() -> Vec<Entry> {
             "riftheart",
             "Riftheart",
             "+30% attack potency, destabilizing",
+            "rare",
             forged(
                 ItemArchetype::Artifact,
                 vec![effect(EffectKind::Potency(300))],
@@ -752,6 +796,7 @@ fn build() -> Vec<Entry> {
             "sunforge-brand",
             "Sunforge Brand",
             "+15% crit damage",
+            "rare",
             forged(
                 ItemArchetype::Magic,
                 vec![effect(EffectKind::CritDamage(150))],
@@ -764,6 +809,7 @@ fn build() -> Vec<Entry> {
             "wayfinder's-edge",
             "Wayfinder's Edge",
             "+7.5% crit chance",
+            "rare",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(EffectKind::CritChance(75))],
@@ -776,6 +822,7 @@ fn build() -> Vec<Entry> {
             "wispwind-cloak",
             "Wispwind Cloak",
             "+5% dodge",
+            "rare",
             forged(
                 ItemArchetype::Artifact,
                 vec![effect(EffectKind::Dodge(50))],
@@ -788,6 +835,7 @@ fn build() -> Vec<Entry> {
             "thunder-maul",
             "Thunder Maul",
             "+5% stun chance",
+            "rare",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(EffectKind::StunChance(50))],
@@ -800,6 +848,7 @@ fn build() -> Vec<Entry> {
             "thornbed-buckler",
             "Thornbed Buckler",
             "+5% counter chance",
+            "rare",
             forged(
                 ItemArchetype::Physical,
                 vec![effect(EffectKind::CounterChance(50))],
@@ -812,6 +861,7 @@ fn build() -> Vec<Entry> {
             "lunar-coin",
             "Lunar Coin",
             "+10% luck",
+            "rare",
             forged(
                 ItemArchetype::Artifact,
                 vec![effect(EffectKind::Luck(100))],
@@ -824,11 +874,63 @@ fn build() -> Vec<Entry> {
 }
 
 /// A catalog row.
-const fn row(id: &'static str, name: &'static str, blurb: &'static str, item: Item) -> Entry {
+const fn row(
+    id: &'static str,
+    name: &'static str,
+    blurb: &'static str,
+    rarity: &'static str,
+    item: Item,
+) -> Entry {
     Entry {
         id,
         name,
         blurb,
+        rarity,
         item,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use game::reward::{offer_rewards, Rarity, RewardKind};
+
+    /// The offer's tier as the snapshot renders it.
+    fn tier(rarity: Option<Rarity>) -> &'static str {
+        match rarity {
+            Some(Rarity::Common) => "common",
+            Some(Rarity::Uncommon) => "uncommon",
+            Some(Rarity::Rare) => "rare",
+            None => "innate",
+        }
+    }
+
+    /// The bridge table drift guard: every item the core offers resolves
+    /// through [`lookup`] to the row with the same name and rarity, and a
+    /// wide sweep offers every row at least once. A drift in either
+    /// direction (a wrong archetype or effect breaking the structural
+    /// match, a missing row, a wrong tier) fails here rather than
+    /// mislabeling a snapshot.
+    #[test]
+    fn every_offered_item_resolves_to_its_row() {
+        let mut seen: Vec<&'static str> = Vec::new();
+        for seed in 0..300u64 {
+            for wave in 1..=15i32 {
+                for offer in offer_rewards(seed, wave, &[], 0) {
+                    if let RewardKind::Item(item) = &offer.reward {
+                        let entry = lookup(item).unwrap_or_else(|| {
+                            panic!("the core offered {} but the bridge table has no row", offer.name)
+                        });
+                        assert_eq!(entry.name, offer.name, "row {} name drifted", entry.id);
+                        assert_eq!(entry.rarity, tier(offer.rarity), "row {} rarity drifted", entry.id);
+                        seen.push(entry.id);
+                    }
+                }
+            }
+        }
+        for row in all() {
+            assert!(seen.contains(&row.id), "row {} was never offered across the sweep", row.id);
+        }
+        assert_eq!(all().len(), 48, "the catalog has 48 items");
     }
 }

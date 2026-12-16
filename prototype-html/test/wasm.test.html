@@ -178,7 +178,105 @@
       `wave ${wasmAfter.wave}, preview ${wasmAfter.wavePreviewFor}`);
   }
 
-  // ---- (e) the .wasm binary size -------------------------------------------
+  // ---- (e) rarity: the bridge resolves catalog ids, the snapshot carries
+  // the tier, and the drift-prone bridge table matches the JS catalog -----
+  {
+    const rarityGame = await bridge.createGame({ seed: 85 });
+    const fight = (driver) => {
+      let guard = 0;
+      for (;;) {
+        guard += 1;
+        if (guard > 10_000) return 'unresolved';
+        const result = driver.step();
+        if (result.kind === 'roundComplete' && result.outcome !== 'ongoing') {
+          return result.outcome;
+        }
+      }
+    };
+    rarityGame.startBattle();
+    check('rarity: wave 1 clears through the bridge', fight(rarityGame) === 'victory');
+    const reward = rarityGame.getState();
+    // The JS engine's offer stream is gate-verified against the Rust core;
+    // the bridge's offers must name, tier, and resolve identically.
+    const jsOffers = window.GAME.data.offerRewards(85, 1, 0);
+    const offerMismatches = reward.offers.flatMap((offer, index) => {
+      const js = jsOffers[index];
+      const problems = [];
+      if (offer.name !== js.name) problems.push(`offer ${index} name ${offer.name} != ${js.name}`);
+      if (offer.rarity !== js.rarity) problems.push(`offer ${index} rarity mismatch`);
+      if (offer.reward.kind === 'item') {
+        const item = offer.reward.item;
+        const def = window.GAME.data.catalog[js.reward.item.id];
+        if (item.id !== js.reward.item.id) problems.push(`offer ${index} id ${item.id} != ${js.reward.item.id}`);
+        if (item.rarity !== def.rarity) problems.push(`offer ${index} item rarity ${item.rarity} != ${def.rarity}`);
+      }
+      return problems;
+    });
+    check('rarity: bridge offers match the JS catalog', offerMismatches.length === 0,
+      offerMismatches.join('; '));
+    const chosen = rarityGame.chooseReward(0);
+    const managed = rarityGame.getState();
+    check('rarity: the equipped item carries the catalog rarity',
+      chosen.ok && managed.loadout.length === 1
+      && managed.loadout[0].rarity === window.GAME.data.catalog[managed.loadout[0].id].rarity,
+      JSON.stringify(managed.loadout.map((item) => `${item.id}:${item.rarity}`)));
+  }
+
+  // ---- (f) discard: frees capacity, manage-phase only, total on bad input --
+  {
+    const discardGame = await bridge.createGame({ seed: 85 });
+    const fight = (driver) => {
+      let guard = 0;
+      for (;;) {
+        guard += 1;
+        if (guard > 10_000) return 'unresolved';
+        const result = driver.step();
+        if (result.kind === 'roundComplete' && result.outcome !== 'ongoing') {
+          return result.outcome;
+        }
+      }
+    };
+    discardGame.startBattle();
+    fight(discardGame);
+    discardGame.chooseReward(0);
+    const managed = discardGame.getState();
+    check('discard: the loadout holds the wave-1 pick',
+      managed.phase === 'manage' && managed.loadout.length === 1,
+      JSON.stringify(managed.loadout.map((item) => item.id)));
+    // Bad input: refused without mutating state.
+    const before = discardGame.getState();
+    const badZone = discardGame.discard('belly', 0);
+    const badIndex = discardGame.discard('loadout', 99);
+    const after = discardGame.getState();
+    check('discard: a bad zone is refused', !badZone.ok, badZone.message);
+    check('discard: a bad index is refused', !badIndex.ok, badIndex.message);
+    check('discard: refusals leave state untouched',
+      after.loadout.length === before.loadout.length
+      && after.pack.length === before.pack.length
+      && after.weight.carried === before.weight.carried);
+    // The loadout discard frees slot and weight.
+    const name = managed.loadout[0].name;
+    const discarded = discardGame.discard('loadout', 0);
+    const freed = discardGame.getState();
+    check('discard: the loadout discard frees slot and weight',
+      discarded.ok && discarded.message === `discarded ${name}`
+      && freed.loadout.length === 0 && freed.weight.carried === 0,
+      `${discarded.message}, loadout ${freed.loadout.length}, weight ${freed.weight.carried}`);
+    // The empty pack has nothing to discard.
+    const emptyPack = discardGame.discard('pack', 0);
+    check('discard: an empty pack refuses', !emptyPack.ok, emptyPack.message);
+    // Battle phase refuses.
+    discardGame.startBattle();
+    const inBattle = discardGame.discard('loadout', 0);
+    check('discard: the battle phase refuses', !inBattle.ok, inBattle.message);
+    // The next fight refuses too: win the wave-2 fight on the empty
+    // loadout, then the reward phase refuses.
+    check('discard: the emptied loadout still clears wave 2', fight(discardGame) === 'victory');
+    const inReward = discardGame.discard('pack', 0);
+    check('discard: the reward phase refuses', !inReward.ok, inReward.message);
+  }
+
+  // ---- (g) the .wasm binary size -------------------------------------------
   {
     const bytes = window.GAME.wasmData ? atob(window.GAME.wasmData.base64).length : 0;
     const mib = bytes / 1048576;

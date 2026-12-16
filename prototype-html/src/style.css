@@ -236,6 +236,11 @@ button.danger:hover { filter: brightness(1.25); }
 }
 .slot.filled { cursor: grab; }
 .slot.filled:hover { border-color: var(--steel); }
+/* Rarity on filled doll/pack slots — the reward-card palette. Absent rarity
+   (older engine builds) keeps the plain slot border. */
+.slot.filled.rarity-common { border-color: #6a7078; }
+.slot.filled.rarity-uncommon { border-color: #4d80cc; }
+.slot.filled.rarity-rare { border-color: var(--gold); }
 .slot.selected { border-color: var(--gold); box-shadow: 0 0 8px rgba(230, 180, 80, 0.5); }
 .slot.drop-ok { border-color: var(--green); box-shadow: 0 0 10px rgba(119, 200, 130, 0.55); }
 .slot.drop-dim { opacity: 0.4; }
@@ -336,8 +341,11 @@ button.danger:hover { filter: brightness(1.25); }
   padding: 8px 12px;
   border-top: 1px solid var(--panel-edge);
   background: #131019;
-  min-height: 46px;
+  /* Fixed height: manage and battle bars must not differ by a pixel, or the
+     scene re-lays-out on every phase change. */
+  height: 48px;
   flex-wrap: wrap;
+  overflow: hidden;
   /* Positioned above the canvas: even a momentarily-stale canvas can never
      paint over the phase controls. */
   position: relative;
@@ -429,7 +437,9 @@ button.danger:hover { filter: brightness(1.25); }
   display: flex;
   flex-direction: column;
   gap: 4px;
-  max-height: 150px;
+  /* Fixed height: a growing log would squeeze #center and drag the battle
+     scene's ground line up round after round. */
+  height: 150px;
   padding: 8px 12px;
 }
 #log-panel.hidden { display: none; }
@@ -446,7 +456,7 @@ button.danger:hover { filter: brightness(1.25); }
   100% { color: var(--gold); }
 }
 
-.log { overflow-y: auto; font-size: 12px; line-height: 1.5; }
+.log { overflow-y: auto; font-size: 12px; line-height: 1.5; flex: 1; min-height: 0; }
 .log-round { color: var(--gold); margin-top: 2px; }
 .log-strike { color: #cfd4dc; }
 .log-death { color: var(--red); }
@@ -498,15 +508,71 @@ button.danger:hover { filter: brightness(1.25); }
 }
 .foe-hp-text { color: var(--ink-dim); font-size: 10px; margin-top: 2px; }
 
-.foe-pips { display: flex; gap: 6px; margin-top: 4px; }
-.pip {
-  font-size: 10px;
-  border-radius: 3px;
-  padding: 1px 5px;
-  border: 1px solid var(--panel-edge);
+.foe-shields { display: flex; flex-direction: column; gap: 3px; margin-top: 5px; }
+.foe-shield-row { display: flex; align-items: center; gap: 6px; }
+.foe-shield-label {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  width: 22px;
+  color: var(--ink-dim);
 }
-.pip.phy { color: #7aa7e8; }
-.pip.mag { color: #b79ae0; }
+.foe-shield-bar { flex: 1; height: 6px; margin-top: 0; }
+.foe-shield-bar.sb-phy .foe-bar-fill { background: linear-gradient(90deg, #3f6fb0, #6699e0); }
+.foe-shield-bar.sb-mag .foe-bar-fill { background: linear-gradient(90deg, #7a5aa8, #a98ae0); }
+.foe-shield-num { font-size: 9px; color: var(--ink-dim); width: 30px; text-align: right; }
+
+/* ===== trash zone (manage phase) ===== */
+
+.trash-zone {
+  margin: 10px 0;
+  padding: 10px;
+  border: 1px dashed #5a3a3a;
+  border-radius: 6px;
+  color: var(--ink-dim);
+  font-size: 11px;
+  text-align: center;
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s, color 0.15s;
+  user-select: none;
+}
+.trash-zone:hover { border-color: var(--red); color: var(--red); }
+.trash-zone.drop-ok {
+  border-color: var(--red);
+  color: var(--red);
+  box-shadow: 0 0 10px rgba(192, 80, 80, 0.5);
+}
+.trash-zone.reject { animation: shake 0.4s; border-color: var(--red-deep); }
+.trash-zone.hidden { display: none; }
+
+/* ===== player block (right panel, above the bestiary) ===== */
+
+.player-block {
+  background: linear-gradient(180deg, #16201a, #121a15);
+  border: 1px solid #2a3a30;
+  border-left: 3px solid var(--green);
+  border-radius: 6px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+.pb-name { font-weight: bold; color: var(--green); font-size: 14px; letter-spacing: 1px; margin-bottom: 5px; }
+.pb-row { display: flex; align-items: center; gap: 6px; margin-top: 4px; }
+.pb-label {
+  font-size: 9px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  width: 22px;
+  color: var(--ink-dim);
+}
+.pb-bar { flex: 1; height: 8px; background: #0d0b10; border: 1px solid var(--panel-edge); border-radius: 3px; overflow: hidden; }
+.pb-bar-fill { height: 100%; transition: width 0.4s ease; }
+.pb-bar.pb-hp .pb-bar-fill { background: linear-gradient(90deg, #3f8f4f, var(--green)); }
+.pb-bar.pb-phy .pb-bar-fill { background: linear-gradient(90deg, #3f6fb0, #6699e0); }
+.pb-bar.pb-mag .pb-bar-fill { background: linear-gradient(90deg, #7a5aa8, #a98ae0); }
+.pb-num { font-size: 10px; color: var(--ink-dim); width: 44px; text-align: right; }
+.pb-hint { font-size: 10px; color: var(--ink-dim); font-style: italic; margin-top: 5px; }
+
+/* ===== trash, shield bars, player block (inserted above the bestiary tail) ===== */
 
 .foe-attack { display: flex; align-items: center; gap: 6px; margin-top: 4px; font-size: 11px; }
 .foe-dot { width: 8px; height: 8px; border-radius: 2px; display: inline-block; }
@@ -529,6 +595,10 @@ button.danger:hover { filter: brightness(1.25); }
   box-shadow: 0 4px 18px rgba(0, 0, 0, 0.7);
 }
 .tip-name { font-weight: bold; color: var(--gold); }
+.tip-tier { font-size: 10px; text-transform: uppercase; letter-spacing: 2px; }
+.tip-tier.tier-common { color: #8a9098; }
+.tip-tier.tier-uncommon { color: #7aa7e8; }
+.tip-tier.tier-rare { color: var(--gold); }
 .tip-blurb { color: var(--ink); margin: 2px 0; }
 .tip-meta { color: var(--steel); font-size: 11px; }
 .tip-effect { color: var(--green); font-size: 11px; }

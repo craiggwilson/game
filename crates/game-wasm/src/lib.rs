@@ -115,6 +115,13 @@ impl Game {
             .to_string()
     }
 
+    /// Discards the item at `index` in `zone` ("pack" or "loadout")
+    /// outright (manage phase). Returns `{ok, message}`.
+    #[must_use]
+    pub fn discard(&self, zone: &str, index: usize) -> String {
+        self.engine.borrow_mut().discard(zone, index).to_string()
+    }
+
     /// Drinks the belt potion at `belt_index` between waves (manage
     /// phase). Returns `{ok, message}`.
     #[must_use]

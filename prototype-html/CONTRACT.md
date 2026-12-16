@@ -104,6 +104,10 @@ Manage phase:
   (slot capacity, two-handed, weight); on rejection the item may route to the
   pack per the Bevy `apply_choice` rules.
 - `unequipToPack(loadoutIndex)`
+- `discard(zone, index)` — `zone` is `'pack'` or `'loadout'`; manage phase
+  only. Destroys the item outright (frees its slot position and weight) —
+  the make-room counterpart to a reward's "left behind" path when the pack
+  and every slot are full. Returns `{ok, message}` naming what was discarded.
 - `drinkPotion(beltIndex)` — between waves (heal capped at max, purify
   refused-without-spending when clean, potency refused while readied)
 - `toggleAutobattle()`
@@ -175,6 +179,8 @@ Item = {
   name: 'Iron Sword',          // resolved from the catalog at snapshot time
   blurb: '...',
   archetype: 'physical' | 'magic' | 'artifact',
+  rarity: 'common' | 'uncommon' | 'rare', // the catalog tier (same palette as
+                                          // the reward cards: gray/blue/gold)
   slot: 'helmet'|'body'|'boots'|'hand'|'ring'|'necklace' | null,
   twoHanded: false,
   condition: 100,

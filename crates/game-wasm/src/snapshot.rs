@@ -453,6 +453,7 @@ fn item_snapshot(item: &game::components::Item) -> Value {
         "energyModifier": item.energy_modifier,
         "id": entry.map_or("", |row| row.id),
         "name": entry.map_or("Unknown Item", |row| row.name),
+        "rarity": entry.map_or("", |row| row.rarity),
         "set": catalog::set_snapshot(item.set),
         "slot": item.slot.map(catalog::slot_str),
         "twoHanded": item.two_handed,

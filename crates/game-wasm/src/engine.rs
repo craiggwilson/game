@@ -691,6 +691,26 @@ impl Engine {
         }
     }
 
+    /// Discards the item at `index` in `zone` ("pack" or "loadout")
+    /// outright (manage phase): its slot position and weight free with
+    /// it — the reward's "left behind" path's counterpart.
+    pub fn discard(&mut self, zone: &str, index: usize) -> Value {
+        if self.phase != Phase::Manage {
+            return rejected("the loadout is managed between waves");
+        }
+        let items = match zone {
+            "pack" => &mut self.pack,
+            "loadout" => &mut self.items,
+            _ => return rejected("the zone is pack or loadout"),
+        };
+        let Some(entry) = items.get(index) else {
+            return rejected("nothing at that position");
+        };
+        let name = catalog::lookup(entry).map_or("Unknown Item", |row| row.name);
+        items.remove(index);
+        self.accepted(&format!("discarded {name}"))
+    }
+
     /// The one-line reason a manage-phase move was rejected, naming the
     /// failed constraint (run.rs `move_rejection_reason`).
     fn move_rejection_reason(&self, rejection: MoveRejection, pack_index: usize) -> String {

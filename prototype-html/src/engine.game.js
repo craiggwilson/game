@@ -301,6 +301,7 @@ window.GAME = window.GAME || {};
         energyModifier: def.energyModifier,
         id: def.id,
         name: def.name,
+        rarity: def.rarity,
         set: { bonusBlurb, bonusName, id: set.id, name: set.name, threshold: set.threshold },
         slot: def.slot,
         twoHanded: def.twoHanded,
@@ -471,6 +472,21 @@ window.GAME = window.GAME || {};
         if (!enemy) return reject(run, 'no enemy standing there');
         combat.designate(run.battle, enemyId);
         return ok(run, `designated ${enemy.entry.name}`);
+      },
+
+      discard(zone, index) {
+        if (run.phase !== 'manage') return reject(run, 'the loadout is managed between waves');
+        if (zone !== 'pack' && zone !== 'loadout') {
+          return reject(run, 'the zone is pack or loadout');
+        }
+        const zoneItems = zone === 'pack' ? run.pack : run.items;
+        const item = zoneItems[index];
+        if (!item) return reject(run, 'nothing at that position');
+        const def = data.catalog[item.id];
+        // The item is destroyed outright: its slot position and weight
+        // free with it (the reward's "left behind" path's counterpart).
+        zoneItems.splice(index, 1);
+        return ok(run, `discarded ${def.name}`);
       },
 
       drink(beltIndex) {

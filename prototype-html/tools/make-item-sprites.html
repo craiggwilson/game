@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>item sprite generator — running…</title>
+<style>
+  body { font: 13px/1.4 monospace; background: #1e1e24; color: #ddd; margin: 16px; }
+  canvas { image-rendering: pixelated; }
+  #preview canvas { margin: 2px; background: #2a2a32; }
+  #results { white-space: pre-wrap; }
+  .fail { color: #f66; }
+</style>
+</head>
+<body>
+<h1>Item sprite generator</h1>
+<p>Regenerate the PNGs with <code>tools/make-item-sprites.sh</code> (headless
+chromium decodes the manifest below into <code>assets/sprites/items/&lt;id&gt;.png</code>
+and writes the contact sheet to <code>/tmp/opencode/item-sprites-contact-sheet.png</code>).</p>
+<pre id="results">running…</pre>
+<div id="preview"></div>
+<pre id="manifest" style="display:none"></pre>
+<script src="../src/engine.data.js"></script>
+<script src="item-sprite-lib.js"></script>
+<script src="item-sprite-forms.js"></script>
+<script src="sprite-checks.js"></script>
+<script>
+'use strict';
+(function () {
+  const L = window.ITEM_SPRITES;
+  const F = window.ITEM_FORMS;
+  const C = window.SPRITE_CHECKS;
+  const catalog = window.GAME.data.catalog;
+
+  // ---- render every catalog entry to a 16×16 RGBA buffer -------------------
+
+  function gridToRgba(grid) {
+    const out = new Uint8ClampedArray(16 * 16 * 4);
+    for (let i = 0; i < 256; i += 1) {
+      const v = grid.cells[i];
+      if (v === null) continue;
+      const n = parseInt(v.slice(1), 16);
+      out[i * 4] = (n >> 16) & 255;
+      out[i * 4 + 1] = (n >> 8) & 255;
+      out[i * 4 + 2] = n & 255;
+      out[i * 4 + 3] = 255;
+    }
+    return out;
+  }
+
+  const ids = Object.keys(catalog);
+  const icons = [];
+  const rendered = [];
+  for (const id of ids) {
+    const def = catalog[id];
+    const { form, grid } = F.render(def);
+    const data = gridToRgba(grid);
+    icons.push({ id, data });
+    rendered.push({ id, def, form, data });
+  }
+
+  // ---- self-check before emitting ------------------------------------------
+
+  const report = C.checkIcons(icons);
+  const resultsEl = document.getElementById('results');
+  resultsEl.textContent = report.lines.join('\n');
+  if (report.fail > 0) resultsEl.className = 'fail';
+
+  // ---- preview grid (for humans opening this page) --------------------------
+
+  const preview = document.getElementById('preview');
+  for (const r of rendered) {
+    const c = document.createElement('canvas');
+    c.width = 64; c.height = 64;
+    const ctx = c.getContext('2d');
+    ctx.imageSmoothingEnabled = false;
+    const small = document.createElement('canvas');
+    small.width = 16; small.height = 16;
+    small.getContext('2d').putImageData(new ImageData(r.data, 16, 16), 0, 0);
+    ctx.drawImage(small, 0, 0, 64, 64);
+    c.title = r.def.name + ' (' + r.form + ', ' + r.def.rarity + ')';
+    preview.appendChild(c);
+  }
+
+  // ---- contact sheet: 8×6 grid, 4× scale, labeled ---------------------------
+
+  function renderContactSheet() {
+    const cols = 8;
+    const rows = Math.ceil(rendered.length / cols);
+    const cellW = 96; const cellH = 84; const titleH = 24;
+    const sheet = document.createElement('canvas');
+    sheet.width = cols * cellW;
+    sheet.height = titleH + rows * cellH;
+    const ctx = sheet.getContext('2d');
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(0, 0, sheet.width, sheet.height);
+    ctx.fillStyle = '#333333';
+    ctx.font = '12px monospace';
+    ctx.fillText('catalog item sprites — ' + rendered.length + ' × 16×16 @4× (top-left light, per-set palette)', 8, 16);
+    const rarityColor = { common: '#999999', uncommon: '#4a9e5f', rare: '#d9a520' };
+    for (let i = 0; i < rendered.length; i += 1) {
+      const r = rendered[i];
+      const col = i % cols;
+      const row = Math.floor(i / cols);
+      const x = col * cellW;
+      const y = titleH + row * cellH;
+      ctx.strokeStyle = '#dddddd';
+      ctx.strokeRect(x + 0.5, y + 0.5, cellW - 1, cellH - 1);
+      const small = document.createElement('canvas');
+      small.width = 16; small.height = 16;
+      small.getContext('2d').putImageData(new ImageData(r.data, 16, 16), 0, 0);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(small, x + 16, y + 6, 64, 64);
+      ctx.fillStyle = rarityColor[r.def.rarity] || '#999999';
+      ctx.beginPath();
+      ctx.arc(x + 10, y + 74, 3, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#333333';
+      ctx.font = '8px monospace';
+      ctx.fillText(r.id, x + 16, y + 77);
+    }
+    return sheet;
+  }
+
+  // ---- emit manifest for the shell step -------------------------------------
+  // Lines `key<TAB>base64` between markers; `sheet` is the contact sheet.
+
+  const lines = [];
+  for (const r of rendered) {
+    const small = document.createElement('canvas');
+    small.width = 16; small.height = 16;
+    small.getContext('2d').putImageData(new ImageData(r.data, 16, 16), 0, 0);
+    const url = small.toDataURL('image/png');
+    lines.push(r.id + '\t' + url.slice('data:image/png;base64,'.length));
+  }
+  lines.push('sheet\t' + renderContactSheet().toDataURL('image/png')
+    .slice('data:image/png;base64,'.length));
+
+  const manifest = document.getElementById('manifest');
+  manifest.textContent = '\n===SPRITE-MANIFEST-BEGIN===\n' + lines.join('\n') + '\n===SPRITE-MANIFEST-END===\n';
+
+  document.title = report.fail === 0
+    ? 'item sprites: PASS ' + report.pass + '/' + (report.pass + report.fail)
+    : 'item sprites: FAIL ' + report.fail;
+})();
+</script>
+</body>
+</html>

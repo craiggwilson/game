@@ -138,6 +138,9 @@
       this.units.set(key, {
         key, name, x, y: this.groundY(),
         bobPhase: rand(0, Math.PI * 2),
+        // The player faces the enemies (right, arc 0 rad); foes face back
+        // (left, arc π rad) so their shield shimmer faces the incoming blow.
+        facing: name === 'player' ? 0 : Math.PI,
         lunge: null, flash: 0, knock: 0, stun: 0, poisonT: 0, shimmer: 0,
         dissolve: 0, dead: false, alpha: 1,
       });
@@ -422,14 +425,16 @@
         ctx.fillRect(x - SPRITE / 2, y - SPRITE, SPRITE, SPRITE);
         ctx.restore();
       }
-      // Shield shimmer arc on the struck side.
+      // Shield shimmer arc on the struck side: it faces the unit's own
+      // facing, so foes (right side of the stage) shield toward the player.
       if (unit.shimmer > 0) {
         ctx.save();
         ctx.globalAlpha = unit.shimmer * 0.7;
         ctx.strokeStyle = '#9ad8e8';
         ctx.lineWidth = 3;
         ctx.beginPath();
-        ctx.arc(x, y - SPRITE / 2, SPRITE * 0.62, -0.9, 0.9);
+        const facing = unit.facing || 0;
+        ctx.arc(x, y - SPRITE / 2, SPRITE * 0.62, facing - 0.9, facing + 0.9);
         ctx.stroke();
         ctx.restore();
       }

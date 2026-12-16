@@ -62,6 +62,25 @@
     return img;
   }
 
+  // Per-item art when the art lane has delivered assets/sprites/items/<id>.png;
+  // the generic archetype icon otherwise (the directory may arrive late or be
+  // missing entirely — the onerror fallback covers both).
+  function itemIcon(item, size) {
+    const img = el('img', 'icon');
+    img.alt = '';
+    img.width = size;
+    img.height = size;
+    const fallback = 'assets/sprites/' + (ARCHETYPE_ICON[item.archetype] || 'placeholder') + '.png';
+    img.onerror = () => {
+      img.onerror = null; // one fallback attempt, never a loop
+      img.src = fallback;
+    };
+    img.src = item && item.id ? 'assets/sprites/items/' + item.id + '.png' : fallback;
+    return img;
+  }
+
+  const RARITY_TIER_CLASS = { common: 'tier-common', uncommon: 'tier-uncommon', rare: 'tier-rare' };
+
   // ===== boot =====
 
   const dom = {};
@@ -130,7 +149,7 @@
       'btn-pause', 'speed-group', 'btn-log', 'seed-input', 'btn-newrun', 'doll-grid', 'doll-stats',
       'pack-slots', 'pack-count', 'belt-slots', 'innates-list', 'scene', 'center', 'action-bar',
       'wave-banner', 'reward-overlay', 'runend-overlay', 'log', 'log-panel', 'banner', 'tooltip',
-      'drag-ghost', 'foe-title', 'foe-list']) {
+      'drag-ghost', 'foe-title', 'foe-list', 'trash-zone', 'player-block']) {
       dom[id.replace(/-(\w)/g, (m, c) => c.toUpperCase())] = document.getElementById(id);
     }
     dom.tooltip.hidden = true;
@@ -169,7 +188,35 @@
       const hit = scene.hitTest(event.offsetX, event.offsetY);
       if (hit && hit.kind === 'enemy') act(game.designate(hit.id));
     });
+    // Click-select → click-trash: the confirm-free discard path.
+    dom.trashZone.addEventListener('click', () => {
+      const selected = drag.selected;
+      if (!selected) {
+        showBanner('select an item first, then click the trash — or drag it here');
+        return;
+      }
+      drag.selected = null;
+      discardItem(selected);
+    });
     window.addEventListener('resize', () => scene.resize());
+  }
+
+  // The trash's engine call, degrading quietly when the engine build has no
+  // discard action yet (banner the gap, never throw).
+  function discardItem(source) {
+    if (typeof game.discard !== 'function') {
+      showBanner('this engine build has no discard action — the item stays');
+      return;
+    }
+    const zone = source.kind === 'pack' ? 'pack' : 'loadout';
+    const result = game.discard(zone, source.index);
+    if (!result.ok) {
+      dom.trashZone.classList.add('reject');
+      setTimeout(() => dom.trashZone.classList.remove('reject'), 450);
+      showBanner(result.message);
+    } else {
+      act(result);
+    }
   }
 
   // Run an engine action, surfacing its message in the banner.
@@ -295,9 +342,12 @@
     renderDoll();
     renderPackAndBelt();
     renderBestiary();
+    renderPlayerBlock();
     renderActionBar();
     renderLog();
     renderOverlays();
+    // The trash is a manage-phase affordance only.
+    dom.trashZone.classList.toggle('hidden', snapshot.phase !== 'manage');
     if (prevPhase !== 'battle' && snapshot.phase === 'battle') {
       scene.clearUnits();
       showWaveBanner();
@@ -383,11 +433,11 @@
         continue;
       }
       const item = loadoutForSlot(cell.slot, cell.pair);
-      const slot = el('div', 'slot doll-slot' + (item ? ' filled' : ''), '');
+      const slot = el('div', 'slot doll-slot' + (item ? ' filled' + (item.rarity ? ' rarity-' + item.rarity : '') : ''), '');
       slot.dataset.zone = 'doll';
       slot.appendChild(el('div', 'slot-label', cell.label));
       if (item) {
-        slot.appendChild(icon(ARCHETYPE_ICON[item.archetype], 34));
+        slot.appendChild(itemIcon(item, 34));
         slot.dataset.kind = 'loadout';
         slot.dataset.index = String(loadoutIndexFor(item));
         attachItemHandlers(slot, item);
@@ -428,10 +478,10 @@
     dom.packSlots.replaceChildren();
     for (let i = 0; i < 4; i += 1) {
       const item = snapshot.pack[i];
-      const slot = el('div', 'slot pack-slot' + (item ? ' filled' : ''));
+      const slot = el('div', 'slot pack-slot' + (item ? ' filled' + (item.rarity ? ' rarity-' + item.rarity : '') : ''));
       slot.dataset.zone = 'pack';
       if (item) {
-        slot.appendChild(icon(ARCHETYPE_ICON[item.archetype], 34));
+        slot.appendChild(itemIcon(item, 34));
         slot.dataset.kind = 'pack';
         slot.dataset.index = String(i);
         attachItemHandlers(slot, item);
@@ -541,15 +591,16 @@
     } else if (foe.health !== undefined) {
       card.appendChild(el('div', 'foe-hp-text', `hp ${foe.health}`));
     }
-    // Shield pips: physical (blue) and magical (purple) maxima.
-    const pips = el('div', 'foe-pips');
+    // Shield bars: the same visual language as the HP bar, numbers kept.
+    // Live foes carry {current, max}; preview rows carry plain maxima.
+    const shields = el('div', 'foe-shields');
     if (foe.physicalShield !== undefined) {
-      pips.appendChild(el('span', 'pip phy', `phy ${live ? foe.physicalShield.current : foe.physicalShield}`));
+      shields.appendChild(shieldBar('phy', foe.physicalShield, 'sb-phy'));
     }
     if (foe.magicalShield !== undefined) {
-      pips.appendChild(el('span', 'pip mag', `mag ${live ? foe.magicalShield.current : foe.magicalShield}`));
+      shields.appendChild(shieldBar('mag', foe.magicalShield, 'sb-mag'));
     }
-    if (pips.childElementCount) card.appendChild(pips);
+    if (shields.childElementCount) card.appendChild(shields);
     for (const attack of foe.attacks || []) {
       const row = el('div', 'foe-attack');
       const dot = el('span', 'foe-dot');
@@ -563,6 +614,54 @@
       card.addEventListener('click', () => act(game.designate(foe.id)));
     }
     return card;
+  }
+
+  function shieldBar(label, value, colorClass) {
+    const row = el('div', 'foe-shield-row');
+    row.appendChild(el('span', 'foe-shield-label', label));
+    const bar = el('div', 'foe-bar foe-shield-bar ' + colorClass);
+    const fill = el('div', 'foe-bar-fill');
+    const current = typeof value === 'number' ? value : value.current;
+    const max = typeof value === 'number' ? value : value.max;
+    fill.style.width = `${max > 0 ? (Math.max(0, current) / max) * 100 : 0}%`;
+    bar.appendChild(fill);
+    row.appendChild(bar);
+    row.appendChild(el('span', 'foe-shield-num', `${Math.max(0, current)}/${max}`));
+    return row;
+  }
+
+  // ----- right: the player block above the bestiary -----
+  // Live combatant values during battle; run health plus the starting shields
+  // (with a rebuild hint) between fights.
+
+  function renderPlayerBlock() {
+    const block = dom.playerBlock;
+    block.replaceChildren();
+    block.appendChild(el('div', 'pb-name', 'You'));
+    const live = snapshot.battle && snapshot.battle.player;
+    if (live && live.health) {
+      block.appendChild(pbBar('hp', live.health.current, live.health.max, 'pb-hp'));
+      if (live.physicalShield) block.appendChild(pbBar('phy', live.physicalShield.current, live.physicalShield.max, 'pb-phy'));
+      if (live.magicalShield) block.appendChild(pbBar('mag', live.magicalShield.current, live.magicalShield.max, 'pb-mag'));
+      return;
+    }
+    block.appendChild(pbBar('hp', snapshot.health ?? 0, snapshot.maxHealth ?? 60, 'pb-hp'));
+    // The starting shields (run.rs START_*_SHIELD); every fight rebuilds them.
+    block.appendChild(pbBar('phy', 6, 6, 'pb-phy'));
+    block.appendChild(pbBar('mag', 6, 6, 'pb-mag'));
+    block.appendChild(el('div', 'pb-hint', 'shields rebuild each fight'));
+  }
+
+  function pbBar(label, current, max, colorClass) {
+    const row = el('div', 'pb-row');
+    row.appendChild(el('span', 'pb-label', label));
+    const bar = el('div', 'pb-bar ' + colorClass);
+    const fill = el('div', 'pb-bar-fill');
+    fill.style.width = `${max > 0 ? Math.max(0, Math.min(1, current / max)) * 100 : 0}%`;
+    bar.appendChild(fill);
+    row.appendChild(bar);
+    row.appendChild(el('span', 'pb-num', `${Math.max(0, current)}/${max}`));
+    return row;
   }
 
   // ----- item interaction: drag & drop + click-select fallback -----
@@ -641,7 +740,7 @@
     drag.active = true;
     drag.source = { kind, index, item };
     drag.selected = null;
-    dom.dragGhost.replaceChildren(icon(ARCHETYPE_ICON[item.archetype], 40));
+    dom.dragGhost.replaceChildren(itemIcon(item, 40));
     dom.dragGhost.hidden = false;
     highlightDropZones(item, kind);
   }
@@ -663,12 +762,15 @@
         slot.classList.add('drop-ok');
       }
     }
+    // The trash accepts any dragged item.
+    dom.trashZone.classList.add('drop-ok');
   }
 
   function clearDropHighlights() {
     for (const slot of document.querySelectorAll('.slot')) {
       slot.classList.remove('drop-ok', 'drop-dim');
     }
+    dom.trashZone.classList.remove('drop-ok');
   }
 
   function endDrag(event) {
@@ -676,9 +778,13 @@
     dom.dragGhost.hidden = true;
     clearDropHighlights();
     const target = document.elementFromPoint(event.clientX, event.clientY);
-    const slot = target && target.closest ? target.closest('.slot') : null;
     const source = drag.source;
     drag.source = null;
+    if (target && target.closest && target.closest('#trash-zone')) {
+      discardItem(source);
+      return;
+    }
+    const slot = target && target.closest ? target.closest('.slot') : null;
     if (!slot) {
       render();
       return;
@@ -868,6 +974,10 @@
     if (data.type === 'item') {
       const item = data.item;
       tip.appendChild(el('div', 'tip-name', item.name));
+      if (item.rarity) {
+        tip.appendChild(el('div', 'tip-tier ' + (RARITY_TIER_CLASS[item.rarity] || ''),
+          RARITY_LABEL[item.rarity] || item.rarity));
+      }
       tip.appendChild(el('div', 'tip-blurb', item.blurb));
       tip.appendChild(el('div', 'tip-meta',
         `${item.slot || 'carried'} · ${item.archetype} · wt ${item.weight} · condition ${item.condition}${item.twoHanded ? ' · 2-handed' : ''}`));
